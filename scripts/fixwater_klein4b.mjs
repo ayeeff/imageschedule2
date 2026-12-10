@@ -187,7 +187,9 @@ let passed = 0;
 let failed = 0;
 let totalCalls = 0;
 let idx = 0;
+const results = [];
 const CONCURRENCY = 4;
+const MAX_TOTAL_CALLS = jobs.length * MAX_GATE_ATTEMPTS;   // hard call ceiling; filter gateOk outputs afterwards
 
 async function worker() {
   while (idx < jobs.length) {
@@ -229,6 +231,7 @@ async function worker() {
       let best = null;
       let gateOk = false;
       for (let gTry = 1; gTry <= MAX_GATE_ATTEMPTS; gTry++) {
+        if (totalCalls >= MAX_TOTAL_CALLS) break;       // hard paid-call ceiling
         const prompt = gTry === 1
           ? basePrompt
           : isForest
@@ -257,22 +260,56 @@ async function worker() {
         }
         if (ok) { gateOk = true; break; }
       }
-      fs.writeFileSync(outPath, best.outBuf);
-      done++;
-      if (gateOk) passed++;
-      console.log(
-        `[${done}/${jobs.length}] ${job.saveAs} mode=${effectiveMode} try=${best.attempt} sat=${best.cSat.toFixed(3)} ref=${best.cRef.toFixed(3)}` +
-        ((isForest || isHeavyWater) ? ` built=${(best.genBuilt * 100).toFixed(0)}%` : "") +
-        (!allowWater ? ` water=${(best.genWater * 100).toFixed(0)}%` : "") +
-        ` ${gateOk ? "PASS" : "FAIL"}${lifted ? " (lifted)" : ""}`
-      );
+      if (!best) {
+        results.push({ tileId: job.tileId, gateOk: false, transportError: "not attempted: total call cap reached" });
+        failed++;
+        console.error(`[FAIL] ${job.saveAs}: not attempted: total call cap reached`);
+      } else {
+        fs.writeFileSync(outPath, best.outBuf);
+        done++;
+        if (gateOk) passed++;
+        const noFakeCity = isForest
+          ? best.genBuilt <= FOREST_MAX_GEN_BUILT
+          : isHeavyWater
+            ? best.genBuilt <= satCover.builtFrac + 0.14
+            : true;
+        const noFakeWater = allowWater || best.genWater <= INLAND_MAX_GEN_WATER;
+        results.push({
+          tileId: job.tileId,
+          gateOk,
+          attempt: best.attempt,
+          mode: effectiveMode,
+          cSat: +best.cSat.toFixed(4),
+          cRef: +best.cRef.toFixed(4),
+          genBuilt: +best.genBuilt.toFixed(4),
+          genWater: +best.genWater.toFixed(4),
+          satBuilt: +satCover.builtFrac.toFixed(4),
+          satWater: +satCover.waterFrac.toFixed(4),
+          allowWater,
+          noFakeCity,
+          noFakeWater,
+          cSatMinMet: best.cSat >= (isForest ? G1_MIN_FOREST : G1_MIN_URBAN),
+          cSatAboveRef: best.cSat > best.cRef,
+        });
+        console.log(
+          `[${done}/${jobs.length}] ${job.saveAs} mode=${effectiveMode} try=${best.attempt} sat=${best.cSat.toFixed(3)} ref=${best.cRef.toFixed(3)}` +
+          ((isForest || isHeavyWater) ? ` built=${(best.genBuilt * 100).toFixed(0)}%` : "") +
+          (!allowWater ? ` water=${(best.genWater * 100).toFixed(0)}%` : "") +
+          ` ${gateOk ? "PASS" : "FAIL"}${lifted ? " (lifted)" : ""}`
+        );
+      }
     } catch (err) {
       failed++;
+      results.push({ tileId: job.tileId, gateOk: false, transportError: err.message });
       console.error(`[FAIL] ${job.saveAs}: ${err.message}`);
     }
   }
 }
 
 await Promise.all(Array.from({ length: CONCURRENCY }, () => worker()));
-console.log(JSON.stringify({ model: MODEL, total: jobs.length, done, passed, failed, totalCalls }, null, 2));
-if (failed > 0) process.exit(1);
+const printedEstimateUsd = +(totalCalls * (2 * 0.000059 + 0.000287)).toFixed(4);   // repository viewer printed estimate, not invoiced cost
+const summary = { model: MODEL, total: jobs.length, done, passed, failed, totalCalls, printedEstimateUsd, maxTotalCalls: MAX_TOTAL_CALLS, results };
+fs.mkdirSync(OUT_ROOT, { recursive: true });
+fs.writeFileSync(path.join(OUT_ROOT, "summary.json"), JSON.stringify(summary, null, 2));
+console.log(JSON.stringify({ model: MODEL, total: jobs.length, done, passed, failed, totalCalls, printedEstimateUsd, maxTotalCalls: MAX_TOTAL_CALLS, results: undefined }, null, 2));
+if (failed > 0) console.error(`Transport/attempt failures: ${failed}; artifact retained; per-cell results filtered by gateOk.`);

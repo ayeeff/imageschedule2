@@ -1,0 +1,20 @@
+{
+  "city": "hongkong",
+  "style": "studioghibli",
+  "totalScanned": 538,
+  "remainingScanned": 470,
+  "excludedNoSatellite": 14,
+  "satelliteRenderable": 456,
+  "jobs": 456,
+  "adjacentRendered": 24,
+  "disconnectedSharedReference": 432,
+  "sharedReferenceKey": "14/13381/7145",
+  "picture1Source": "D:/github/artwork/satellite/hongkong-satellite.pmtiles",
+  "picture2Source": "D:/github/artwork/versions/v6/studioghibli/hongkong-studioghibli.pmtiles",
+  "maxGateAttempts": 3,
+  "printedEstimateBaseUsd": 0.1847,
+  "printedEstimateWorstUsd": 0.554,
+  "output": "studioghibli-small.pmtiles",
+  "maxZoom": 14,
+  "conditioning": "same currently scanned scope as rendered recovery; disconnected cells permitted; no satellite-as-Picture2; no global style sheet; per-cell or shared existing rendered reference only"
+}
