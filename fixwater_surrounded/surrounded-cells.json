@@ -1,0 +1,499 @@
+{
+  "generatedAt": "2026-12-10T04:50:33.191Z",
+  "city": "hongkong",
+  "style": "isometric",
+  "enclosedComponentCount": 12,
+  "enclosedCellCount": 53,
+  "componentShapes": [
+    {
+      "size": 1,
+      "cells": [
+        "14/13380/7130"
+      ]
+    },
+    {
+      "size": 3,
+      "cells": [
+        "14/13378/7132",
+        "14/13378/7133",
+        "14/13379/7133"
+      ]
+    },
+    {
+      "size": 4,
+      "cells": [
+        "14/13374/7133",
+        "14/13374/7134",
+        "14/13375/7134",
+        "14/13375/7133"
+      ]
+    },
+    {
+      "size": 10,
+      "cells": [
+        "14/13392/7133",
+        "14/13392/7134",
+        "14/13392/7135",
+        "14/13393/7134",
+        "14/13394/7134",
+        "14/13394/7133",
+        "14/13395/7133",
+        "14/13395/7134",
+        "14/13391/7134",
+        "14/13393/7133"
+      ]
+    },
+    {
+      "size": 1,
+      "cells": [
+        "14/13376/7135"
+      ]
+    },
+    {
+      "size": 1,
+      "cells": [
+        "14/13378/7135"
+      ]
+    },
+    {
+      "size": 2,
+      "cells": [
+        "14/13380/7136",
+        "14/13381/7136"
+      ]
+    },
+    {
+      "size": 1,
+      "cells": [
+        "14/13403/7137"
+      ]
+    },
+    {
+      "size": 1,
+      "cells": [
+        "14/13384/7139"
+      ]
+    },
+    {
+      "size": 24,
+      "cells": [
+        "14/13383/7142",
+        "14/13384/7142",
+        "14/13385/7142",
+        "14/13385/7143",
+        "14/13385/7144",
+        "14/13385/7145",
+        "14/13386/7145",
+        "14/13387/7145",
+        "14/13387/7146",
+        "14/13387/7147",
+        "14/13387/7144",
+        "14/13388/7144",
+        "14/13388/7145",
+        "14/13384/7145",
+        "14/13384/7146",
+        "14/13383/7146",
+        "14/13382/7146",
+        "14/13382/7145",
+        "14/13382/7144",
+        "14/13381/7145",
+        "14/13380/7145",
+        "14/13381/7146",
+        "14/13383/7145",
+        "14/13386/7144"
+      ]
+    },
+    {
+      "size": 1,
+      "cells": [
+        "14/13391/7148"
+      ]
+    },
+    {
+      "size": 4,
+      "cells": [
+        "14/13389/7152",
+        "14/13389/7153",
+        "14/13390/7153",
+        "14/13390/7152"
+      ]
+    }
+  ],
+  "satMode": {
+    "z15": 0,
+    "z14": 53
+  },
+  "cells": [
+    {
+      "z": 14,
+      "x": 13380,
+      "y": 7130,
+      "satFile": "hongkong-z14-13380-7130-sat.jpg",
+      "satMode": "z14-upscale"
+    },
+    {
+      "z": 14,
+      "x": 13378,
+      "y": 7132,
+      "satFile": "hongkong-z14-13378-7132-sat.jpg",
+      "satMode": "z14-upscale"
+    },
+    {
+      "z": 14,
+      "x": 13374,
+      "y": 7133,
+      "satFile": "hongkong-z14-13374-7133-sat.jpg",
+      "satMode": "z14-upscale"
+    },
+    {
+      "z": 14,
+      "x": 13375,
+      "y": 7133,
+      "satFile": "hongkong-z14-13375-7133-sat.jpg",
+      "satMode": "z14-upscale"
+    },
+    {
+      "z": 14,
+      "x": 13378,
+      "y": 7133,
+      "satFile": "hongkong-z14-13378-7133-sat.jpg",
+      "satMode": "z14-upscale"
+    },
+    {
+      "z": 14,
+      "x": 13379,
+      "y": 7133,
+      "satFile": "hongkong-z14-13379-7133-sat.jpg",
+      "satMode": "z14-upscale"
+    },
+    {
+      "z": 14,
+      "x": 13392,
+      "y": 7133,
+      "satFile": "hongkong-z14-13392-7133-sat.jpg",
+      "satMode": "z14-upscale"
+    },
+    {
+      "z": 14,
+      "x": 13393,
+      "y": 7133,
+      "satFile": "hongkong-z14-13393-7133-sat.jpg",
+      "satMode": "z14-upscale"
+    },
+    {
+      "z": 14,
+      "x": 13394,
+      "y": 7133,
+      "satFile": "hongkong-z14-13394-7133-sat.jpg",
+      "satMode": "z14-upscale"
+    },
+    {
+      "z": 14,
+      "x": 13395,
+      "y": 7133,
+      "satFile": "hongkong-z14-13395-7133-sat.jpg",
+      "satMode": "z14-upscale"
+    },
+    {
+      "z": 14,
+      "x": 13374,
+      "y": 7134,
+      "satFile": "hongkong-z14-13374-7134-sat.jpg",
+      "satMode": "z14-upscale"
+    },
+    {
+      "z": 14,
+      "x": 13375,
+      "y": 7134,
+      "satFile": "hongkong-z14-13375-7134-sat.jpg",
+      "satMode": "z14-upscale"
+    },
+    {
+      "z": 14,
+      "x": 13391,
+      "y": 7134,
+      "satFile": "hongkong-z14-13391-7134-sat.jpg",
+      "satMode": "z14-upscale"
+    },
+    {
+      "z": 14,
+      "x": 13392,
+      "y": 7134,
+      "satFile": "hongkong-z14-13392-7134-sat.jpg",
+      "satMode": "z14-upscale"
+    },
+    {
+      "z": 14,
+      "x": 13393,
+      "y": 7134,
+      "satFile": "hongkong-z14-13393-7134-sat.jpg",
+      "satMode": "z14-upscale"
+    },
+    {
+      "z": 14,
+      "x": 13394,
+      "y": 7134,
+      "satFile": "hongkong-z14-13394-7134-sat.jpg",
+      "satMode": "z14-upscale"
+    },
+    {
+      "z": 14,
+      "x": 13395,
+      "y": 7134,
+      "satFile": "hongkong-z14-13395-7134-sat.jpg",
+      "satMode": "z14-upscale"
+    },
+    {
+      "z": 14,
+      "x": 13376,
+      "y": 7135,
+      "satFile": "hongkong-z14-13376-7135-sat.jpg",
+      "satMode": "z14-upscale"
+    },
+    {
+      "z": 14,
+      "x": 13378,
+      "y": 7135,
+      "satFile": "hongkong-z14-13378-7135-sat.jpg",
+      "satMode": "z14-upscale"
+    },
+    {
+      "z": 14,
+      "x": 13392,
+      "y": 7135,
+      "satFile": "hongkong-z14-13392-7135-sat.jpg",
+      "satMode": "z14-upscale"
+    },
+    {
+      "z": 14,
+      "x": 13380,
+      "y": 7136,
+      "satFile": "hongkong-z14-13380-7136-sat.jpg",
+      "satMode": "z14-upscale"
+    },
+    {
+      "z": 14,
+      "x": 13381,
+      "y": 7136,
+      "satFile": "hongkong-z14-13381-7136-sat.jpg",
+      "satMode": "z14-upscale"
+    },
+    {
+      "z": 14,
+      "x": 13403,
+      "y": 7137,
+      "satFile": "hongkong-z14-13403-7137-sat.jpg",
+      "satMode": "z14-upscale"
+    },
+    {
+      "z": 14,
+      "x": 13384,
+      "y": 7139,
+      "satFile": "hongkong-z14-13384-7139-sat.jpg",
+      "satMode": "z14-upscale"
+    },
+    {
+      "z": 14,
+      "x": 13383,
+      "y": 7142,
+      "satFile": "hongkong-z14-13383-7142-sat.jpg",
+      "satMode": "z14-upscale"
+    },
+    {
+      "z": 14,
+      "x": 13384,
+      "y": 7142,
+      "satFile": "hongkong-z14-13384-7142-sat.jpg",
+      "satMode": "z14-upscale"
+    },
+    {
+      "z": 14,
+      "x": 13385,
+      "y": 7142,
+      "satFile": "hongkong-z14-13385-7142-sat.jpg",
+      "satMode": "z14-upscale"
+    },
+    {
+      "z": 14,
+      "x": 13385,
+      "y": 7143,
+      "satFile": "hongkong-z14-13385-7143-sat.jpg",
+      "satMode": "z14-upscale"
+    },
+    {
+      "z": 14,
+      "x": 13382,
+      "y": 7144,
+      "satFile": "hongkong-z14-13382-7144-sat.jpg",
+      "satMode": "z14-upscale"
+    },
+    {
+      "z": 14,
+      "x": 13385,
+      "y": 7144,
+      "satFile": "hongkong-z14-13385-7144-sat.jpg",
+      "satMode": "z14-upscale"
+    },
+    {
+      "z": 14,
+      "x": 13386,
+      "y": 7144,
+      "satFile": "hongkong-z14-13386-7144-sat.jpg",
+      "satMode": "z14-upscale"
+    },
+    {
+      "z": 14,
+      "x": 13387,
+      "y": 7144,
+      "satFile": "hongkong-z14-13387-7144-sat.jpg",
+      "satMode": "z14-upscale"
+    },
+    {
+      "z": 14,
+      "x": 13388,
+      "y": 7144,
+      "satFile": "hongkong-z14-13388-7144-sat.jpg",
+      "satMode": "z14-upscale"
+    },
+    {
+      "z": 14,
+      "x": 13380,
+      "y": 7145,
+      "satFile": "hongkong-z14-13380-7145-sat.jpg",
+      "satMode": "z14-upscale"
+    },
+    {
+      "z": 14,
+      "x": 13381,
+      "y": 7145,
+      "satFile": "hongkong-z14-13381-7145-sat.jpg",
+      "satMode": "z14-upscale"
+    },
+    {
+      "z": 14,
+      "x": 13382,
+      "y": 7145,
+      "satFile": "hongkong-z14-13382-7145-sat.jpg",
+      "satMode": "z14-upscale"
+    },
+    {
+      "z": 14,
+      "x": 13383,
+      "y": 7145,
+      "satFile": "hongkong-z14-13383-7145-sat.jpg",
+      "satMode": "z14-upscale"
+    },
+    {
+      "z": 14,
+      "x": 13384,
+      "y": 7145,
+      "satFile": "hongkong-z14-13384-7145-sat.jpg",
+      "satMode": "z14-upscale"
+    },
+    {
+      "z": 14,
+      "x": 13385,
+      "y": 7145,
+      "satFile": "hongkong-z14-13385-7145-sat.jpg",
+      "satMode": "z14-upscale"
+    },
+    {
+      "z": 14,
+      "x": 13386,
+      "y": 7145,
+      "satFile": "hongkong-z14-13386-7145-sat.jpg",
+      "satMode": "z14-upscale"
+    },
+    {
+      "z": 14,
+      "x": 13387,
+      "y": 7145,
+      "satFile": "hongkong-z14-13387-7145-sat.jpg",
+      "satMode": "z14-upscale"
+    },
+    {
+      "z": 14,
+      "x": 13388,
+      "y": 7145,
+      "satFile": "hongkong-z14-13388-7145-sat.jpg",
+      "satMode": "z14-upscale"
+    },
+    {
+      "z": 14,
+      "x": 13381,
+      "y": 7146,
+      "satFile": "hongkong-z14-13381-7146-sat.jpg",
+      "satMode": "z14-upscale"
+    },
+    {
+      "z": 14,
+      "x": 13382,
+      "y": 7146,
+      "satFile": "hongkong-z14-13382-7146-sat.jpg",
+      "satMode": "z14-upscale"
+    },
+    {
+      "z": 14,
+      "x": 13383,
+      "y": 7146,
+      "satFile": "hongkong-z14-13383-7146-sat.jpg",
+      "satMode": "z14-upscale"
+    },
+    {
+      "z": 14,
+      "x": 13384,
+      "y": 7146,
+      "satFile": "hongkong-z14-13384-7146-sat.jpg",
+      "satMode": "z14-upscale"
+    },
+    {
+      "z": 14,
+      "x": 13387,
+      "y": 7146,
+      "satFile": "hongkong-z14-13387-7146-sat.jpg",
+      "satMode": "z14-upscale"
+    },
+    {
+      "z": 14,
+      "x": 13387,
+      "y": 7147,
+      "satFile": "hongkong-z14-13387-7147-sat.jpg",
+      "satMode": "z14-upscale"
+    },
+    {
+      "z": 14,
+      "x": 13391,
+      "y": 7148,
+      "satFile": "hongkong-z14-13391-7148-sat.jpg",
+      "satMode": "z14-upscale"
+    },
+    {
+      "z": 14,
+      "x": 13389,
+      "y": 7152,
+      "satFile": "hongkong-z14-13389-7152-sat.jpg",
+      "satMode": "z14-upscale"
+    },
+    {
+      "z": 14,
+      "x": 13390,
+      "y": 7152,
+      "satFile": "hongkong-z14-13390-7152-sat.jpg",
+      "satMode": "z14-upscale"
+    },
+    {
+      "z": 14,
+      "x": 13389,
+      "y": 7153,
+      "satFile": "hongkong-z14-13389-7153-sat.jpg",
+      "satMode": "z14-upscale"
+    },
+    {
+      "z": 14,
+      "x": 13390,
+      "y": 7153,
+      "satFile": "hongkong-z14-13390-7153-sat.jpg",
+      "satMode": "z14-upscale"
+    }
+  ]
+}

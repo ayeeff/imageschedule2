@@ -15,6 +15,11 @@ on:
         description: "Satellite reference root"
         required: false
         default: "fixwater_hk"
+      max_gate_attempts:
+        description: "Maximum FLUX attempts per job when gates reject"
+        required: false
+        default: "3"
+        type: string
 
 jobs:
   generate-hk-klein4b:
@@ -33,6 +38,7 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           JOBS_PATH: ${{ inputs.jobs_path || 'fixwater_hk/jobs.json' }}
           SAT_ROOT: ${{ inputs.sat_root || 'fixwater_hk' }}
+          MAX_GATE_ATTEMPTS: ${{ inputs.max_gate_attempts || '3' }}
         run: node scripts/fixwater_klein4b.mjs
       - name: Upload generated tiles artifact
         uses: actions/upload-artifact@v4
