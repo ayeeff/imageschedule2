@@ -32,6 +32,43 @@ const GENERIC_WATER_RGB = [22, 74, 122];
 const GENERIC_MUDFLAT_RGB = [22, 74, 122];
 const GENERIC_FOREST_RGB = [45, 138, 62];
 const RED_BORDER_RGB = [229, 37, 33];
+const RIPPLE_WATER_PAL = {
+  deep: [20, 68, 114],      // #144472
+  mid: [26, 78, 128],       // #1a4e80
+  shallow: [38, 92, 142],   // #265c8e
+  ripple: [93, 158, 212],   // #5d9ed4
+};
+
+function sampleBlueRippledWater(gx, gy, shoreAlpha) {
+  const depth = Math.min(1, Math.max(0, (shoreAlpha - 0.45) / 0.55));
+  let r, g, b;
+  if (depth < 0.5) {
+    const t = depth * 2;
+    r = RIPPLE_WATER_PAL.shallow[0] * (1 - t) + RIPPLE_WATER_PAL.mid[0] * t;
+    g = RIPPLE_WATER_PAL.shallow[1] * (1 - t) + RIPPLE_WATER_PAL.mid[1] * t;
+    b = RIPPLE_WATER_PAL.shallow[2] * (1 - t) + RIPPLE_WATER_PAL.mid[2] * t;
+  } else {
+    const t = (depth - 0.5) * 2;
+    r = RIPPLE_WATER_PAL.mid[0] * (1 - t) + RIPPLE_WATER_PAL.deep[0] * t;
+    g = RIPPLE_WATER_PAL.mid[1] * (1 - t) + RIPPLE_WATER_PAL.deep[1] * t;
+    b = RIPPLE_WATER_PAL.mid[2] * (1 - t) + RIPPLE_WATER_PAL.deep[2] * t;
+  }
+  const w1 = Math.sin(gx * 0.032 + gy * 0.14 + Math.sin(gy * 0.028) * 1.6);
+  const w2 = Math.sin(gx * 0.019 - gy * 0.095 + 1.7);
+  const wave = (w1 + w2) * 0.5;
+  if (wave > 0.72) {
+    const wt = (wave - 0.72) / 0.28;
+    r = r * (1 - wt * 0.42) + RIPPLE_WATER_PAL.ripple[0] * (wt * 0.42);
+    g = g * (1 - wt * 0.42) + RIPPLE_WATER_PAL.ripple[1] * (wt * 0.42);
+    b = b * (1 - wt * 0.42) + RIPPLE_WATER_PAL.ripple[2] * (wt * 0.42);
+  } else if (wave < -0.62) {
+    const dt = (-0.62 - wave) / 0.38;
+    r *= 1 - dt * 0.09;
+    g *= 1 - dt * 0.09;
+    b *= 1 - dt * 0.09;
+  }
+  return [r, g, b];
+}
 
 async function loadRawMaskTile(maskPm, x, y, size) {
   const tile = await maskPm.getZxy(14, x, y).catch(() => null);
@@ -383,6 +420,7 @@ for (const job of jobs) {
   const wAlpha = waterPx > 0
     ? boxBlurAlpha(morph1D(morph1D(morph1D(waterBin, SIZE, 2, true), SIZE, 2, false), SIZE, 2, false), SIZE, 3)
     : null;
+  const shoreAlpha = waterPx > 0 ? boxBlurAlpha(waterBin, SIZE, Math.max(3, Math.round(SIZE / 42))) : null;
   const mudAlpha = mudflatPx > 0 ? boxBlurAlpha(mudflatBin, SIZE, 3) : null;
   // Pass 2: generic clear forest green filter (feather 3px)
   const fAlpha = forestPx > 0 ? boxBlurAlpha(forestBin, SIZE, 3) : null;
@@ -401,16 +439,14 @@ for (const job of jobs) {
     const wA = wAlpha ? wAlpha[i] : 0;
     const fA = fAlpha ? fAlpha[i] : 0;
     if (wA > 0.005) {
-      const mR = mudAlpha ? Math.min(1, mudAlpha[i]) : 0;
-      const k = (0.92 * (1 - mR) + 0.85 * mR) * wA;
-      const smL = (0.299 * smoothRgb[p] + 0.587 * smoothRgb[p + 1] + 0.114 * smoothRgb[p + 2]) / 255;
-      const scale = 0.92 + 0.16 * smL;
-      const tR = GENERIC_WATER_RGB[0] * (1 - mR) + GENERIC_MUDFLAT_RGB[0] * mR;
-      const tG = GENERIC_WATER_RGB[1] * (1 - mR) + GENERIC_MUDFLAT_RGB[1] * mR;
-      const tB = GENERIC_WATER_RGB[2] * (1 - mR) + GENERIC_MUDFLAT_RGB[2] * mR;
-      out[p] = clampByte(rgb[p] * (1 - k) + tR * scale * k);
-      out[p + 1] = clampByte(rgb[p + 1] * (1 - k) + tG * scale * k);
-      out[p + 2] = clampByte(rgb[p + 2] * (1 - k) + tB * scale * k);
+      const k = 0.94 * wA;
+      const px = i % SIZE, py = (i - px) / SIZE;
+      const gx = (coords.x * SIZE + px) * (1024 / SIZE);
+      const gy = (coords.y * SIZE + py) * (1024 / SIZE);
+      const [tR, tG, tB] = sampleBlueRippledWater(gx, gy, shoreAlpha ? shoreAlpha[i] : 1);
+      out[p] = clampByte(rgb[p] * (1 - k) + tR * k);
+      out[p + 1] = clampByte(rgb[p + 1] * (1 - k) + tG * k);
+      out[p + 2] = clampByte(rgb[p + 2] * (1 - k) + tB * k);
     } else if (fA > 0.005) {
       const k = 0.62 * fA;
       const smL = (0.299 * smoothRgb[p] + 0.587 * smoothRgb[p + 1] + 0.114 * smoothRgb[p + 2]) / 255;
