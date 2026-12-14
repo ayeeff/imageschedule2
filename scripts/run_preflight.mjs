@@ -26,7 +26,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { GATE_LIMITS } from "./lib/render_gates.mjs";
-import { MIN_PATCHED_WATER_TILES, verifyPatchedWaterTiles } from "./lib/patched_sat_gate.mjs";
+import { MIN_PATCHED_WATER_TILES, MIN_PATCHED_FOREST_TILES, verifyPatchedWaterTiles } from "./lib/patched_sat_gate.mjs";
 
 const SCRIPTS_DIR = import.meta.dirname;
 const JOBS_PATH = path.resolve(process.env.JOBS_PATH || "fixwater_hk/jobs.json");
@@ -37,6 +37,7 @@ const PATCHED_SAT_ROOT = process.env.PATCHED_SAT_ROOT ? path.resolve(process.env
 const RENDER_SAT_ROOT = process.env.RENDER_SAT_ROOT ? path.resolve(process.env.RENDER_SAT_ROOT) : "";
 const PATCHED_SAT_PMTILES = process.env.PATCHED_SAT_PMTILES || process.env.SAT_PATCHED_PMTILES || "";
 const MIN_PATCHED_WATER = Math.max(1, Number(process.env.MIN_PATCHED_WATER_TILES || MIN_PATCHED_WATER_TILES));
+const MIN_PATCHED_FOREST = Math.max(0, Number(process.env.MIN_PATCHED_FOREST_TILES ?? MIN_PATCHED_FOREST_TILES));
 const ALLOW_UNPATCHED_SATELLITE = process.env.ALLOW_UNPATCHED_SATELLITE === "1";
 const PATCH_ON_PARTIAL = process.env.PATCH_ON_PARTIAL === "1";
 const PREFLIGHT_OUT = path.resolve(process.env.PREFLIGHT_OUT || path.join(path.dirname(JOBS_PATH), "preflight.json"));
@@ -50,18 +51,20 @@ async function enforcePatchedWaterSample({ label, patchedPmtiles = "", patchedSa
     rawSatRoot: RAW_SAT_ROOT,
     jobs: jobsList,
     minPatched: MIN_PATCHED_WATER,
+    minPatchedForest: MIN_PATCHED_FOREST,
   });
   if (!res.ok) {
     fail(
       2,
-      `patched-water-check FAILED (${label}): found ${res.found.length}/${res.minPatched} patched water tiles after checking ${res.checked} in ${res.source}` +
+      `patched-sat-check FAILED (${label}): water=${res.found.length}/${res.minPatched}, forest=${res.foundForest.length}/${res.minPatchedForest} after checking ${res.checked} in ${res.source}` +
         (res.reason ? ` (${res.reason})` : "") +
         ". Refusing to proceed with unpatched satellite imagery."
     );
   }
+  const wList = res.found.map((x) => `${x.tileId}(w=${x.waterFrac})`).join(", ");
+  const fList = res.foundForest.map((x) => `${x.tileId}(f=${x.forestFrac})`).join(", ");
   console.log(
-    `[preflight] patched-water-check PASS (${label}): found ${res.found.length}/${res.minPatched} patched water tiles (checked ${res.checked}) in ${res.source}: ` +
-      res.found.map((x) => `${x.tileId}(w=${x.waterFrac}${x.diffFrac != null ? `,diff=${x.diffFrac}` : `,sd=${x.stdDev}`})`).join(", ")
+    `[preflight] patched-sat-check PASS (${label}): water=${res.found.length}/${res.minPatched} [${wList}], forest=${res.foundForest.length}/${res.minPatchedForest} [${fList}] (checked ${res.checked}) in ${res.source}`
   );
 }
 
@@ -126,7 +129,7 @@ if (PATCHED_SAT_PMTILES || PATCHED_SAT_ROOT || RENDER_SAT_ROOT) {
 } else if (!PATCH_SAT_OUT && !ALLOW_UNPATCHED_SATELLITE) {
   fail(
     2,
-    "no PATCHED_SAT_PMTILES, PATCHED_SAT_ROOT, RENDER_SAT_ROOT, or PATCH_SAT_OUT set. Must sample patched PMTiles/dir for >=3 patched water tiles before commencing any paid AI render run (set ALLOW_UNPATCHED_SATELLITE=1 only for non-render tests)."
+    "no PATCHED_SAT_PMTILES, PATCHED_SAT_ROOT, RENDER_SAT_ROOT, or PATCH_SAT_OUT set. Must sample patched PMTiles/dir for >=3 patched water tiles and >=3 patched forest tiles before commencing any paid AI render run (set ALLOW_UNPATCHED_SATELLITE=1 only for non-render tests)."
   );
 }
 

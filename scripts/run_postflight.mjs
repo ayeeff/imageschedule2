@@ -31,7 +31,7 @@ import path from "node:path";
 import { spawn } from "node:child_process";
 import { GATE_LIMITS } from "./lib/render_gates.mjs";
 import { PREFLIGHT_VERSION } from "./lib/preflight.mjs";
-import { MIN_PATCHED_WATER_TILES, verifyPatchedWaterTiles } from "./lib/patched_sat_gate.mjs";
+import { MIN_PATCHED_WATER_TILES, MIN_PATCHED_FOREST_TILES, verifyPatchedWaterTiles } from "./lib/patched_sat_gate.mjs";
 
 const SCRIPTS_DIR = import.meta.dirname;
 const RENDER_DIR = process.env.RENDER_DIR ? path.resolve(process.env.RENDER_DIR) : "";
@@ -40,6 +40,7 @@ const SAT_ROOT = process.env.SAT_ROOT ? path.resolve(process.env.SAT_ROOT) : "";
 const PATCHED_SAT_ROOT = process.env.PATCHED_SAT_ROOT ? path.resolve(process.env.PATCHED_SAT_ROOT) : "";
 const PATCHED_SAT_PMTILES = process.env.PATCHED_SAT_PMTILES || process.env.SAT_PATCHED_PMTILES || "";
 const MIN_PATCHED_WATER = Math.max(1, Number(process.env.MIN_PATCHED_WATER_TILES || MIN_PATCHED_WATER_TILES));
+const MIN_PATCHED_FOREST = Math.max(0, Number(process.env.MIN_PATCHED_FOREST_TILES ?? MIN_PATCHED_FOREST_TILES));
 const SAT_PMTILES = process.env.SAT_PMTILES || "";
 
 function fail(code, message) {
@@ -66,17 +67,19 @@ if (PATCHED_SAT_PMTILES || PATCHED_SAT_ROOT) {
     patchedSatRoot: PATCHED_SAT_ROOT,
     rawSatRoot: SAT_ROOT,
     minPatched: MIN_PATCHED_WATER,
+    minPatchedForest: MIN_PATCHED_FOREST,
   });
   if (!res.ok) {
     fail(
       2,
-      `patched-water-check FAILED: found ${res.found.length}/${res.minPatched} patched water tiles after checking ${res.checked} in ${res.source}` +
+      `patched-sat-check FAILED: water=${res.found.length}/${res.minPatched}, forest=${res.foundForest.length}/${res.minPatchedForest} after checking ${res.checked} in ${res.source}` +
         (res.reason ? ` (${res.reason})` : "")
     );
   }
+  const wList = res.found.map((x) => `${x.tileId}(w=${x.waterFrac})`).join(", ");
+  const fList = res.foundForest.map((x) => `${x.tileId}(f=${x.forestFrac})`).join(", ");
   console.log(
-    `[postflight] patched-water-check PASS: found ${res.found.length}/${res.minPatched} patched water tiles (checked ${res.checked}) in ${res.source}: ` +
-      res.found.map((x) => `${x.tileId}(w=${x.waterFrac}${x.diffFrac != null ? `,diff=${x.diffFrac}` : `,sd=${x.stdDev}`})`).join(", ")
+    `[postflight] patched-sat-check PASS: water=${res.found.length}/${res.minPatched} [${wList}], forest=${res.foundForest.length}/${res.minPatchedForest} [${fList}] (checked ${res.checked}) in ${res.source}`
   );
 }
 
