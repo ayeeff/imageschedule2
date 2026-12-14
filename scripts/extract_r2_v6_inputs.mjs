@@ -87,10 +87,10 @@ async function writeJpeg1024(rawBytes, outPath) {
 
 async function main() {
   const args = parseArgs(process.argv.slice(2));
-  const accountId = process.env.CLOUDFLARE_ACCOUNT_ID;
-  const accessKeyId = process.env.R2_DATALAKE_ACCESS_KEY_ID || process.env.R2_ACCESS_KEY_ID;
-  const secretAccessKey = process.env.R2_DATALAKE_SECRET_ACCESS_KEY || process.env.R2_SECRET_ACCESS_KEY;
-  const bucket = process.env.R2_BUCKET || "globe";
+  const accountId = (process.env.CLOUDFLARE_ACCOUNT_ID || "").trim();
+  const accessKeyId = (process.env.R2_DATALAKE_ACCESS_KEY_ID || process.env.R2_ACCESS_KEY_ID || "").trim();
+  const secretAccessKey = (process.env.R2_DATALAKE_SECRET_ACCESS_KEY || process.env.R2_SECRET_ACCESS_KEY || "").trim();
+  const bucket = (process.env.R2_BUCKET || "globe").trim();
   if (!accountId || !accessKeyId || !secretAccessKey) {
     throw new Error("Missing CLOUDFLARE_ACCOUNT_ID / R2_DATALAKE_ACCESS_KEY_ID / R2_DATALAKE_SECRET_ACCESS_KEY");
   }
@@ -106,6 +106,7 @@ async function main() {
   const s3 = new S3Client({
     region: "auto",
     endpoint: `https://${accountId}.r2.cloudflarestorage.com`,
+    forcePathStyle: true,
     credentials: { accessKeyId, secretAccessKey },
   });
 
