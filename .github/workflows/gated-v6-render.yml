@@ -170,7 +170,7 @@ jobs:
           OUT_ROOT: work/out-shard-${{ matrix.shard }}
           CLASS_STYLE_REFS: "1"
           PRECONDITION_LFW: "0"
-          WATER_COMPOSITE: "0"
+          WATER_COMPOSITE: "1"
           MAX_GATE_ATTEMPTS: ${{ inputs.max_gate_attempts || '2' }}
         run: node scripts/fixwater_klein4b.mjs
       - name: Upload shard renders artifact

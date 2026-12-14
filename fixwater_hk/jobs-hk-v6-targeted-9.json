@@ -1,0 +1,74 @@
+[
+  {
+    "city": "hongkong",
+    "style": "sinosphere",
+    "ref": "sinosphere_ref_16x9.jpg",
+    "satFile": "hongkong-z14-13372-7136-satellite-ref.jpg",
+    "tileId": "z14/13372/7136",
+    "saveAs": "hongkong-z14-13372-7136-sinosphere.jpg"
+  },
+  {
+    "city": "hongkong",
+    "style": "sinosphere",
+    "ref": "sinosphere_ref_16x9.jpg",
+    "satFile": "hongkong-z14-13373-7138-satellite-ref.jpg",
+    "tileId": "z14/13373/7138",
+    "saveAs": "hongkong-z14-13373-7138-sinosphere.jpg"
+  },
+  {
+    "city": "hongkong",
+    "style": "sinosphere",
+    "ref": "sinosphere_ref_16x9.jpg",
+    "satFile": "hongkong-z14-13366-7135-satellite-ref.jpg",
+    "tileId": "z14/13366/7135",
+    "saveAs": "hongkong-z14-13366-7135-sinosphere.jpg"
+  },
+  {
+    "city": "hongkong",
+    "style": "sinosphere",
+    "ref": "sinosphere_ref_16x9.jpg",
+    "satFile": "hongkong-z14-13370-7133-satellite-ref.jpg",
+    "tileId": "z14/13370/7133",
+    "saveAs": "hongkong-z14-13370-7133-sinosphere.jpg"
+  },
+  {
+    "city": "hongkong",
+    "style": "sinosphere",
+    "ref": "sinosphere_ref_16x9.jpg",
+    "satFile": "hongkong-z14-13379-7141-satellite-ref.jpg",
+    "tileId": "z14/13379/7141",
+    "saveAs": "hongkong-z14-13379-7141-sinosphere.jpg"
+  },
+  {
+    "city": "hongkong",
+    "style": "sinosphere",
+    "ref": "sinosphere_ref_16x9.jpg",
+    "satFile": "hongkong-z14-13373-7132-satellite-ref.jpg",
+    "tileId": "z14/13373/7132",
+    "saveAs": "hongkong-z14-13373-7132-sinosphere.jpg"
+  },
+  {
+    "city": "hongkong",
+    "style": "sinosphere",
+    "ref": "sinosphere_ref_16x9.jpg",
+    "satFile": "hongkong-z14-13373-7133-satellite-ref.jpg",
+    "tileId": "z14/13373/7133",
+    "saveAs": "hongkong-z14-13373-7133-sinosphere.jpg"
+  },
+  {
+    "city": "hongkong",
+    "style": "sinosphere",
+    "ref": "sinosphere_ref_16x9.jpg",
+    "satFile": "hongkong-z14-13374-7130-satellite-ref.jpg",
+    "tileId": "z14/13374/7130",
+    "saveAs": "hongkong-z14-13374-7130-sinosphere.jpg"
+  },
+  {
+    "city": "hongkong",
+    "style": "sinosphere",
+    "ref": "sinosphere_ref_16x9.jpg",
+    "satFile": "hongkong-z14-13374-7138-satellite-ref.jpg",
+    "tileId": "z14/13374/7138",
+    "saveAs": "hongkong-z14-13374-7138-sinosphere.jpg"
+  }
+]

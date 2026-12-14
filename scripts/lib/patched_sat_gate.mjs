@@ -6,9 +6,9 @@ import { PMTiles, tileIdToZxy } from "pmtiles";
 export const MIN_PATCHED_WATER_TILES = 3;
 export const MIN_PATCHED_FOREST_TILES = 3;
 
-const SEA_COLOR = [43, 122, 140];   // #2b7a8c (open sea / lake / river water patch)
-const MUD_COLOR = [138, 115, 86];   // #8a7356 (shallow brown-green mudflat water patch)
-const FOREST_COLOR = [45, 138, 62]; // #2d8a3e (marked green forest canopy patch)
+const DEEP_BLUE_WATER_COLOR = [22, 74, 122]; // #164a7a (unified deep & shallow water patch)
+const TEAL_WATER_COLOR = [43, 122, 140];     // #2b7a8c (legacy v6 teal water patch)
+const FOREST_COLOR = [45, 138, 62];          // #2d8a3e (marked green forest canopy patch)
 const COLOR_TOL = 24;
 const MIN_WATER_FRAC = 0.05;
 const MIN_FOREST_FRAC = 0.05;
@@ -78,14 +78,20 @@ async function analyzeTileBuffer(buf, rawBuf = null) {
     const g = data[i * 3 + 1];
     const b = data[i * 3 + 2];
 
-    const isSea =
-      Math.abs(r - SEA_COLOR[0]) <= COLOR_TOL &&
-      Math.abs(g - SEA_COLOR[1]) <= COLOR_TOL &&
-      Math.abs(b - SEA_COLOR[2]) <= COLOR_TOL;
-    const isMud =
-      Math.abs(r - MUD_COLOR[0]) <= COLOR_TOL &&
-      Math.abs(g - MUD_COLOR[1]) <= COLOR_TOL &&
-      Math.abs(b - MUD_COLOR[2]) <= COLOR_TOL;
+    const isDeepBlue =
+      b > r + 40 &&
+      b > g + 20 &&
+      Math.abs(r - DEEP_BLUE_WATER_COLOR[0]) <= COLOR_TOL &&
+      Math.abs(g - DEEP_BLUE_WATER_COLOR[1]) <= COLOR_TOL &&
+      Math.abs(b - DEEP_BLUE_WATER_COLOR[2]) <= COLOR_TOL;
+    const isTeal =
+      b > r + 45 &&
+      g > r + 40 &&
+      Math.abs(r - TEAL_WATER_COLOR[0]) <= COLOR_TOL &&
+      Math.abs(g - TEAL_WATER_COLOR[1]) <= COLOR_TOL &&
+      Math.abs(b - TEAL_WATER_COLOR[2]) <= COLOR_TOL;
+    const isSea = isDeepBlue || isTeal;
+    const isMud = false;
     const isForest =
       g > r + 40 &&
       g > b + 35 &&

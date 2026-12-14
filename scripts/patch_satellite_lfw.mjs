@@ -28,8 +28,8 @@ import {
 } from "./lib/water_mvt_filter.mjs";
 import { loadSatelliteMaskAt, WATER_COMPOSITE_MASK_DELTA } from "./lib/water_composite.mjs";
 
-const GENERIC_WATER_RGB = [43, 122, 140];
-const GENERIC_MUDFLAT_RGB = [138, 115, 86];
+const GENERIC_WATER_RGB = [22, 74, 122];
+const GENERIC_MUDFLAT_RGB = [22, 74, 122];
 const GENERIC_FOREST_RGB = [45, 138, 62];
 const RED_BORDER_RGB = [229, 37, 33];
 

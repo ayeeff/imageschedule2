@@ -98,7 +98,7 @@ export function buildCellPrompt({ style, promptClass, mode, waterPctLabel, bridg
     ? " Preserve ONLY the real bridges, piers, or causeways explicitly visible in input_image_0."
     : "";
   const mudflatNote = hasMudflatWater
-    ? `, and render shallow brown-green mudflat bay areas (${mudflatPctLabel || "present"}) as calm flat stylized shallow water with a natural brown-green hue`
+    ? `, including shallow bay water areas (${mudflatPctLabel || "present"}) which must also be painted as calm flat stylized deep-blue open water`
     : "";
 
   if (promptClass === "FOREST") {
@@ -106,7 +106,7 @@ export function buildCellPrompt({ style, promptClass, mode, waterPctLabel, bridg
     // keeps buildings off the tile - and gains the measured water clause, the
     // only water wording W5 allows in a FOREST prompt.
     const waterClause = hasVerifiedWater
-      ? ` CRITICAL: ${waterPctLabel} of input_image_0 is verified open water, clearly marked as smooth blue-teal water inside the red outline in input_image_0 — replace everything inside the water red outline with ONLY calm, empty, flat stylized water${mudflatNote}, completely remove the red line, and put NO buildings, roads, piers or structures on it.${bridgeKeep}`
+      ? ` CRITICAL: ${waterPctLabel} of input_image_0 is verified open water, clearly marked as smooth deep-blue water inside the red outline in input_image_0 — replace everything inside the water red outline with ONLY calm, empty, flat stylized water${mudflatNote}, completely remove the red line, and put NO buildings, roads, piers or structures on it.${bridgeKeep}`
       : "";
     return `${styleBase} Follow input_image_0 strictly: every dark-green shadowed hillside and smooth bright-green area inside the red outline in input_image_0 is dense forested mountain terrain — fill everything inside the forest red outline with ONLY dense green trees and foliage, completely remove the red line cleanly into natural greenery, and NEVER draw buildings, courtyards, or roads inside the forest red outline or within 20m of it. Use input_image_1 ONLY for tree linework and green foliage palette.${waterClause} ${NO_RED_LINE_CLAUSE} ${FULL_BLEED_CLAUSE}`;
   }
@@ -119,9 +119,9 @@ export function buildCellPrompt({ style, promptClass, mode, waterPctLabel, bridg
         ? "Preserve ONLY the real bridges, piers, or causeways explicitly visible in input_image_0."
         : "Keep all open water completely empty and calm.";
     const mudflatSentence = hasMudflatWater
-      ? ` Shallow brown-green mudflat and silt-laden bay areas (${mudflatPctLabel || "present"}) are calm shallow water tiles — render them as calm, flat, empty stylized shallow water with a natural brown-green hue, not dry land.`
+      ? ` Shallow bay water areas (${mudflatPctLabel || "present"}) are calm open water tiles — render them as calm, flat, empty stylized deep-blue water with zero structures, not dry brown mud.`
       : "";
-    return `${styleBase} CRITICAL: ${waterPctLabel} of input_image_0 is verified open water — all water areas are clearly marked as smooth blue-teal water inside the red outline in input_image_0; replace everything inside the red outline with ONLY calm, empty, flat stylized water, keep the area inside the red outline and 20m next to it completely clear of structures, and completely remove the red line cleanly into natural shoreline.${mudflatSentence} ${bridgeRule} Use input_image_1 ONLY for colour palette and ink style; NEVER copy its layout, its shapes or its geometry. ${NO_RED_LINE_CLAUSE} ${FULL_BLEED_CLAUSE}`;
+    return `${styleBase} CRITICAL: ${waterPctLabel} of input_image_0 is verified open water — all water areas are clearly marked as smooth deep-blue water inside the red outline in input_image_0; replace everything inside the red outline with ONLY calm, empty, flat stylized water, keep the area inside the red outline and 20m next to it completely clear of structures, and completely remove the red line cleanly into natural shoreline.${mudflatSentence} ${bridgeRule} Use input_image_1 ONLY for colour palette and ink style; NEVER copy its layout, its shapes or its geometry. ${NO_RED_LINE_CLAUSE} ${FULL_BLEED_CLAUSE}`;
   }
   // WATER_STYLE - coastal / mixed, water present but land dominates.
   // The verified-water clause is what stops the model from building a city on
@@ -131,7 +131,7 @@ export function buildCellPrompt({ style, promptClass, mode, waterPctLabel, bridg
   const bridgeRule = bridgesLabel === "yes"
     ? " Preserve ONLY the real bridges, piers, or causeways explicitly visible in input_image_0."
     : "";
-  const waterClause = ` CRITICAL: ${waterPctLabel} of input_image_0 is verified open water, clearly marked as smooth blue-teal water inside the red outline in input_image_0 — replace everything inside the water red outline with ONLY calm, empty, flat stylized water${mudflatNote}, and put ZERO buildings, courtyards, invented islands, roads, piers or structures anywhere inside the blue-teal water region or within 20m of its red outline.${bridgeRule}`;
+  const waterClause = ` CRITICAL: ${waterPctLabel} of input_image_0 is verified open water, clearly marked as smooth deep-blue water inside the red outline in input_image_0 — replace everything inside the water red outline with ONLY calm, empty, flat stylized water${mudflatNote}, and put ZERO buildings, courtyards, invented islands, roads, piers or structures anywhere inside the deep-blue water region or within 20m of its red outline.${bridgeRule}`;
   return `${styleBase}${waterClause} Follow input_image_0 strictly for geography: keep every coastline, road, intersection, park, and city block in the exact same position and orientation. Fill every smooth bright-green forest area inside its red outline with ONLY dense green trees and foliage, NEVER draw buildings inside any water or forest red outline or within 20m next to them, and completely remove the red line cleanly into natural shoreline, ground, or trees. Use input_image_1 ONLY for art style, linework, and palette; NEVER copy its layout or landmarks. ${NO_RED_LINE_CLAUSE} ${FULL_BLEED_CLAUSE}`;
 }
 
