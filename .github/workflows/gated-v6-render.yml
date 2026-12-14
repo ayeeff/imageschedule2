@@ -65,6 +65,7 @@ jobs:
           JOBS_PATH: ${{ inputs.jobs_path }}
           SAT_ROOT: work/satellite-raw
           PATCHED_SAT_ROOT: work/satellite-patched-v6
+          PATCHED_SAT_PMTILES: work/pmtiles/${{ inputs.city }}-satellite-patched-v6.pmtiles
           VECTOR_PM: work/pmtiles/${{ inputs.city }}.pmtiles
           SATELLITE_WATER_MASK_PM: work/pmtiles/${{ inputs.city }}-watermask-v2.pmtiles
           PREFLIGHT_OUT: work/preflight.json
@@ -226,6 +227,7 @@ jobs:
           PREFLIGHT_PATH: work/preflight.json
           SAT_ROOT: work/satellite-raw
           PATCHED_SAT_ROOT: work/satellite-patched-v6
+          PATCHED_SAT_PMTILES: work/pmtiles/${{ inputs.city }}-satellite-patched-v6.pmtiles
           SAT_PMTILES: work/pmtiles/${{ inputs.city }}-satellite.pmtiles
           VECTOR_PM: work/pmtiles/${{ inputs.city }}.pmtiles
           SATELLITE_WATER_MASK_PM: work/pmtiles/${{ inputs.city }}-watermask-v2.pmtiles

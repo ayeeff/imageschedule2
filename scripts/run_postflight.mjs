@@ -31,12 +31,15 @@ import path from "node:path";
 import { spawn } from "node:child_process";
 import { GATE_LIMITS } from "./lib/render_gates.mjs";
 import { PREFLIGHT_VERSION } from "./lib/preflight.mjs";
+import { MIN_PATCHED_WATER_TILES, verifyPatchedWaterTiles } from "./lib/patched_sat_gate.mjs";
 
 const SCRIPTS_DIR = import.meta.dirname;
 const RENDER_DIR = process.env.RENDER_DIR ? path.resolve(process.env.RENDER_DIR) : "";
 const PREFLIGHT_PATH = process.env.PREFLIGHT_PATH ? path.resolve(process.env.PREFLIGHT_PATH) : "";
 const SAT_ROOT = process.env.SAT_ROOT ? path.resolve(process.env.SAT_ROOT) : "";
 const PATCHED_SAT_ROOT = process.env.PATCHED_SAT_ROOT ? path.resolve(process.env.PATCHED_SAT_ROOT) : "";
+const PATCHED_SAT_PMTILES = process.env.PATCHED_SAT_PMTILES || process.env.SAT_PATCHED_PMTILES || "";
+const MIN_PATCHED_WATER = Math.max(1, Number(process.env.MIN_PATCHED_WATER_TILES || MIN_PATCHED_WATER_TILES));
 const SAT_PMTILES = process.env.SAT_PMTILES || "";
 
 function fail(code, message) {
@@ -55,6 +58,26 @@ if (!SAT_ROOT && !SAT_PMTILES) {
 }
 if (PATCHED_SAT_ROOT && SAT_ROOT && PATCHED_SAT_ROOT === SAT_ROOT) {
   fail(2, "SAT_ROOT must point to the untouched raw satellite baseline, never to PATCHED_SAT_ROOT.");
+}
+
+if (PATCHED_SAT_PMTILES || PATCHED_SAT_ROOT) {
+  const res = await verifyPatchedWaterTiles({
+    patchedPmtiles: PATCHED_SAT_PMTILES,
+    patchedSatRoot: PATCHED_SAT_ROOT,
+    rawSatRoot: SAT_ROOT,
+    minPatched: MIN_PATCHED_WATER,
+  });
+  if (!res.ok) {
+    fail(
+      2,
+      `patched-water-check FAILED: found ${res.found.length}/${res.minPatched} patched water tiles after checking ${res.checked} in ${res.source}` +
+        (res.reason ? ` (${res.reason})` : "")
+    );
+  }
+  console.log(
+    `[postflight] patched-water-check PASS: found ${res.found.length}/${res.minPatched} patched water tiles (checked ${res.checked}) in ${res.source}: ` +
+      res.found.map((x) => `${x.tileId}(w=${x.waterFrac}${x.diffFrac != null ? `,diff=${x.diffFrac}` : `,sd=${x.stdDev}`})`).join(", ")
+  );
 }
 
 // A stale artifact is not a warning. Stage 2 compares the render against the

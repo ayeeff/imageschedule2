@@ -26,18 +26,46 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { GATE_LIMITS } from "./lib/render_gates.mjs";
+import { MIN_PATCHED_WATER_TILES, verifyPatchedWaterTiles } from "./lib/patched_sat_gate.mjs";
 
 const SCRIPTS_DIR = import.meta.dirname;
 const JOBS_PATH = path.resolve(process.env.JOBS_PATH || "fixwater_hk/jobs.json");
 const SAT_ROOT = path.resolve(process.env.SAT_ROOT || "fixwater_hk");
 const RAW_SAT_ROOT = process.env.RAW_SAT_ROOT ? path.resolve(process.env.RAW_SAT_ROOT) : SAT_ROOT;
 const PATCH_SAT_OUT = process.env.PATCH_SAT_OUT ? path.resolve(process.env.PATCH_SAT_OUT) : "";
+const PATCHED_SAT_ROOT = process.env.PATCHED_SAT_ROOT ? path.resolve(process.env.PATCHED_SAT_ROOT) : "";
+const RENDER_SAT_ROOT = process.env.RENDER_SAT_ROOT ? path.resolve(process.env.RENDER_SAT_ROOT) : "";
+const PATCHED_SAT_PMTILES = process.env.PATCHED_SAT_PMTILES || process.env.SAT_PATCHED_PMTILES || "";
+const MIN_PATCHED_WATER = Math.max(1, Number(process.env.MIN_PATCHED_WATER_TILES || MIN_PATCHED_WATER_TILES));
+const ALLOW_UNPATCHED_SATELLITE = process.env.ALLOW_UNPATCHED_SATELLITE === "1";
 const PATCH_ON_PARTIAL = process.env.PATCH_ON_PARTIAL === "1";
 const PREFLIGHT_OUT = path.resolve(process.env.PREFLIGHT_OUT || path.join(path.dirname(JOBS_PATH), "preflight.json"));
 const VECTOR_PM = process.env.VECTOR_PM || process.env.VECTOR_PMTILES || process.env.VECTOR_PM_PATH || "";
 const MASK_PM = process.env.SATELLITE_WATER_MASK_PM || process.env.SATELLITE_WATER_MASK_PMTILES || "";
 
-function runSatellitePatchIfConfigured(doc) {
+async function enforcePatchedWaterSample({ label, patchedPmtiles = "", patchedSatRoot = "", jobsList = [] }) {
+  const res = await verifyPatchedWaterTiles({
+    patchedPmtiles,
+    patchedSatRoot,
+    rawSatRoot: RAW_SAT_ROOT,
+    jobs: jobsList,
+    minPatched: MIN_PATCHED_WATER,
+  });
+  if (!res.ok) {
+    fail(
+      2,
+      `patched-water-check FAILED (${label}): found ${res.found.length}/${res.minPatched} patched water tiles after checking ${res.checked} in ${res.source}` +
+        (res.reason ? ` (${res.reason})` : "") +
+        ". Refusing to proceed with unpatched satellite imagery."
+    );
+  }
+  console.log(
+    `[preflight] patched-water-check PASS (${label}): found ${res.found.length}/${res.minPatched} patched water tiles (checked ${res.checked}) in ${res.source}: ` +
+      res.found.map((x) => `${x.tileId}(w=${x.waterFrac}${x.diffFrac != null ? `,diff=${x.diffFrac}` : `,sd=${x.stdDev}`})`).join(", ")
+  );
+}
+
+async function runSatellitePatchIfConfigured(doc, jobsList) {
   if (!PATCH_SAT_OUT || !doc || !Array.isArray(doc.cells)) return;
   console.log("");
   console.log("=== 2-pass satellite patch (Pass 1: water filter, Pass 2: forest filter) ===");
@@ -58,6 +86,7 @@ function runSatellitePatchIfConfigured(doc) {
     console.error(`[preflight] satellite patch exited ${r.status}`);
     process.exit(r.status === null ? 1 : r.status);
   }
+  await enforcePatchedWaterSample({ label: "post-patch", patchedSatRoot: PATCH_SAT_OUT, jobsList });
   console.log(`patched   ${PATCH_SAT_OUT}`);
   console.log("Inspect patched satellite tiles in PATCH_SAT_OUT for defects, then pass RENDER_SAT_ROOT=" + PATCH_SAT_OUT + " to the renderer.");
 }
@@ -87,6 +116,20 @@ if (!VECTOR_PM) {
 }
 if (isLocal(VECTOR_PM) && !fs.existsSync(VECTOR_PM)) fail(2, `vector PMTiles not found: ${VECTOR_PM}`);
 
+if (PATCHED_SAT_PMTILES || PATCHED_SAT_ROOT || RENDER_SAT_ROOT) {
+  await enforcePatchedWaterSample({
+    label: "pre-render-input",
+    patchedPmtiles: PATCHED_SAT_PMTILES,
+    patchedSatRoot: PATCHED_SAT_ROOT || RENDER_SAT_ROOT,
+    jobsList: jobs,
+  });
+} else if (!PATCH_SAT_OUT && !ALLOW_UNPATCHED_SATELLITE) {
+  fail(
+    2,
+    "no PATCHED_SAT_PMTILES, PATCHED_SAT_ROOT, RENDER_SAT_ROOT, or PATCH_SAT_OUT set. Must sample patched PMTiles/dir for >=3 patched water tiles before commencing any paid AI render run (set ALLOW_UNPATCHED_SATELLITE=1 only for non-render tests)."
+  );
+}
+
 console.log("=== gate stage 1: preflight (no credit is spent) ===");
 console.log(`jobs      ${JOBS_PATH} (${jobs.length} cell(s))`);
 console.log(`satellite ${SAT_ROOT}`);
@@ -99,7 +142,7 @@ const child = spawn(process.execPath, [path.join(SCRIPTS_DIR, "preflight_cells.m
   env: { ...process.env, JOBS_PATH, SAT_ROOT, PREFLIGHT_OUT, VECTOR_PM, SATELLITE_WATER_MASK_PM: MASK_PM },
 });
 
-child.on("exit", (code) => {
+child.on("exit", async (code) => {
   // The artifact is written before the stage fails closed, so it is read on the
   // failure path too: a cell rejected by the water-claim agreement gate is
   // exactly the cell the owner needs named, and that rejection IS the failure.
@@ -117,7 +160,7 @@ child.on("exit", (code) => {
       console.log(`[preflight] mudflat   ${mudCount} cell(s) with verified brown-green shallow mudflat water (rendered as brown-green water tiles in FLUX)`);
     }
     console.error(`[preflight] read ${PREFLIGHT_OUT.replace(/\.json$/i, "")}-report.md for the per-cell reasons.`);
-    if (PATCH_ON_PARTIAL) runSatellitePatchIfConfigured(doc);
+    if (PATCH_ON_PARTIAL) await runSatellitePatchIfConfigured(doc, jobs);
     process.exit(code === null ? 1 : code);
   }
   if (!doc || !Array.isArray(doc.cells)) {
@@ -161,5 +204,5 @@ child.on("exit", (code) => {
   console.log(`report    ${PREFLIGHT_OUT.replace(/\.json$/i, "")}-report.md`);
   console.log("");
   console.log("Next: the renderer needs PREFLIGHT_PATH=" + PREFLIGHT_OUT + " and refuses to spend without it.");
-  runSatellitePatchIfConfigured(doc);
+  await runSatellitePatchIfConfigured(doc, jobs);
 });
