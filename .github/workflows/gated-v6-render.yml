@@ -204,6 +204,11 @@ jobs:
           pattern: render-shard-*
           path: work/renders
           merge-multiple: false
+      - name: Flatten rendered tiles for Stage 2 postflight
+        run: |
+          mkdir -p work/renders-flat
+          find work/renders -type f -name '*.jpg' -exec cp -f {} work/renders-flat/ \;
+          echo "Flattened $(ls -1 work/renders-flat/*.jpg 2>/dev/null | wc -l) JPEG tiles into work/renders-flat"
       - name: Download R2 PMTiles and extract baseline satellite tiles
         env:
           R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
@@ -217,7 +222,7 @@ jobs:
             --work-dir work
       - name: Run Stage 2 Postflight Gate
         env:
-          RENDER_DIR: work/renders
+          RENDER_DIR: work/renders-flat
           PREFLIGHT_PATH: work/preflight.json
           SAT_ROOT: work/satellite-raw
           PATCHED_SAT_ROOT: work/satellite-patched-v6
