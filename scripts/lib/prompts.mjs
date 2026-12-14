@@ -105,10 +105,10 @@ export function buildCellPrompt({ style, promptClass, mode, waterPctLabel, bridg
     const waterClause = hasVerifiedWater
       ? ` CRITICAL: ${waterPctLabel} of input_image_0 is verified open water, clearly marked as smooth blue-teal water in input_image_0 — paint EVERY marked sea, bay, harbour, river and canal area as calm, empty, flat stylized water${mudflatNote}, and put NO buildings, roads, piers or structures on it.${bridgeKeep}`
       : "";
-    return `${styleBase} Follow input_image_0 strictly: every dark-green shadowed hillside is dense green forested mountain terrain. Use input_image_1 ONLY for tree linework and green foliage palette.${waterClause} ${FULL_BLEED_CLAUSE}`;
+    return `${styleBase} Follow input_image_0 strictly: every dark-green shadowed hillside and smooth bright-green marked forest area in input_image_0 is dense green forested mountain terrain — paint ONLY dense green trees and foliage there, and put NO buildings, courtyards, or roads on marked forest areas. Use input_image_1 ONLY for tree linework and green foliage palette.${waterClause} ${FULL_BLEED_CLAUSE}`;
   }
   if (promptClass === "LAND") {
-    return `${styleBase} Follow input_image_0 strictly for geography: keep every road, intersection, park, dense green forested mountain slope, and city block in the exact same position and orientation. Every dark-green shadowed hillside in input_image_0 is dense forested terrain. Use input_image_1 ONLY for art style, linework, and palette; NEVER copy its layout or landmarks. ${FULL_BLEED_CLAUSE}`;
+    return `${styleBase} Follow input_image_0 strictly for geography: keep every road, intersection, park, dense green forested mountain slope, and city block in the exact same position and orientation. Every dark-green shadowed hillside and smooth bright-green marked forest area in input_image_0 is dense forested woodland terrain — paint ONLY dense green trees and foliage there, with NO buildings, courtyards, or roads on marked forest slopes. Use input_image_1 ONLY for art style, linework, and palette; NEVER copy its layout or landmarks. ${FULL_BLEED_CLAUSE}`;
   }
   if (promptClass === "WATER_ONLY") {
     const bridgeRule =
@@ -129,7 +129,7 @@ export function buildCellPrompt({ style, promptClass, mode, waterPctLabel, bridg
     ? " Preserve ONLY the real bridges, piers, or causeways explicitly visible in input_image_0."
     : "";
   const waterClause = ` CRITICAL: ${waterPctLabel} of input_image_0 is verified open water, clearly marked as smooth blue-teal water in input_image_0 — paint EVERY marked sea, bay, harbour, river and canal area as calm, empty, flat stylized water${mudflatNote}, and put NO buildings, roads, piers or structures on it.${bridgeRule}`;
-  return `${styleBase}${waterClause} Follow input_image_0 strictly for geography: keep every coastline, road, intersection, park, and city block in the exact same position and orientation. Use input_image_1 ONLY for art style, linework, and palette; NEVER copy its layout or landmarks. ${FULL_BLEED_CLAUSE}`;
+  return `${styleBase}${waterClause} Follow input_image_0 strictly for geography: keep every coastline, road, intersection, park, and city block in the exact same position and orientation. Every dark-green or smooth bright-green marked forest area in input_image_0 is dense forested mountain terrain — paint ONLY dense green trees and foliage there, and put NO buildings on marked forest areas. Use input_image_1 ONLY for art style, linework, and palette; NEVER copy its layout or landmarks. ${FULL_BLEED_CLAUSE}`;
 }
 
 // Retry prefixes. Only the failing constraint is restated, never softened

@@ -73,6 +73,10 @@ export function isSatelliteWater(r, g, b, l, sd) {
   if (sum <= SAT_WATER_DARK_SUM) return true;
   // Legacy blue-dominant sea, kept so no previously verified cell regresses.
   if (l < 85 && b >= g - 6 && b >= r + 6) return true;
+  // Shallow turquoise / green-teal estuary sea: smooth, brighter than deep
+  // harbour (L 70..125), clearly green-teal (g >= r + 8 and b >= r, so warm
+  // yellow-green farmland where r > b never qualifies).
+  if (l < 125 && sd <= 14 && g >= r + 8 && b >= r && b >= g - 35) return true;
   // Flatness-first harbour: smooth, dark enough, and chromatic (green or
   // blue clearly above red) so grey concrete and asphalt never qualify.
   if (l >= SAT_WATER_L_MAX) return false;

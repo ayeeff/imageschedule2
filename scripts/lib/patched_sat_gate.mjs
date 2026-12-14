@@ -7,7 +7,7 @@ export const MIN_PATCHED_WATER_TILES = 3;
 
 const SEA_COLOR = [43, 122, 140];   // #2b7a8c (open sea / lake / river water patch)
 const MUD_COLOR = [138, 115, 86];   // #8a7356 (shallow brown-green mudflat water patch)
-const COLOR_TOL = 18;
+const COLOR_TOL = 24;
 const MIN_WATER_FRAC = 0.05;
 const MIN_RAW_DIFF_FRAC = 0.03;
 const MAX_PATCH_COLOR_STDDEV = 14;

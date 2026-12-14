@@ -30,7 +30,7 @@ import { loadSatelliteMaskAt, WATER_COMPOSITE_MASK_DELTA } from "./lib/water_com
 
 const GENERIC_WATER_RGB = [43, 122, 140];
 const GENERIC_MUDFLAT_RGB = [138, 115, 86];
-const GENERIC_FOREST_RGB = [46, 118, 52];
+const GENERIC_FOREST_RGB = [45, 138, 62];
 
 async function loadRawMaskTile(maskPm, x, y, size) {
   const tile = await maskPm.getZxy(14, x, y).catch(() => null);
@@ -403,16 +403,12 @@ for (const job of jobs) {
       out[p + 1] = clampByte(rgb[p + 1] * (1 - k) + tG * scale * k);
       out[p + 2] = clampByte(rgb[p + 2] * (1 - k) + tB * scale * k);
     } else if (fA > 0.005) {
-      const k = 0.60 * fA;
-      const lr = gammaLut[rgb[p]], lg = gammaLut[rgb[p + 1]], lb = gammaLut[rgb[p + 2]];
-      const lum = (0.299 * lr + 0.587 * lg + 0.114 * lb) / 255;
-      const fScale = 0.65 + 0.70 * lum;
-      const fr = lr * 0.45 + GENERIC_FOREST_RGB[0] * fScale * 0.55;
-      const fg = lg * 0.45 + GENERIC_FOREST_RGB[1] * fScale * 0.55;
-      const fb = lb * 0.45 + GENERIC_FOREST_RGB[2] * fScale * 0.55;
-      out[p] = clampByte(rgb[p] * (1 - k) + fr * k);
-      out[p + 1] = clampByte(rgb[p + 1] * (1 - k) + fg * k);
-      out[p + 2] = clampByte(rgb[p + 2] * (1 - k) + fb * k);
+      const k = 0.85 * fA;
+      const smL = (0.299 * smoothRgb[p] + 0.587 * smoothRgb[p + 1] + 0.114 * smoothRgb[p + 2]) / 255;
+      const fScale = 0.88 + 0.24 * smL;
+      out[p] = clampByte(rgb[p] * (1 - k) + GENERIC_FOREST_RGB[0] * fScale * k);
+      out[p + 1] = clampByte(rgb[p + 1] * (1 - k) + GENERIC_FOREST_RGB[1] * fScale * k);
+      out[p + 2] = clampByte(rgb[p + 2] * (1 - k) + GENERIC_FOREST_RGB[2] * fScale * k);
     }
   }
 
