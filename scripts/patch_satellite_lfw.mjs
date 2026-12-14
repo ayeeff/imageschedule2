@@ -412,9 +412,11 @@ for (const job of jobs) {
       out[p + 1] = clampByte(rgb[p + 1] * (1 - k) + tG * scale * k);
       out[p + 2] = clampByte(rgb[p + 2] * (1 - k) + tB * scale * k);
     } else if (fA > 0.005) {
-      const k = 0.85 * fA;
+      const k = 0.62 * fA;
       const smL = (0.299 * smoothRgb[p] + 0.587 * smoothRgb[p + 1] + 0.114 * smoothRgb[p + 2]) / 255;
-      const fScale = 0.88 + 0.24 * smL;
+      const pxL = (0.299 * rgb[p] + 0.587 * rgb[p + 1] + 0.114 * rgb[p + 2]) / 255;
+      const detail = (pxL - smL) * 1.15;
+      const fScale = Math.max(0.75, Math.min(1.25, 0.96 + 0.16 * smL + detail));
       out[p] = clampByte(rgb[p] * (1 - k) + GENERIC_FOREST_RGB[0] * fScale * k);
       out[p + 1] = clampByte(rgb[p + 1] * (1 - k) + GENERIC_FOREST_RGB[1] * fScale * k);
       out[p + 2] = clampByte(rgb[p + 2] * (1 - k) + GENERIC_FOREST_RGB[2] * fScale * k);

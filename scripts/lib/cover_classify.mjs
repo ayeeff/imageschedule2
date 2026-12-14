@@ -208,6 +208,17 @@ export function classifySourceCover(blocks) {
     // harbour reads as terrain and a faithful render of the harbour is
     // reported as invented sea.
     else if (textured && blue) kinds[i] = KIND_WATER_ROUGH;
+    // Ultra-flat murky olive/mudflat bay water (e.g. Deep Bay estuary), which is
+    // green-olive rather than blue-dominant but far smoother than forest canopy.
+    else if (
+      b.cv <= 0.08 &&
+      b.hpN <= 0.015 &&
+      b.l >= 45 &&
+      b.l <= 135 &&
+      b.br >= 0.65 &&
+      b.gr >= 0.95 &&
+      b.gr <= 1.75
+    ) kinds[i] = KIND_WATER;
     // Forest is green-dominant AND not water. Water is tested FIRST on purpose:
     // Hong Kong harbour is green in Sentinel-2, so a green test without the
     // water test counts the harbour as forest.
