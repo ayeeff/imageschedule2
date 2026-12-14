@@ -17,6 +17,9 @@ import { classSafeThemeDetail } from "./hybrid_prompt.mjs";
 
 export { FULL_BLEED_CLAUSE };
 
+const NO_RED_LINE_CLAUSE =
+  "CRITICAL: The bright red outline in input_image_0 is ONLY an invisible editing mask guide — NEVER include, draw, or leave ANY red line, red outline, red border, red curb, or red stroke in the final output image; completely erase all red pixels into seamless natural ground or foliage.";
+
 export const WATER_STYLE_PROMPTS = {
   isometric:
     "Transform input_image_0 (aerial satellite map tile) into the exact Isometric / SimCity 3D pixel-art style of input_image_1: crisp dark outlines, sunlit pixel-art building blocks, clean street grids, compact towers and houses matching the satellite layout, calm sandy-beige roads, green parks, and calm uniform teal-blue open water.",
@@ -105,10 +108,10 @@ export function buildCellPrompt({ style, promptClass, mode, waterPctLabel, bridg
     const waterClause = hasVerifiedWater
       ? ` CRITICAL: ${waterPctLabel} of input_image_0 is verified open water, clearly marked as smooth blue-teal water inside the red outline in input_image_0 — replace everything inside the water red outline with ONLY calm, empty, flat stylized water${mudflatNote}, completely remove the red line, and put NO buildings, roads, piers or structures on it.${bridgeKeep}`
       : "";
-    return `${styleBase} Follow input_image_0 strictly: every dark-green shadowed hillside and smooth bright-green area inside the red outline in input_image_0 is dense forested mountain terrain — fill everything inside the forest red outline with ONLY dense green trees and foliage, completely remove the red line cleanly into natural greenery, and NEVER draw buildings, courtyards, or roads inside the forest red outline or within 20m of it. Use input_image_1 ONLY for tree linework and green foliage palette.${waterClause} ${FULL_BLEED_CLAUSE}`;
+    return `${styleBase} Follow input_image_0 strictly: every dark-green shadowed hillside and smooth bright-green area inside the red outline in input_image_0 is dense forested mountain terrain — fill everything inside the forest red outline with ONLY dense green trees and foliage, completely remove the red line cleanly into natural greenery, and NEVER draw buildings, courtyards, or roads inside the forest red outline or within 20m of it. Use input_image_1 ONLY for tree linework and green foliage palette.${waterClause} ${NO_RED_LINE_CLAUSE} ${FULL_BLEED_CLAUSE}`;
   }
   if (promptClass === "LAND") {
-    return `${styleBase} Follow input_image_0 strictly for geography: keep every road, intersection, park, dense green forested mountain slope, and city block in the exact same position and orientation. Every dark-green shadowed hillside and smooth bright-green area inside the red outline in input_image_0 is dense forested woodland terrain — fill everything inside the forest red outline with ONLY dense green trees and foliage, completely remove the red line cleanly into natural trees or ground, and NEVER draw buildings, courtyards, or roads inside the forest red outline or within 20m of it. Use input_image_1 ONLY for art style, linework, and palette; NEVER copy its layout or landmarks. ${FULL_BLEED_CLAUSE}`;
+    return `${styleBase} Follow input_image_0 strictly for geography: keep every road, intersection, park, dense green forested mountain slope, and city block in the exact same position and orientation. Every dark-green shadowed hillside and smooth bright-green area inside the red outline in input_image_0 is dense forested woodland terrain — fill everything inside the forest red outline with ONLY dense green trees and foliage, completely remove the red line cleanly into natural trees or ground, and NEVER draw buildings, courtyards, or roads inside the forest red outline or within 20m of it. Use input_image_1 ONLY for art style, linework, and palette; NEVER copy its layout or landmarks. ${NO_RED_LINE_CLAUSE} ${FULL_BLEED_CLAUSE}`;
   }
   if (promptClass === "WATER_ONLY") {
     const bridgeRule =
@@ -118,7 +121,7 @@ export function buildCellPrompt({ style, promptClass, mode, waterPctLabel, bridg
     const mudflatSentence = hasMudflatWater
       ? ` Shallow brown-green mudflat and silt-laden bay areas (${mudflatPctLabel || "present"}) are calm shallow water tiles — render them as calm, flat, empty stylized shallow water with a natural brown-green hue, not dry land.`
       : "";
-    return `${styleBase} CRITICAL: ${waterPctLabel} of input_image_0 is verified open water — all water areas are clearly marked as smooth blue-teal water inside the red outline in input_image_0; replace everything inside the red outline with ONLY calm, empty, flat stylized water, keep the area inside the red outline and 20m next to it completely clear of structures, and completely remove the red line cleanly into natural shoreline.${mudflatSentence} ${bridgeRule} Use input_image_1 ONLY for colour palette and ink style; NEVER copy its layout, its shapes or its geometry. ${FULL_BLEED_CLAUSE}`;
+    return `${styleBase} CRITICAL: ${waterPctLabel} of input_image_0 is verified open water — all water areas are clearly marked as smooth blue-teal water inside the red outline in input_image_0; replace everything inside the red outline with ONLY calm, empty, flat stylized water, keep the area inside the red outline and 20m next to it completely clear of structures, and completely remove the red line cleanly into natural shoreline.${mudflatSentence} ${bridgeRule} Use input_image_1 ONLY for colour palette and ink style; NEVER copy its layout, its shapes or its geometry. ${NO_RED_LINE_CLAUSE} ${FULL_BLEED_CLAUSE}`;
   }
   // WATER_STYLE - coastal / mixed, water present but land dominates.
   // The verified-water clause is what stops the model from building a city on
@@ -128,8 +131,8 @@ export function buildCellPrompt({ style, promptClass, mode, waterPctLabel, bridg
   const bridgeRule = bridgesLabel === "yes"
     ? " Preserve ONLY the real bridges, piers, or causeways explicitly visible in input_image_0."
     : "";
-  const waterClause = ` CRITICAL: ${waterPctLabel} of input_image_0 is verified open water, clearly marked as smooth blue-teal water inside the red outline in input_image_0 — replace everything inside the water red outline with ONLY calm, empty, flat stylized water${mudflatNote}, and put NO buildings, roads, piers or structures on water or within 20m of its red outline.${bridgeRule}`;
-  return `${styleBase}${waterClause} Follow input_image_0 strictly for geography: keep every coastline, road, intersection, park, and city block in the exact same position and orientation. Fill every smooth bright-green forest area inside its red outline with ONLY dense green trees and foliage, NEVER draw buildings inside any water or forest red outline or within 20m next to them, and completely remove the red line cleanly into natural shoreline, ground, or trees. Use input_image_1 ONLY for art style, linework, and palette; NEVER copy its layout or landmarks. ${FULL_BLEED_CLAUSE}`;
+  const waterClause = ` CRITICAL: ${waterPctLabel} of input_image_0 is verified open water, clearly marked as smooth blue-teal water inside the red outline in input_image_0 — replace everything inside the water red outline with ONLY calm, empty, flat stylized water${mudflatNote}, and put ZERO buildings, courtyards, invented islands, roads, piers or structures anywhere inside the blue-teal water region or within 20m of its red outline.${bridgeRule}`;
+  return `${styleBase}${waterClause} Follow input_image_0 strictly for geography: keep every coastline, road, intersection, park, and city block in the exact same position and orientation. Fill every smooth bright-green forest area inside its red outline with ONLY dense green trees and foliage, NEVER draw buildings inside any water or forest red outline or within 20m next to them, and completely remove the red line cleanly into natural shoreline, ground, or trees. Use input_image_1 ONLY for art style, linework, and palette; NEVER copy its layout or landmarks. ${NO_RED_LINE_CLAUSE} ${FULL_BLEED_CLAUSE}`;
 }
 
 // Retry prefixes. Only the failing constraint is restated, never softened
