@@ -31,6 +31,7 @@ import { loadSatelliteMaskAt, WATER_COMPOSITE_MASK_DELTA } from "./lib/water_com
 const GENERIC_WATER_RGB = [43, 122, 140];
 const GENERIC_MUDFLAT_RGB = [138, 115, 86];
 const GENERIC_FOREST_RGB = [45, 138, 62];
+const RED_BORDER_RGB = [229, 37, 33];
 
 async function loadRawMaskTile(maskPm, x, y, size) {
   const tile = await maskPm.getZxy(14, x, y).catch(() => null);
@@ -385,6 +386,14 @@ for (const job of jobs) {
   const mudAlpha = mudflatPx > 0 ? boxBlurAlpha(mudflatBin, SIZE, 3) : null;
   // Pass 2: generic clear forest green filter (feather 3px)
   const fAlpha = forestPx > 0 ? boxBlurAlpha(forestBin, SIZE, 3) : null;
+  const r20m = Math.max(2, Math.round((SIZE * 20) / 2263));
+  const wfUnion = new Uint8Array(classMask.length);
+  for (let i = 0; i < classMask.length; i++) if (waterBin[i] || forestBin[i]) wfUnion[i] = 1;
+  const wfDilated = morph1D(wfUnion, SIZE, r20m, true);
+  const redBorderBin = new Uint8Array(classMask.length);
+  for (let i = 0; i < classMask.length; i++) {
+    if (wfDilated[i] && !wfUnion[i]) redBorderBin[i] = 1;
+  }
 
   const out = Buffer.from(rgb);
   for (let i = 0; i < classMask.length; i++) {
@@ -409,6 +418,12 @@ for (const job of jobs) {
       out[p] = clampByte(rgb[p] * (1 - k) + GENERIC_FOREST_RGB[0] * fScale * k);
       out[p + 1] = clampByte(rgb[p + 1] * (1 - k) + GENERIC_FOREST_RGB[1] * fScale * k);
       out[p + 2] = clampByte(rgb[p + 2] * (1 - k) + GENERIC_FOREST_RGB[2] * fScale * k);
+    }
+    if (redBorderBin[i]) {
+      const rk = 0.90;
+      out[p] = clampByte(out[p] * (1 - rk) + RED_BORDER_RGB[0] * rk);
+      out[p + 1] = clampByte(out[p + 1] * (1 - rk) + RED_BORDER_RGB[1] * rk);
+      out[p + 2] = clampByte(out[p + 2] * (1 - rk) + RED_BORDER_RGB[2] * rk);
     }
   }
 
