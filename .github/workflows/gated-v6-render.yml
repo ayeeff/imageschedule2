@@ -1,0 +1,258 @@
+name: Gated v6 FLUX Render (Preflight -> Sharded Render -> Postflight)
+
+on:
+  workflow_dispatch:
+    inputs:
+      city:
+        description: "City slug (e.g. hongkong)"
+        required: false
+        default: "hongkong"
+        type: string
+      style:
+        description: "Style slug (e.g. sinosphere)"
+        required: false
+        default: "sinosphere"
+        type: string
+      jobs_path:
+        description: "Jobs JSON path in repo"
+        required: false
+        default: "fixwater_hk/jobs-hk-v6-524.json"
+        type: string
+      shards:
+        description: "Parallel render shard count"
+        required: false
+        default: "6"
+        type: string
+      max_gate_attempts:
+        description: "Maximum FLUX attempts per cell"
+        required: false
+        default: "2"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    outputs:
+      shards_json: ${{ steps.slice_prep.outputs.shards_json }}
+      cleared_count: ${{ steps.slice_prep.outputs.cleared_count }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
+      - name: Verify preflight invariant suite
+        run: node scripts/preflight_smoke.mjs
+      - name: Download R2 PMTiles and extract 1024x1024 satellite tiles
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          R2_DATALAKE_ACCESS_KEY_ID: ${{ secrets.R2_DATALAKE_ACCESS_KEY_ID }}
+          R2_DATALAKE_SECRET_ACCESS_KEY: ${{ secrets.R2_DATALAKE_SECRET_ACCESS_KEY }}
+        run: |
+          node scripts/extract_r2_v6_inputs.mjs \
+            --city "${{ inputs.city }}" \
+            --jobs "${{ inputs.jobs_path }}" \
+            --work-dir work
+      - name: Run Stage 1 Preflight Gate
+        id: run_pf
+        env:
+          JOBS_PATH: ${{ inputs.jobs_path }}
+          SAT_ROOT: work/satellite-raw
+          PATCHED_SAT_ROOT: work/satellite-patched-v6
+          VECTOR_PM: work/pmtiles/${{ inputs.city }}.pmtiles
+          SATELLITE_WATER_MASK_PM: work/pmtiles/${{ inputs.city }}-watermask-v2.pmtiles
+          PREFLIGHT_OUT: work/preflight.json
+          CLASS_STYLE_REFS: "1"
+        run: |
+          set +e
+          node scripts/run_preflight.mjs
+          rc=$?
+          set -e
+          echo "preflight_rc=$rc" >> "$GITHUB_OUTPUT"
+          if [ "$rc" -eq 2 ] || [ ! -f work/preflight.json ]; then
+            echo "Preflight halted on missing inputs or failed to write work/preflight.json (rc=$rc)"
+            exit 1
+          fi
+      - name: Filter cleared jobs and compute shard matrix
+        id: slice_prep
+        run: |
+          node - <<'EOF'
+          const fs = require("fs");
+          const jobs = JSON.parse(fs.readFileSync("${{ inputs.jobs_path }}", "utf8"));
+          const pf = JSON.parse(fs.readFileSync("work/preflight.json", "utf8"));
+          const cells = Array.isArray(pf.cells) ? pf.cells : [];
+          const okIds = new Set(cells.filter((c) => c.preflightOk === true).map((c) => c.tileId));
+          const failIds = cells.filter((c) => c.preflightOk !== true);
+          const cleared = jobs.filter((j) => okIds.has(j.tileId));
+          fs.writeFileSync("work/jobs-cleared.json", JSON.stringify(cleared, null, 2) + "\n");
+          console.log(`Preflight summary: total=${jobs.length} cleared=${cleared.length} failedClosed=${failIds.length}`);
+          if (failIds.length > 0) {
+            console.log("Sample failed-closed cells:", JSON.stringify(failIds.slice(0, 10).map((c) => ({ tileId: c.tileId, reasons: c.failReasons })), null, 2));
+          }
+          if (cleared.length === 0) {
+            throw new Error("0 jobs cleared preflight");
+          }
+          const reqShards = Math.max(1, Math.min(12, Number("${{ inputs.shards }}") || 6, cleared.length));
+          const shardArr = Array.from({ length: reqShards }, (_, i) => i);
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, `shards_json=${JSON.stringify(shardArr)}\ncleared_count=${cleared.length}\n`);
+          EOF
+      - name: Upload preflight artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: preflight-${{ inputs.city }}-${{ inputs.style }}-v6
+          path: |
+            work/preflight.json
+            work/preflight.md
+            work/jobs-cleared.json
+          retention-days: 7
+          if-no-files-found: warn
+
+  render:
+    needs: preflight
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix:
+        shard: ${{ fromJson(needs.preflight.outputs.shards_json) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
+      - name: Download preflight artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: preflight-${{ inputs.city }}-${{ inputs.style }}-v6
+          path: work
+      - name: Build shard job slice
+        run: |
+          node - <<'EOF'
+          const fs = require("fs");
+          const cleared = JSON.parse(fs.readFileSync("work/jobs-cleared.json", "utf8"));
+          const shards = JSON.parse('${{ needs.preflight.outputs.shards_json }}').length;
+          const shardIdx = Number("${{ matrix.shard }}");
+          const slice = cleared.filter((_, idx) => idx % shards === shardIdx);
+          fs.writeFileSync("work/jobs-shard.json", JSON.stringify(slice, null, 2) + "\n");
+          console.log(`Shard ${shardIdx}/${shards}: ${slice.length} jobs`);
+          EOF
+      - name: Download R2 PMTiles and extract shard inputs
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          R2_DATALAKE_ACCESS_KEY_ID: ${{ secrets.R2_DATALAKE_ACCESS_KEY_ID }}
+          R2_DATALAKE_SECRET_ACCESS_KEY: ${{ secrets.R2_DATALAKE_SECRET_ACCESS_KEY }}
+        run: |
+          node scripts/extract_r2_v6_inputs.mjs \
+            --city "${{ inputs.city }}" \
+            --jobs work/jobs-shard.json \
+            --work-dir work
+      - name: Render shard with FLUX.2 Klein 4B
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          JOBS_PATH: work/jobs-shard.json
+          PREFLIGHT_PATH: work/preflight.json
+          SAT_ROOT: work/satellite-raw
+          RENDER_SAT_ROOT: work/satellite-patched-v6
+          VECTOR_PM: work/pmtiles/${{ inputs.city }}.pmtiles
+          SATELLITE_WATER_MASK_PM: work/pmtiles/${{ inputs.city }}-watermask-v2.pmtiles
+          OUT_ROOT: work/out-shard-${{ matrix.shard }}
+          CLASS_STYLE_REFS: "1"
+          PRECONDITION_LFW: "0"
+          WATER_COMPOSITE: "0"
+          MAX_GATE_ATTEMPTS: ${{ inputs.max_gate_attempts || '2' }}
+        run: node scripts/fixwater_klein4b.mjs
+      - name: Upload shard renders artifact
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: render-shard-${{ matrix.shard }}
+          path: work/out-shard-${{ matrix.shard }}/
+          retention-days: 7
+          if-no-files-found: warn
+
+  postflight:
+    needs: [preflight, render]
+    if: always() && needs.preflight.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
+      - name: Download preflight artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: preflight-${{ inputs.city }}-${{ inputs.style }}-v6
+          path: work
+      - name: Download all render shard artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: render-shard-*
+          path: work/renders
+          merge-multiple: false
+      - name: Download R2 PMTiles and extract baseline satellite tiles
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          R2_DATALAKE_ACCESS_KEY_ID: ${{ secrets.R2_DATALAKE_ACCESS_KEY_ID }}
+          R2_DATALAKE_SECRET_ACCESS_KEY: ${{ secrets.R2_DATALAKE_SECRET_ACCESS_KEY }}
+        run: |
+          node scripts/extract_r2_v6_inputs.mjs \
+            --city "${{ inputs.city }}" \
+            --jobs "${{ inputs.jobs_path }}" \
+            --work-dir work
+      - name: Run Stage 2 Postflight Gate
+        env:
+          RENDER_DIR: work/renders
+          PREFLIGHT_PATH: work/preflight.json
+          SAT_ROOT: work/satellite-raw
+          PATCHED_SAT_ROOT: work/satellite-patched-v6
+          SAT_PMTILES: work/pmtiles/${{ inputs.city }}-satellite.pmtiles
+          VECTOR_PM: work/pmtiles/${{ inputs.city }}.pmtiles
+          SATELLITE_WATER_MASK_PM: work/pmtiles/${{ inputs.city }}-watermask-v2.pmtiles
+          CITY: ${{ inputs.city }}
+          STYLE: ${{ inputs.style }}
+          REF: ${{ inputs.style }}_ref_16x9.jpg
+          POST_ROOT: work/post-gates
+        run: |
+          set +e
+          node scripts/run_postflight.mjs
+          rc=$?
+          set -e
+          echo "POST_EXIT=$rc" >> "$GITHUB_ENV"
+          echo "run_postflight exit=$rc"
+          if [ -f "work/post-gates/${{ inputs.city }}-${{ inputs.style }}-post-report.md" ]; then
+            cat "work/post-gates/${{ inputs.city }}-${{ inputs.style }}-post-report.md" >> "$GITHUB_STEP_SUMMARY" || true
+          fi
+      - name: Upload Stage 2 postflight reports, pairs & sheets
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: post-gates-${{ inputs.city }}-${{ inputs.style }}-v6
+          path: work/post-gates/
+          retention-days: 14
+          if-no-files-found: warn
+      - name: Upload merged rendered tiles
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: renders-${{ inputs.city }}-${{ inputs.style }}-v6
+          path: work/renders/
+          retention-days: 14
+          if-no-files-found: warn
+      - name: Enforce Stage 2 postflight verdict
+        run: |
+          rc="${POST_EXIT:-1}"
+          echo "Final postflight exit code: $rc"
+          exit "$rc"

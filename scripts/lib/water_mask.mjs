@@ -116,8 +116,10 @@ async function rasterizeBridges(bridges, extent, crop, size) {
  * Masks ONLY large unimpeded passages of water (seas, oceans, wide open bays/lakes),
  * never urban rivers/canals, and subtracts OSM road/rail bridge corridors (`is_bridge`).
  * Returns { mask: Uint8Array (size*size, 0=land..255=water), waterFraction: number, hasBridgesOverWater: boolean } or null.
+ * oceanOnly restricts vector water to OSM kind=ocean. satelliteMask, when supplied,
+ * must contain verified satellite water pixels; the returned mask is the intersection.
  */
-export async function buildZ14WaterMask(vecPm, x14, y14, size = 1024) {
+export async function buildZ14WaterMask(vecPm, x14, y14, size = 1024, oceanOnly = false, satelliteMask = null) {
   if (!vecPm) return null;
   let mvtBuf = null;
   let crop = null;
@@ -142,7 +144,7 @@ export async function buildZ14WaterMask(vecPm, x14, y14, size = 1024) {
 
   if (!mvtBuf) return { mask: new Uint8Array(size * size), waterFraction: 0, hasBridgesOverWater: false };
   const { extent, oceanPaths, largeWaterPaths, bridges } = decodeWaterAndBridgesFromMvt(mvtBuf);
-  if (oceanPaths.length === 0 && largeWaterPaths.length === 0) {
+  if (oceanPaths.length === 0 && (oceanOnly || largeWaterPaths.length === 0)) {
     return { mask: new Uint8Array(size * size), waterFraction: 0, hasBridgesOverWater: false };
   }
 
@@ -152,7 +154,7 @@ export async function buildZ14WaterMask(vecPm, x14, y14, size = 1024) {
 
   const [oceanRaw, largeRaw, bridgeRaw] = await Promise.all([
     rasterizePolygons(oceanPaths, vbX, vbY, vbSize, size),
-    rasterizePolygons(largeWaterPaths, vbX, vbY, vbSize, size),
+    oceanOnly ? null : rasterizePolygons(largeWaterPaths, vbX, vbY, vbSize, size),
     rasterizeBridges(bridges, extent, crop, size),
   ]);
 
@@ -166,6 +168,10 @@ export async function buildZ14WaterMask(vecPm, x14, y14, size = 1024) {
     const a = oceanFiltered ? oceanFiltered[i] : 0;
     const b = largeFiltered ? largeFiltered[i] : 0;
     combined[i] = a > b ? a : b;
+  }
+  if (satelliteMask) {
+    if (satelliteMask.length !== combined.length) throw new Error("satelliteMask length does not match rendered mask");
+    for (let i = 0; i < combined.length; i++) combined[i] = combined[i] >= 128 && satelliteMask[i] ? 255 : 0;
   }
 
   // Subtract bridge corridors cleanly so AI-rendered bridges over seas/bays are never overwritten

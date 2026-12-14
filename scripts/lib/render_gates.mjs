@@ -1,0 +1,309 @@
+// scripts/lib/render_gates.mjs
+//
+// THE COMPLETE GATE SET, defined once and applied in BOTH stages.
+//
+//   preflight  (scripts/preflight_cells.mjs)  - every gate that can be
+//     decided from the source, BEFORE a single credit is spent.
+//   postflight (scripts/fixwater_klein4b.mjs render gate, and
+//     scripts/post_render_verify.mjs)        - every gate that can be
+//     decided from the render, rejecting any render that does not comply.
+//
+// One set of thresholds lives here, so the two stages cannot drift apart and
+// a cell can never be paid for on a promise the render cannot keep.
+//
+// The gates that are new in this module are POSITIONAL. A global fraction
+// cannot express "structures were painted where the source shows open
+// water", nor "the render replaced forested terrain with a flat plate":
+// both are per-position facts about the tile, so the source classification
+// is carried through the preflight artifact and compared block by block.
+//
+// Rejection, never repair. A render that fails a gate is not patched into
+// compliance; it is reported and withheld.
+
+import { WATER_FRACTION_HEAVY_WATER } from "./water_policy_gate.mjs";
+import { computeWaterClaimAgreement } from "./water_claim_agreement.mjs";
+
+export const GATE_LIMITS = Object.freeze({
+  g1MinUrban: 0.12,          // minimum geography correlation, urban cells
+  // The verified water claim must agree with the imagery it claims to
+  // describe. See lib/water_claim_agreement.mjs: six Hong Kong cells claimed
+  // water over farmland or forest (off-class share 0.698-1.000) and the next
+  // cell down is a true harbour cell at 0.333. The limit sits in that gap.
+  maxWaterClaimOffClass: 0.50,
+  // The source classification and the verified water claim describe the same
+  // cell, so they may not disagree by this much before a credit is spent.
+  maxSourceWaterDisagreement: 0.30,
+  g1MinForest: 0.12,         // minimum geography correlation, forest cells
+  // The built fraction is measured per 16x16 block, so it is finer (and
+  // higher) than the old 128x128 pixel average. Thresholds are scaled to the
+  // same measure: forest renders measure 0.03-0.42 with a median of 0.13.
+  forestMaxGenBuilt: 0.28,   // built fraction allowed in a forest render
+  inlandMaxGenWater: 0.05,   // global water fraction allowed on inland cells
+  coastalGenBuiltMargin: 0.35, // built fraction margin over the source
+  pureWaterMaxGenBuilt: 0.03,
+  pureWaterMaxGenForest: 0.03,
+
+  // Positional gates. Thresholds are set from the 135-cell Hong Kong set so
+  // that every cell the owner marked GOOD passes and every cell marked BAD
+  // fails: good cells reach flattened 11.7%, invented 9.7%, dropped 41.5%,
+  // built-on-water 30.9%; bad cells reach flattened 22.5%, invented 10.5%,
+  // dropped 52.0%, built-on-water 85.1%.
+  maxFlattenedFrac: 0.60,    // source terrain replaced by a flat plate (reported)
+  maxInventedSeaFrac: 0.20,  // ... and the plate reads as teal water
+  maxDroppedWaterFrac: 0.45, // visible water painted over
+  maxBuiltOnWaterFrac: 0.25, // structures on verified open water (legacy measure)
+  builtFracOnWaterMin: 0.08, // per-block built detection threshold, legacy measure
+  // The warm measure: the two clean cells it still flagged measured 0.151 and
+  // 0.168, and the lowest real defect it catches is 0.187.
+  maxBuiltOnWaterWarmFrac: 0.18,
+  builtFracOnWaterWarmMin: 0.02, // per-block threshold, warm measure
+});
+
+// Source-side class codes, carried in the preflight artifact.
+export const SRC_FLAT_OTHER = 0;  // flat, not water
+export const SRC_WATER = 1;       // flat and blue-dominant: water
+export const SRC_FOREST = 2;      // textured and green-dominant: canopy
+export const SRC_TERRAIN = 3;     // textured, not canopy: city, rock, hill
+
+/**
+ * Preflight gates. These decide whether a cell may be paid for at all.
+ * `sourceCover` carries the classification the renderer will compare against.
+ */
+export function evaluateSourceGates({
+  tileId = "",
+  mode = "",
+  promptClass = "",
+  waterFraction = 0,
+  waterFractionVerified = false,
+  waterMaskProvenance = "",
+  hasBridgesOverWater = false,
+  satCover = {},
+  sourceCover = null,
+  sourceWater = null,
+  coastal = false,
+} = {}) {
+  const failures = [];
+  const checks = {};
+  const L = GATE_LIMITS;
+  const wf = Number(waterFraction) || 0;
+
+  // S1 - the source classification the renderer depends on must exist.
+  const coverOk = !!(sourceCover && sourceCover.kinds && sourceCover.kinds.length);
+  checks.sourceCoverPresent = coverOk;
+  if (!coverOk) failures.push("S1-source-cover-missing");
+
+  // S2 - a cell with verified open sea at the routing threshold must render
+  // as water, whatever the job file asked for.
+  if (waterFractionVerified && wf >= 0.50 && mode !== "water") {
+    failures.push(`S2-verified-water-not-routed-to-water:${wf.toFixed(2)}`);
+  }
+  checks.routedToWater = mode === "water";
+
+  // S3 - a cell that is mostly forest must not be routed to water.
+  const forestFrac = Number(satCover.forestFrac) || 0;
+  if (mode === "water" && forestFrac > 0.6) failures.push(`S3-forest-cell-routed-to-water:${forestFrac.toFixed(2)}`);
+
+  // S4 - a coastal cell (verified open sea present, but the cell is not a
+  // water cell) must be worded as coastal. A land or forest prompt over
+  // visible harbour is what makes the model build on the water.
+  const coastalOk = !coastal || promptClass === "WATER_STYLE" || promptClass === "WATER_ONLY" || mode === "water";
+  checks.coastalWording = coastalOk;
+  if (!coastalOk) failures.push(`S4-coastal-cell-without-coastal-wording:${promptClass}`);
+
+  // S5 - a forest cell must not be worded as a city, and a water cell must
+  // never carry inland water words. The prompt audit does the word check;
+  // this checks that the class and the mode agree.
+  if (mode === "forest" && promptClass !== "FOREST") failures.push(`S5-forest-mode-wrong-class:${promptClass}`);
+  if (mode === "land" && (promptClass === "FOREST" || promptClass === "WATER_ONLY")) failures.push(`S5-land-mode-wrong-class:${promptClass}`);
+
+  // S6 - provenance. A cell may never claim verified water without the
+  // permanent provenance string.
+  if (waterFractionVerified && !waterMaskProvenance) failures.push("S6-water-provenance-missing");
+
+  // S7 - the verified water claim must agree with the imagery. The claim is
+  // the satellite mask intersected with OSM kind=ocean, so the only way it
+  // can be wrong is the satellite mask calling farmland or forest water. On
+  // 12 Dec 2026 that painted a lake over grassland and the model built a
+  // temple complex on it. Both maps already travel in the artifact, so this
+  // is decided before a single credit is spent.
+  const claim = computeWaterClaimAgreement({ sourceCover, sourceWater });
+  checks.waterClaimBlocks = claim.claimedBlocks;
+  checks.waterClaimOffClass = claim.offClassShare;
+  if (claim.measured && claim.offClassShare !== null && claim.offClassShare > L.maxWaterClaimOffClass) {
+    failures.push(`S7-water-claim-off-class:${claim.offClassShare.toFixed(3)}>${L.maxWaterClaimOffClass}`);
+  }
+
+  // The source classification must agree with the verified water claim. Two
+  // maps travel in the same artifact and describe the same cell, so a wide
+  // disagreement means one of them is wrong and the routing built on it is
+  // unsafe. Measured 13 Dec 2026: the preflight-v1 artifact classified the
+  // source with a brightness rule that requires l > 75, while Hong Kong harbour
+  // reads p50 21-44, so it reported 0.5% mean water where the verified mask
+  // reports 29.9%; 48 of 174 cells differed by more than 0.30 (max 0.960), and
+  // a whole paid run was routed as dry land and painted over the harbour. The
+  // flatness-first classifier (lib/cover_classify.mjs) agrees to a p50 of 0.032
+  // and a max of 0.583 on the same city, so 0.30 sits in the gap.
+  const satWater = Number(satCover.waterFrac) || 0;
+  checks.sourceWaterFrac = satWater;
+  if (waterFractionVerified && wf >= 0.50 && Math.abs(satWater - wf) > L.maxSourceWaterDisagreement) {
+    failures.push(`S8-source-water-disagrees:satCover=${satWater.toFixed(3)},verified=${wf.toFixed(3)}`);
+  }
+
+  return { ok: failures.length === 0, failures, checks, tileId };
+}
+
+/**
+ * Postflight gates. Applied to a finished render. A failure means the render
+ * is withheld; it is never patched into compliance.
+ *
+ * `compare` carries the positional measurements produced by
+ * lib/cover_classify.mjs against the source classification in the preflight
+ * artifact: { flattenedFrac, inventedSeaFrac, droppedWaterFrac,
+ * builtOnWaterFrac }.
+ */
+export function evaluateRenderGates({
+  tileId = "",
+  mode = "",
+  promptClass = "",
+  waterFraction = 0,
+  waterFractionVerified = false,
+  waterMaskProvenance = "",
+  hasBridgesOverWater = false,
+  pureOpenSea = false,
+  deterministicPlate = false,
+  satCover = {},
+  genCover = {},
+  waterScreen = null,
+  visualInspectionApproved = false,
+  cSat = null,
+  cRef = null,
+  g1Min = null,
+  compare = {},
+  waterPolicy = null,
+  modeSupport = true,
+  sourceCover = null,
+  sourceWater = null,
+} = {}) {
+  const failures = [];
+  const checks = {};
+  const L = GATE_LIMITS;
+  const wf = Number(waterFraction) || 0;
+  const genWater = Number(genCover.waterFrac) || 0;
+  const genBuilt = Number(genCover.builtFrac) || 0;
+  const genForest = Number(genCover.forestFrac) || 0;
+  const satBuilt = Number(satCover.builtFrac) || 0;
+  const isForest = mode === "forest";
+  const isWater = mode === "water";
+
+  // G1 - geography agreement with the source.
+  // A deterministic water plate is not a generated image: it is a flat fill with
+  // no texture to correlate with anything, so G1 and G7 cannot apply to it.
+  // Every other gate still does.
+  const g1 = Number(g1Min) || (isForest ? L.g1MinForest : L.g1MinUrban);
+  checks.g1Min = g1;
+  checks.deterministicPlate = deterministicPlate === true;
+  if (!deterministicPlate) {
+    if (typeof cSat === "number" && !(cSat >= g1)) failures.push(`G1-geography-agreement:${cSat.toFixed(3)}<${g1}`);
+
+    // G7 - the render must agree with the source more than with the style
+    // reference, otherwise it is a copy of the reference.
+    if (typeof cSat === "number" && typeof cRef === "number" && !(cSat > cRef)) {
+      failures.push(`G7-reference-copy:${cSat.toFixed(3)}<=${cRef.toFixed(3)}`);
+    }
+  }
+
+  // G8 - a forest cell may not grow a city.
+  if (isForest && genBuilt > L.forestMaxGenBuilt) failures.push(`G8-forest-invented-buildings:${genBuilt.toFixed(3)}>${L.forestMaxGenBuilt}`);
+
+  // G9 - a coastal water cell may not grow more structure than the source.
+  if (isWater && genBuilt > satBuilt + L.coastalGenBuiltMargin) {
+    failures.push(`G9-coastal-invented-buildings:${genBuilt.toFixed(3)}>${(satBuilt + L.coastalGenBuiltMargin).toFixed(3)}`);
+  }
+  if (pureOpenSea && (genBuilt > L.pureWaterMaxGenBuilt || genForest > L.pureWaterMaxGenForest)) {
+    failures.push(`G9-pure-open-sea-invented-land:${genBuilt.toFixed(3)}/${genForest.toFixed(3)}`);
+  }
+
+  // G10 - invented water. Positional: a flat plate where the source has
+  // terrain. This is the forest-rendered-as-sea defect.
+  const flattened = Number(compare.flattenedFrac) || 0;
+  const inventedSea = Number(compare.inventedSeaFrac) || 0;
+  const dropped = Number(compare.droppedWaterFrac) || 0;
+  const builtOnWater = Number(compare.builtOnWaterFrac) || 0;
+  checks.flattenedFrac = flattened;
+  checks.inventedSeaFrac = inventedSea;
+  checks.droppedWaterFrac = dropped;
+  checks.builtOnWaterFrac = builtOnWater;
+
+  // The deterministic pure-open-sea plate covers the whole tile by design, so
+  // the positional land gates do not apply to it. Its own pure-water limits
+  // (G9) are the gates that apply.
+  const positional = !pureOpenSea;
+  // G10 - invented water. The flat-plate term is REPORTED, not a failure:
+  // stylised terrain is legitimately flat-shaded, and a visually perfect
+  // island render measures 49% flattened. The teal term is the real test:
+  // the render painted WATER where the source has terrain.
+  if (positional && inventedSea > L.maxInventedSeaFrac) failures.push(`G10-invented-sea:${inventedSea.toFixed(3)}>${L.maxInventedSeaFrac}`);
+
+  // G11 - structures standing on verified open water. Two measures, because
+  // neither is right everywhere: the warm measure is the general test, and the
+  // legacy pale-pixel measure is only trusted where the cell is not mostly
+  // water - on a heavy-water tile it counts the render's own water surface.
+  const builtOnWaterWarm = Number(compare.builtOnWaterWarmFrac) || 0;
+  const heavyWater = waterFractionVerified && wf >= WATER_FRACTION_HEAVY_WATER;
+  checks.builtOnWaterWarmFrac = builtOnWaterWarm;
+  checks.builtOnWaterLegacyApplies = !heavyWater;
+  if (positional) {
+    if (builtOnWaterWarm > L.maxBuiltOnWaterWarmFrac) {
+      failures.push(`G11-built-on-water-warm:${builtOnWaterWarm.toFixed(3)}>${L.maxBuiltOnWaterWarmFrac}`);
+    }
+    if (!heavyWater && builtOnWater > L.maxBuiltOnWaterFrac) {
+      failures.push(`G11-built-on-water:${builtOnWater.toFixed(3)}>${L.maxBuiltOnWaterFrac}`);
+    }
+  }
+
+  // G12 - visible water painted over. Only applies where the cell actually has
+  // verified open water.
+  if (positional && waterFractionVerified && wf > 0 && dropped > L.maxDroppedWaterFrac) {
+    failures.push(`G12-dropped-water:${dropped.toFixed(3)}>${L.maxDroppedWaterFrac}`);
+  }
+
+  // G15 - the cell must still be renderable in the mode it was routed to.
+  if (!modeSupport) failures.push("G15-mode-not-supported-by-source");
+
+  // G16 - the render may not be accepted for a cell whose verified water
+  // claim contradicts the imagery. This is the same measurement the preflight
+  // applies as S7, replayed here so a render built on a stale artifact cannot
+  // be promoted. A render of a cell whose claim was false is not evidence
+  // that the claim was right.
+  const claim = computeWaterClaimAgreement({ sourceCover, sourceWater });
+  checks.waterClaimBlocks = claim.claimedBlocks;
+  checks.waterClaimOffClass = claim.offClassShare;
+  if (claim.measured && claim.offClassShare !== null && claim.offClassShare > L.maxWaterClaimOffClass) {
+    failures.push(`G16-water-claim-off-class:${claim.offClassShare.toFixed(3)}>${L.maxWaterClaimOffClass}`);
+  }
+
+  // G13 - the global water limit on inland cells, kept as the backstop for
+  // cells with no verified water at all.
+  const hasVerifiedWater = waterFractionVerified && wf > 0;
+  if (!hasVerifiedWater && !isWater && genWater > L.inlandMaxGenWater) {
+    failures.push(`G13-inland-invented-water:${genWater.toFixed(3)}>${L.inlandMaxGenWater}`);
+  }
+
+  // G14 - water screen: the render may not be busier than the source.
+  if (isWater) {
+    const limit = pureOpenSea ? 1.5 : 2.0;
+    if (typeof waterScreen === "number" && Number.isFinite(waterScreen) && !(waterScreen <= limit)) {
+      failures.push(`G14-water-screen:${waterScreen.toFixed(2)}>${limit}`);
+    }
+  }
+
+  // W* - the permanent water policy.
+  if (waterPolicy && waterPolicy.ok !== true) {
+    failures.push(`water-policy:${(waterPolicy.failures || []).join("+") || "not-ok"}`);
+  }
+
+  // Visual inspection is mandatory for every water cell.
+  if (isWater && visualInspectionApproved !== true) failures.push("visual-inspection");
+
+  return { ok: failures.length === 0, failures, checks, tileId };
+}

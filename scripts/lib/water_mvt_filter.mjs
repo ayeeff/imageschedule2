@@ -27,7 +27,7 @@ const LARGE_OPEN_WATER_DETAILS = new Set([
 
 const GRID = 128; // 8px/cell @ 1024px for fast exact distance transforms
 
-function readVarint(buf, pos) {
+export function readVarint(buf, pos) {
   let val = 0;
   let shift = 0;
   while (pos < buf.length) {
@@ -39,7 +39,7 @@ function readVarint(buf, pos) {
   return { val, pos };
 }
 
-function skipField(buf, pos, wireType) {
+export function skipField(buf, pos, wireType) {
   if (wireType === 0) return readVarint(buf, pos).pos;
   if (wireType === 1) return pos + 8;
   if (wireType === 2) {
@@ -73,7 +73,7 @@ function parseMvtValue(buf, start, end) {
   return null;
 }
 
-function decodeGeometryPath(buf, geomStart, geomEnd, closeRings) {
+export function decodeGeometryPath(buf, geomStart, geomEnd, closeRings) {
   const cmds = [];
   let p = geomStart;
   while (p < geomEnd) {
@@ -105,7 +105,7 @@ function decodeGeometryPath(buf, geomStart, geomEnd, closeRings) {
   return d;
 }
 
-function parseFeature(buf, start, end, keys, values) {
+export function parseFeature(buf, start, end, keys, values) {
   let pos = start, geomType = 0, geomStart = -1, geomEnd = -1;
   const props = {};
   while (pos < end) {
@@ -142,7 +142,7 @@ function parseFeature(buf, start, end, keys, values) {
   return { geomType, geomStart, geomEnd, props };
 }
 
-function parseLayer(buf, start, end) {
+export function parseLayer(buf, start, end) {
   let pos = start, name = "", extent = 4096;
   const keys = [], values = [], featureSlices = [];
   while (pos < end) {

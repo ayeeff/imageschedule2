@@ -1,0 +1,434 @@
+#!/usr/bin/env node
+// scripts/patch_satellite_lfw.mjs
+//
+// Two-pass non-destructive raw satellite patcher (zero paid calls):
+//   Pass 1: Generic calm water colour filter on verified open sea
+//           (satellite water mask ∩ OSM kind=ocean, bridge corridors subtracted).
+//   Pass 2: Generic clear forest green filter on verified OSM forest/wood
+//           (never applied over verified water).
+//   Land / built / bridges / piers / unknown: untouched raw satellite pixels.
+//
+// Reads raw satellite from RAW_SAT_ROOT (read-only) and writes 1024x1024
+// patched inputs to PATCH_SAT_OUT using job.satFile names. Never overwrites
+// RAW_SAT_ROOT or SAT_ROOT.
+
+import fs from "node:fs";
+import path from "node:path";
+import zlib from "node:zlib";
+import sharp from "sharp";
+import { PMTiles } from "pmtiles";
+import { LFW_CLASSES, buildZ14LandForestWaterMasks } from "./lib/land_forest_water_mask.mjs";
+import {
+  decodeWaterAndBridgesFromMvt,
+  readVarint,
+  parseLayer,
+  parseFeature,
+  decodeGeometryPath,
+  skipField,
+} from "./lib/water_mvt_filter.mjs";
+import { loadSatelliteMaskAt, WATER_COMPOSITE_MASK_DELTA } from "./lib/water_composite.mjs";
+
+const GENERIC_WATER_RGB = [43, 122, 140];
+const GENERIC_MUDFLAT_RGB = [138, 115, 86];
+const GENERIC_FOREST_RGB = [46, 118, 52];
+
+async function loadRawMaskTile(maskPm, x, y, size) {
+  const tile = await maskPm.getZxy(14, x, y).catch(() => null);
+  if (!tile || !tile.data) return null;
+  const { data } = await sharp(Buffer.from(tile.data))
+    .resize(size, size, { fit: "fill", kernel: "nearest" })
+    .extractChannel(0)
+    .raw()
+    .toBuffer({ resolveWithObject: true });
+  return data;
+}
+
+async function rasterizeSvgMask(elements, vbX, vbY, vbSize, size) {
+  if (!elements || elements.length === 0) return null;
+  const svg =
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="${vbX} ${vbY} ${vbSize} ${vbSize}">` +
+    `<rect x="${vbX}" y="${vbY}" width="${vbSize}" height="${vbSize}" fill="#000000"/>${elements.join("")}</svg>`;
+  const { data } = await sharp(Buffer.from(svg)).resize(size, size, { fit: "fill" }).extractChannel(0).raw().toBuffer({ resolveWithObject: true });
+  return data;
+}
+
+/**
+ * Rasterize verified inland lakes/reservoirs (OSM largeWaterPaths ∩ satMask)
+ * and verified polygon rivers (OSM water kind=river minus bridges, when >= 1.5%
+ * of tile and >= 15% confirmed by satMask).
+ */
+async function buildVerifiedInlandWaterMask(vecPm, x14, y14, size, satMask) {
+  let mvtBuf = null, crop = null;
+  const r14 = await vecPm.getZxy(14, x14, y14).catch(() => null);
+  if (r14?.data) mvtBuf = Buffer.from(r14.data);
+  else {
+    const r13 = await vecPm.getZxy(13, Math.floor(x14 / 2), Math.floor(y14 / 2)).catch(() => null);
+    if (r13?.data) { mvtBuf = Buffer.from(r13.data); crop = { qx: x14 % 2, qy: y14 % 2, div: 2 }; }
+    else {
+      const r12 = await vecPm.getZxy(12, Math.floor(x14 / 4), Math.floor(y14 / 4)).catch(() => null);
+      if (r12?.data) { mvtBuf = Buffer.from(r12.data); crop = { qx: x14 % 4, qy: y14 % 4, div: 4 }; }
+    }
+  }
+  if (!mvtBuf) return null;
+  if (mvtBuf[0] === 0x1f && mvtBuf[1] === 0x8b) mvtBuf = zlib.gunzipSync(mvtBuf);
+
+  const { extent, largeWaterPaths, bridges } = decodeWaterAndBridgesFromMvt(mvtBuf);
+  const riverPaths = [];
+  let pos = 0;
+  while (pos < mvtBuf.length) {
+    const tag = readVarint(mvtBuf, pos); pos = tag.pos;
+    const fn = tag.val >>> 3, wt = tag.val & 7;
+    if (fn === 3 && wt === 2) {
+      const len = readVarint(mvtBuf, pos);
+      const end = len.pos + len.val;
+      const layer = parseLayer(mvtBuf, len.pos, end);
+      if (layer.name === "water") {
+        for (const [s, e] of layer.featureSlices) {
+          let f; try { f = parseFeature(mvtBuf, s, e, layer.keys, layer.values); } catch { continue; }
+          if (f.geomType === 3 && f.geomStart >= 0 && (f.props.kind === "river" || f.props.kind_detail === "river")) {
+            riverPaths.push(decodeGeometryPath(mvtBuf, f.geomStart, f.geomEnd, true));
+          }
+        }
+      }
+      pos = end;
+    } else pos = skipField(mvtBuf, pos, wt);
+  }
+  if ((!largeWaterPaths || largeWaterPaths.length === 0) && riverPaths.length === 0) return null;
+
+  const vbSize = crop ? extent / crop.div : extent;
+  const vbX = crop ? crop.qx * vbSize : 0;
+  const vbY = crop ? crop.qy * vbSize : 0;
+  const pxToMvt = vbSize / size;
+
+  const [lakeRaw, riverRaw, bridgeRaw] = await Promise.all([
+    rasterizeSvgMask((largeWaterPaths || []).map((d) => `<path fill="#ffffff" fill-rule="evenodd" d="${d}"/>`), vbX, vbY, vbSize, size),
+    rasterizeSvgMask(riverPaths.map((d) => `<path fill="#ffffff" fill-rule="evenodd" d="${d}"/>`), vbX, vbY, vbSize, size),
+    rasterizeSvgMask((bridges || []).map((b) => `<path fill="none" stroke="#ffffff" stroke-width="${(b.width * pxToMvt).toFixed(2)}" stroke-linecap="round" stroke-linejoin="round" d="${b.d}"/>`), vbX, vbY, vbSize, size),
+  ]);
+
+  const out = new Uint8Array(size * size);
+  let lakeCount = 0;
+  if (lakeRaw) {
+    for (let i = 0; i < out.length; i++) {
+      if (lakeRaw[i] >= 128 && satMask[i] === 1 && (!bridgeRaw || bridgeRaw[i] < 128)) {
+        out[i] = 1;
+        lakeCount++;
+      }
+    }
+    if (lakeCount / out.length < 0.015) {
+      out.fill(0);
+      lakeCount = 0;
+    }
+  }
+
+  let riverCount = 0;
+  if (riverRaw) {
+    let totalRiver = 0, satConfirmed = 0;
+    for (let i = 0; i < out.length; i++) {
+      if (riverRaw[i] >= 128 && (!bridgeRaw || bridgeRaw[i] < 128)) {
+        totalRiver++;
+        if (satMask[i] === 1) satConfirmed++;
+      }
+    }
+    if (totalRiver / out.length >= 0.015 && satConfirmed / Math.max(1, totalRiver) >= 0.15) {
+      for (let i = 0; i < out.length; i++) {
+        if (riverRaw[i] >= 128 && (!bridgeRaw || bridgeRaw[i] < 128) && !out[i]) {
+          out[i] = 1;
+          riverCount++;
+        }
+      }
+    }
+  }
+
+  if (lakeCount === 0 && riverCount === 0) return null;
+  return { mask: out, lakeFrac: lakeCount / out.length, riverFrac: riverCount / out.length };
+}
+
+function fail(msg) {
+  console.error(`[patch-sat] ${msg}`);
+  process.exit(2);
+}
+
+class Fd {
+  constructor(fp) { this.fp = fp; this.fd = fs.openSync(fp, "r"); }
+  getKey() { return this.fp; }
+  async getBytes(offset, length) {
+    const b = Buffer.allocUnsafe(length);
+    const n = fs.readSync(this.fd, b, 0, length, offset);
+    return { data: b.buffer.slice(b.byteOffset, b.byteOffset + n) };
+  }
+}
+
+function morph1D(mask, size, radius, isDilate) {
+  if (radius <= 0) return mask;
+  const tmp = new Uint8Array(size * size);
+  const out = new Uint8Array(size * size);
+  const target = isDilate ? 1 : 0;
+  for (let y = 0; y < size; y++) {
+    const row = y * size;
+    for (let x = 0; x < size; x++) {
+      let hit = 0;
+      const x0 = Math.max(0, x - radius), x1 = Math.min(size - 1, x + radius);
+      for (let kx = x0; kx <= x1; kx++) { if (mask[row + kx] === target) { hit = 1; break; } }
+      tmp[row + x] = isDilate ? hit : (hit ? 0 : 1);
+    }
+  }
+  for (let y = 0; y < size; y++) {
+    const y0 = Math.max(0, y - radius), y1 = Math.min(size - 1, y + radius);
+    for (let x = 0; x < size; x++) {
+      let hit = 0;
+      for (let ky = y0; ky <= y1; ky++) { if (tmp[ky * size + x] === target) { hit = 1; break; } }
+      out[y * size + x] = isDilate ? hit : (hit ? 0 : 1);
+    }
+  }
+  return out;
+}
+
+function boxBlurAlpha(mask, size, radius) {
+  if (radius <= 0) {
+    const out = new Float32Array(size * size);
+    for (let i = 0; i < out.length; i++) out[i] = mask[i] ? 1 : 0;
+    return out;
+  }
+  const tmp = new Float32Array(size * size);
+  const out = new Float32Array(size * size);
+  for (let y = 0; y < size; y++) {
+    const row = y * size;
+    let sum = 0, count = 0;
+    for (let kx = 0; kx <= Math.min(size - 1, radius); kx++) { sum += mask[row + kx] ? 1 : 0; count++; }
+    for (let x = 0; x < size; x++) {
+      tmp[row + x] = sum / count;
+      const addX = x + radius + 1, subX = x - radius;
+      if (addX < size) { sum += mask[row + addX] ? 1 : 0; count++; }
+      if (subX >= 0) { sum -= mask[row + subX] ? 1 : 0; count--; }
+    }
+  }
+  for (let x = 0; x < size; x++) {
+    let sum = 0, count = 0;
+    for (let ky = 0; ky <= Math.min(size - 1, radius); ky++) { sum += tmp[ky * size + x]; count++; }
+    for (let y = 0; y < size; y++) {
+      out[y * size + x] = sum / count;
+      const addY = y + radius + 1, subY = y - radius;
+      if (addY < size) { sum += tmp[addY * size + x]; count++; }
+      if (subY >= 0) { sum -= tmp[subY * size + x]; count--; }
+    }
+  }
+  return out;
+}
+
+function clampByte(v) {
+  return v < 0 ? 0 : v > 255 ? 255 : Math.round(v);
+}
+
+function parseCoords(job) {
+  const m = /(?:z)?14\/(\d+)\/(\d+)/.exec(job.tileId || "");
+  if (m) return { x: Number(m[1]), y: Number(m[2]) };
+  const f = /z14-(\d+)-(\d+)-/.exec(job.saveAs || job.satFile || "");
+  return f ? { x: Number(f[1]), y: Number(f[2]) } : null;
+}
+
+function resolveRawSatPath(rawRoot, job, coords) {
+  const city = (job.city || "hongkong").toLowerCase();
+  const candidates = [
+    job.satFile ? path.join(rawRoot, job.satFile) : null,
+    coords ? path.join(rawRoot, `${city}-z14-${coords.x}-${coords.y}-original-satellite.jpg`) : null,
+    coords ? path.join(rawRoot, `${city}-z14-${coords.x}-${coords.y}-satellite-ref.jpg`) : null,
+  ].filter(Boolean);
+  for (const p of candidates) {
+    if (fs.existsSync(p)) return p;
+  }
+  return null;
+}
+
+const JOBS_PATH = process.env.JOBS_PATH ? path.resolve(process.env.JOBS_PATH) : "";
+const RAW_SAT_ROOT = process.env.RAW_SAT_ROOT ? path.resolve(process.env.RAW_SAT_ROOT) : (process.env.SAT_ROOT ? path.resolve(process.env.SAT_ROOT) : "");
+const SAT_ROOT = process.env.SAT_ROOT ? path.resolve(process.env.SAT_ROOT) : RAW_SAT_ROOT;
+const PATCH_SAT_OUT = process.env.PATCH_SAT_OUT ? path.resolve(process.env.PATCH_SAT_OUT) : "";
+const PREFLIGHT_PATH = process.env.PREFLIGHT_PATH ? path.resolve(process.env.PREFLIGHT_PATH) : "";
+const VECTOR_PM = process.env.VECTOR_PM || process.env.VECTOR_PMTILES || process.env.VECTOR_PM_PATH || "";
+const MASK_PM = process.env.SATELLITE_WATER_MASK_PM || process.env.SATELLITE_WATER_MASK_PMTILES || "";
+const SIZE = Number(process.env.SIZE || 1024);
+
+if (!JOBS_PATH || !fs.existsSync(JOBS_PATH)) fail(`JOBS_PATH not found: ${JOBS_PATH || "(unset)"}`);
+if (!RAW_SAT_ROOT || !fs.existsSync(RAW_SAT_ROOT)) fail(`RAW_SAT_ROOT not found: ${RAW_SAT_ROOT || "(unset)"}`);
+if (!PATCH_SAT_OUT) fail("PATCH_SAT_OUT is required");
+if (PATCH_SAT_OUT === RAW_SAT_ROOT || PATCH_SAT_OUT === SAT_ROOT) {
+  fail("PATCH_SAT_OUT must differ from RAW_SAT_ROOT and SAT_ROOT (raw satellite is read-only)");
+}
+if (!VECTOR_PM || !fs.existsSync(VECTOR_PM)) fail(`VECTOR_PM missing: ${VECTOR_PM || "(unset)"}`);
+if (!MASK_PM || !fs.existsSync(MASK_PM)) fail(`SATELLITE_WATER_MASK_PM missing: ${MASK_PM || "(unset)"}`);
+
+const jobs = JSON.parse(fs.readFileSync(JOBS_PATH, "utf8"));
+if (!Array.isArray(jobs) || !jobs.length) fail(`empty jobs file: ${JOBS_PATH}`);
+
+const pfMap = new Map();
+if (PREFLIGHT_PATH && fs.existsSync(PREFLIGHT_PATH)) {
+  const pf = JSON.parse(fs.readFileSync(PREFLIGHT_PATH, "utf8"));
+  for (const c of pf.cells || []) {
+    if (c.tileId) pfMap.set(String(c.tileId).replace(/^z/, ""), c);
+    if (c.saveAs) pfMap.set(c.saveAs, c);
+  }
+}
+
+const vecPm = new PMTiles(new Fd(VECTOR_PM));
+const maskPm = new PMTiles(new Fd(MASK_PM));
+await vecPm.getHeader();
+await maskPm.getHeader();
+
+fs.mkdirSync(PATCH_SAT_OUT, { recursive: true });
+const gammaLut = new Uint8Array(256);
+for (let v = 0; v < 256; v++) gammaLut[v] = Math.round(255 * Math.pow(v / 255, 0.78));
+
+let patched = 0, copied = 0, maskMismatch = 0;
+const reportTiles = [];
+
+for (const job of jobs) {
+  const coords = parseCoords(job);
+  if (!coords) fail(`cannot parse coords for ${job.tileId || job.saveAs}`);
+  const rawPath = resolveRawSatPath(RAW_SAT_ROOT, job, coords);
+  if (!rawPath) fail(`raw satellite tile not found in ${RAW_SAT_ROOT} for ${job.tileId}`);
+  const outName = job.satFile || `${(job.city || "hongkong").toLowerCase()}-z14-${coords.x}-${coords.y}-satellite-ref.jpg`;
+  const outPath = path.join(PATCH_SAT_OUT, outName);
+
+  const rawBuf = fs.readFileSync(rawPath);
+  const rawMaskVals = await loadRawMaskTile(maskPm, coords.x, coords.y, SIZE);
+  const satMask = rawMaskVals ? (() => {
+    const m = new Uint8Array(SIZE * SIZE);
+    for (let i = 0; i < m.length; i++) m[i] = rawMaskVals[i] >= 128 ? 1 : 0;
+    return m;
+  })() : await loadSatelliteMaskAt(maskPm, coords.x, coords.y, SIZE);
+  if (!satMask) {
+    await sharp(rawBuf).resize(SIZE, SIZE, { fit: "fill", kernel: "lanczos3" }).jpeg({ quality: 92 }).toFile(outPath);
+    copied++;
+    reportTiles.push({ tileId: job.tileId, outName, status: "no-satellite-mask-tile", waterFrac: 0, mudflatFrac: 0, forestFrac: 0 });
+    continue;
+  }
+
+  const lfw = await buildZ14LandForestWaterMasks({
+    vecPm, x14: coords.x, y14: coords.y, size: SIZE,
+    satelliteMask: satMask, verifiedSatellite: true,
+    includeBuilt: false, includeGrassScrubSand: false,
+  });
+  const classMask = lfw && lfw.classMask;
+  if (!classMask || classMask.length !== SIZE * SIZE) {
+    await sharp(rawBuf).resize(SIZE, SIZE, { fit: "fill", kernel: "lanczos3" }).jpeg({ quality: 92 }).toFile(outPath);
+    copied++;
+    reportTiles.push({ tileId: job.tileId, outName, status: "mask-build-failed", waterFrac: 0, mudflatFrac: 0, forestFrac: 0 });
+    continue;
+  }
+
+  const waterBin = new Uint8Array(SIZE * SIZE);
+  const mudflatBin = new Uint8Array(SIZE * SIZE);
+  const forestBin = new Uint8Array(SIZE * SIZE);
+  let waterPx = 0, mudflatPx = 0, forestPx = 0;
+  for (let i = 0; i < classMask.length; i++) {
+    if (classMask[i] === LFW_CLASSES.WATER) {
+      waterBin[i] = 1;
+      waterPx++;
+      if (rawMaskVals && rawMaskVals[i] < 224) {
+        mudflatBin[i] = 1;
+        mudflatPx++;
+      }
+    } else if (classMask[i] === LFW_CLASSES.FOREST) {
+      forestBin[i] = 1;
+      forestPx++;
+    }
+  }
+  const waterFrac = waterPx / classMask.length;
+  const mudflatFrac = mudflatPx / classMask.length;
+  const forestFrac = forestPx / classMask.length;
+
+  const pfCell = pfMap.get(`14/${coords.x}/${coords.y}`) || pfMap.get(job.saveAs);
+  let delta = 0;
+  if (pfCell && pfCell.waterFractionVerified === true) {
+    delta = Math.abs(waterFrac - (Number(pfCell.waterFraction) || 0));
+    if (delta > WATER_COMPOSITE_MASK_DELTA) {
+      maskMismatch++;
+      await sharp(rawBuf).resize(SIZE, SIZE, { fit: "fill", kernel: "lanczos3" }).jpeg({ quality: 92 }).toFile(outPath);
+      copied++;
+      reportTiles.push({ tileId: job.tileId, outName, status: "mask-mismatch", delta: +delta.toFixed(4), waterFrac: +waterFrac.toFixed(4), lakeFrac: 0, riverFrac: 0, forestFrac: +forestFrac.toFixed(4) });
+      continue;
+    }
+  }
+
+  // Pass 1c: verified inland lakes/reservoirs + polygon rivers (minus bridges)
+  const inland = await buildVerifiedInlandWaterMask(vecPm, coords.x, coords.y, SIZE, satMask);
+  let lakeFrac = 0, riverFrac = 0;
+  if (inland) {
+    lakeFrac = inland.lakeFrac;
+    riverFrac = inland.riverFrac;
+    for (let i = 0; i < inland.mask.length; i++) {
+      if (inland.mask[i] && !waterBin[i]) {
+        waterBin[i] = 1;
+        waterPx++;
+        if (forestBin[i]) { forestBin[i] = 0; forestPx--; }
+      }
+    }
+  }
+
+  if (waterPx === 0 && forestPx === 0) {
+    await sharp(rawBuf).resize(SIZE, SIZE, { fit: "fill", kernel: "lanczos3" }).jpeg({ quality: 92 }).toFile(outPath);
+    copied++;
+    reportTiles.push({ tileId: job.tileId, outName, status: "unchanged-dry-urban", delta: +delta.toFixed(4), waterFrac: 0, lakeFrac: 0, riverFrac: 0, forestFrac: 0 });
+    continue;
+  }
+
+  const [{ data: rgb }, { data: smoothRgb }] = await Promise.all([
+    sharp(rawBuf).resize(SIZE, SIZE, { fit: "fill", kernel: "lanczos3" }).removeAlpha().raw().toBuffer({ resolveWithObject: true }),
+    sharp(rawBuf).resize(SIZE, SIZE, { fit: "fill", kernel: "lanczos3" }).blur(8).removeAlpha().raw().toBuffer({ resolveWithObject: true }),
+  ]);
+
+  // Pass 1a/1b: generic calm water + shallow brown mudflat filter (close 2px noise, erode 2px coast, feather 3px)
+  const wAlpha = waterPx > 0
+    ? boxBlurAlpha(morph1D(morph1D(morph1D(waterBin, SIZE, 2, true), SIZE, 2, false), SIZE, 2, false), SIZE, 3)
+    : null;
+  const mudAlpha = mudflatPx > 0 ? boxBlurAlpha(mudflatBin, SIZE, 3) : null;
+  // Pass 2: generic clear forest green filter (feather 3px)
+  const fAlpha = forestPx > 0 ? boxBlurAlpha(forestBin, SIZE, 3) : null;
+
+  const out = Buffer.from(rgb);
+  for (let i = 0; i < classMask.length; i++) {
+    const p = i * 3;
+    const wA = wAlpha ? wAlpha[i] : 0;
+    const fA = fAlpha ? fAlpha[i] : 0;
+    if (wA > 0.005) {
+      const mR = mudAlpha ? Math.min(1, mudAlpha[i]) : 0;
+      const k = (0.92 * (1 - mR) + 0.85 * mR) * wA;
+      const smL = (0.299 * smoothRgb[p] + 0.587 * smoothRgb[p + 1] + 0.114 * smoothRgb[p + 2]) / 255;
+      const scale = 0.92 + 0.16 * smL;
+      const tR = GENERIC_WATER_RGB[0] * (1 - mR) + GENERIC_MUDFLAT_RGB[0] * mR;
+      const tG = GENERIC_WATER_RGB[1] * (1 - mR) + GENERIC_MUDFLAT_RGB[1] * mR;
+      const tB = GENERIC_WATER_RGB[2] * (1 - mR) + GENERIC_MUDFLAT_RGB[2] * mR;
+      out[p] = clampByte(rgb[p] * (1 - k) + tR * scale * k);
+      out[p + 1] = clampByte(rgb[p + 1] * (1 - k) + tG * scale * k);
+      out[p + 2] = clampByte(rgb[p + 2] * (1 - k) + tB * scale * k);
+    } else if (fA > 0.005) {
+      const k = 0.60 * fA;
+      const lr = gammaLut[rgb[p]], lg = gammaLut[rgb[p + 1]], lb = gammaLut[rgb[p + 2]];
+      const lum = (0.299 * lr + 0.587 * lg + 0.114 * lb) / 255;
+      const fScale = 0.65 + 0.70 * lum;
+      const fr = lr * 0.45 + GENERIC_FOREST_RGB[0] * fScale * 0.55;
+      const fg = lg * 0.45 + GENERIC_FOREST_RGB[1] * fScale * 0.55;
+      const fb = lb * 0.45 + GENERIC_FOREST_RGB[2] * fScale * 0.55;
+      out[p] = clampByte(rgb[p] * (1 - k) + fr * k);
+      out[p + 1] = clampByte(rgb[p + 1] * (1 - k) + fg * k);
+      out[p + 2] = clampByte(rgb[p + 2] * (1 - k) + fb * k);
+    }
+  }
+
+  await sharp(out, { raw: { width: SIZE, height: SIZE, channels: 3 } }).jpeg({ quality: 92 }).toFile(outPath);
+  patched++;
+  reportTiles.push({ tileId: job.tileId, outName, status: "patched", delta: +delta.toFixed(4), waterFrac: +waterFrac.toFixed(4), mudflatFrac: +mudflatFrac.toFixed(4), lakeFrac: +lakeFrac.toFixed(4), riverFrac: +riverFrac.toFixed(4), forestFrac: +forestFrac.toFixed(4) });
+}
+
+const report = {
+  generatedAt: new Date().toISOString(),
+  rawSatRoot: RAW_SAT_ROOT,
+  patchSatOut: PATCH_SAT_OUT,
+  size: SIZE,
+  summary: { total: jobs.length, patched, copied, maskMismatch },
+  tiles: reportTiles,
+};
+fs.writeFileSync(path.join(PATCH_SAT_OUT, "patch-satellite-report.json"), JSON.stringify(report, null, 2));
+console.log(`[patch-sat] total=${jobs.length} patched=${patched} copied=${copied} maskMismatch=${maskMismatch} out=${PATCH_SAT_OUT}`);
+if (maskMismatch > 0) process.exit(1);
