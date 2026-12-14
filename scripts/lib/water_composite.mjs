@@ -32,6 +32,7 @@ import {
   buildFieldMask,
   measureFieldPixels,
   fieldTarget,
+  pixelIsStylizedWater,
 } from "./post_render.mjs";
 
 /** Re-derived mask may differ from the verified preflight fraction by at most this. */
@@ -181,13 +182,23 @@ export async function compositeVerifiedOpenSea({
   let targetSource = waterTarget ? "caller" : "none";
   if (!target) {
     const { data, info } = await sharp(renderBuf)
+      .resize(size, size, { fit: "fill" })
       .removeAlpha()
+      .raw()
       .toBuffer({ resolveWithObject: true });
     if (info.channels === 3) {
       const surviveMask = new Uint8Array(size * size);
-      for (let p = 0; p < surviveMask.length; p++) surviveMask[p] = paintedMask[p] ? 0 : 1;
+      for (let p = 0; p < surviveMask.length; p++) {
+        if (paintedMask[p]) continue;
+        const o = p * 3;
+        if (pixelIsStylizedWater(data[o], data[o + 1], data[o + 2])) surviveMask[p] = 1;
+      }
       const own = measureFieldPixels(data, "water", surviveMask);
-      if (own.pixels > 0) {
+      if (
+        own.pixels >= 2500 &&
+        own.meanRgb &&
+        pixelIsStylizedWater(own.meanRgb[0], own.meanRgb[1], own.meanRgb[2])
+      ) {
         target = fieldTarget([own]);
         targetSource = "own-surviving-water";
       }
