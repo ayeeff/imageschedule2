@@ -170,7 +170,7 @@ jobs:
           OUT_ROOT: work/out-shard-${{ matrix.shard }}
           CLASS_STYLE_REFS: "1"
           PRECONDITION_LFW: "0"
-          WATER_COMPOSITE: "1"
+          WATER_COMPOSITE: "0"
           MAX_GATE_ATTEMPTS: ${{ inputs.max_gate_attempts || '2' }}
         run: node scripts/fixwater_klein4b.mjs
       - name: Upload shard renders artifact
@@ -235,6 +235,7 @@ jobs:
           STYLE: ${{ inputs.style }}
           REF: ${{ inputs.style }}_ref_16x9.jpg
           POST_ROOT: work/post-gates
+          POST_NO_FIELDS: "1"
         run: |
           set +e
           node scripts/run_postflight.mjs

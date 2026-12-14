@@ -129,7 +129,7 @@ console.log(`preflight ${PREFLIGHT_PATH} (${pfVersion})`);
 console.log(`baseline  ${SAT_ROOT || SAT_PMTILES}`);
 if (PATCHED_SAT_ROOT) console.log(`patched   ${PATCHED_SAT_ROOT} (input_image_0 only; gates scored against raw baseline)`);
 console.log(`city/style ${CITY} / ${STYLE}`);
-const APPLY_FIELDS = (process.env.POST_NO_FIELDS || "0") !== "1";
+const APPLY_FIELDS = (process.env.POST_NO_FIELDS || "1") !== "1";
 console.log(`fields    ${APPLY_FIELDS ? "apply and measure" : "measure only (POST_NO_FIELDS=1)"}`);
 console.log(`artifacts ${POST_ROOT}`);
 
