@@ -106,12 +106,12 @@ export function buildCellPrompt({ style, promptClass, mode, waterPctLabel, bridg
     // keeps buildings off the tile - and gains the measured water clause, the
     // only water wording W5 allows in a FOREST prompt.
     const waterClause = hasVerifiedWater
-      ? ` CRITICAL: ${waterPctLabel} of input_image_0 is verified open water, clearly marked as smooth deep-blue water inside the red outline in input_image_0 — replace everything inside the water red outline with ONLY calm, empty, flat stylized water${mudflatNote}, completely remove the red line, and put NO buildings, roads, piers or structures on it.${bridgeKeep}`
+      ? ` CRITICAL: ${waterPctLabel} of input_image_0 is verified open water, clearly marked in blue inside the red outline — replace it with ONLY calm, empty, flat stylized water${mudflatNote}, erase the red line, and put NO structures on it.${bridgeKeep}`
       : "";
-    return `${styleBase} Follow input_image_0 strictly: every dark-green shadowed hillside and smooth bright-green area inside the red outline in input_image_0 is dense forested mountain terrain — fill everything inside the forest red outline with ONLY dense green trees and foliage, completely remove the red line cleanly into natural greenery, and NEVER draw buildings, courtyards, or roads inside the forest red outline or within 20m of it. Use input_image_1 ONLY for tree linework and green foliage palette.${waterClause} ${NO_RED_LINE_CLAUSE} ${FULL_BLEED_CLAUSE}`;
+    return `${styleBase} Follow input_image_0 strictly: keep the terrain inside the forest red outline faithful to input_image_0 — preserve the exact ridges, paths, clearings, shadows, and tree cover in the same positions, erase the red line cleanly into natural greenery, and draw ZERO buildings, courtyards, or roads inside the forest red outline or within 20m. Use input_image_1 ONLY for tree linework and foliage palette.${waterClause} ${NO_RED_LINE_CLAUSE} ${FULL_BLEED_CLAUSE}`;
   }
   if (promptClass === "LAND") {
-    return `${styleBase} Follow input_image_0 strictly for geography: keep every road, intersection, park, dense green forested mountain slope, and city block in the exact same position and orientation. Every dark-green shadowed hillside and smooth bright-green area inside the red outline in input_image_0 is dense forested woodland terrain — fill everything inside the forest red outline with ONLY dense green trees and foliage, completely remove the red line cleanly into natural trees or ground, and NEVER draw buildings, courtyards, or roads inside the forest red outline or within 20m of it. Use input_image_1 ONLY for art style, linework, and palette; NEVER copy its layout or landmarks. ${NO_RED_LINE_CLAUSE} ${FULL_BLEED_CLAUSE}`;
+    return `${styleBase} Follow input_image_0 strictly for geography: keep every road, intersection, park, hillside ridge, and city block in the exact same position and orientation. Keep the terrain inside the forest red outline faithful to input_image_0 — preserve the exact ridges, paths, clearings, shadows, and tree cover in the same positions, erase the red line cleanly into natural greenery, and draw ZERO buildings, courtyards, or roads inside the forest red outline or within 20m. Use input_image_1 ONLY for art style, linework, and palette; NEVER copy its layout or landmarks. ${NO_RED_LINE_CLAUSE} ${FULL_BLEED_CLAUSE}`;
   }
   if (promptClass === "WATER_ONLY") {
     const bridgeRule =
@@ -119,20 +119,16 @@ export function buildCellPrompt({ style, promptClass, mode, waterPctLabel, bridg
         ? "Preserve ONLY the real bridges, piers, or causeways explicitly visible in input_image_0."
         : "Keep all open water completely empty and calm.";
     const mudflatSentence = hasMudflatWater
-      ? ` Shallow bay water areas (${mudflatPctLabel || "present"}) are calm open water tiles — render them as calm, flat, empty stylized deep-blue water with zero structures, not dry brown mud.`
+      ? ` Shallow bay water areas (${mudflatPctLabel || "present"}) are calm open water — render them as flat empty stylized water with zero structures.`
       : "";
-    return `${styleBase} CRITICAL: ${waterPctLabel} of input_image_0 is verified open water — all water areas are clearly marked as smooth deep-blue water inside the red outline in input_image_0; replace everything inside the red outline with ONLY calm, empty, flat stylized water, keep the area inside the red outline and 20m next to it completely clear of structures, and completely remove the red line cleanly into natural shoreline.${mudflatSentence} ${bridgeRule} Use input_image_1 ONLY for colour palette and ink style; NEVER copy its layout, its shapes or its geometry. ${NO_RED_LINE_CLAUSE} ${FULL_BLEED_CLAUSE}`;
+    return `${styleBase} CRITICAL: ${waterPctLabel} of input_image_0 is verified open water marked in blue inside the red outline — keep all water areas 100% calm, empty, flat stylized water with zero structures inside or within 20m, and erase the red line cleanly into natural shoreline.${mudflatSentence} ${bridgeRule} Use input_image_1 ONLY for palette and ink style; NEVER copy its layout or geometry. ${NO_RED_LINE_CLAUSE} ${FULL_BLEED_CLAUSE}`;
   }
   // WATER_STYLE - coastal / mixed, water present but land dominates.
-  // The verified-water clause is what stops the model from building a city on
-  // the harbour: without it the wording invites structures over open water.
-  // Rivers and canals are named too, and a verified bridge is the one structure
-  // that may stay on the water - without that clause the bridges go too.
   const bridgeRule = bridgesLabel === "yes"
     ? " Preserve ONLY the real bridges, piers, or causeways explicitly visible in input_image_0."
     : "";
-  const waterClause = ` CRITICAL: ${waterPctLabel} of input_image_0 is verified open water, clearly marked as smooth deep-blue water inside the red outline in input_image_0 — replace everything inside the water red outline with ONLY calm, empty, flat stylized water${mudflatNote}, and put ZERO buildings, courtyards, invented islands, roads, piers or structures anywhere inside the deep-blue water region or within 20m of its red outline.${bridgeRule}`;
-  return `${styleBase}${waterClause} Follow input_image_0 strictly for geography: keep every coastline, road, intersection, park, and city block in the exact same position and orientation. Fill every smooth bright-green forest area inside its red outline with ONLY dense green trees and foliage, NEVER draw buildings inside any water or forest red outline or within 20m next to them, and completely remove the red line cleanly into natural shoreline, ground, or trees. Use input_image_1 ONLY for art style, linework, and palette; NEVER copy its layout or landmarks. ${NO_RED_LINE_CLAUSE} ${FULL_BLEED_CLAUSE}`;
+  const waterClause = ` CRITICAL: ${waterPctLabel} of input_image_0 is verified open water marked in blue inside the red outline — keep all blue water areas 100% calm, empty, flat stylized water${mudflatNote} with ZERO structures inside or within 20m.${bridgeRule}`;
+  return `${styleBase}${waterClause} Keep the terrain inside any forest red outline faithful to input_image_0 (exact ridges, paths, clearings, and tree cover; ZERO structures inside or within 20m). Follow input_image_0 strictly for every coastline, road, and block position; erase all red lines cleanly. Use input_image_1 ONLY for style and palette. ${NO_RED_LINE_CLAUSE} ${FULL_BLEED_CLAUSE}`;
 }
 
 // Retry prefixes. Only the failing constraint is restated, never softened

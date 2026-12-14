@@ -14,7 +14,7 @@ import {
   decodeBlockMap,
   structBlocks,
 } from "./lib/cover_classify.mjs";
-import { GATE_LIMITS, evaluateRenderGates } from "./lib/render_gates.mjs";
+import { GATE_LIMITS, evaluateRenderGates, measureRedGuideResidue } from "./lib/render_gates.mjs";
 import { markVerifiedWater, markVerifiedWaterEnhance } from "./lib/water_mark_input.mjs";
 import { preconditionSatInput } from "./lib/input_precondition.mjs";
 import {
@@ -165,7 +165,8 @@ async function measureRender(buf, pf) {
       builtOnWaterWarmFrac: warmStruct.builtOnWaterFrac,
     };
   }
-  return { genCover, compare };
+  const redGuideFrac = measureRedGuideResidue(img);
+  return { genCover, compare, redGuideFrac };
 }
 
 // Optional verified satellite water mask. Never infer this from rendered output,
@@ -584,7 +585,7 @@ const allowWater = waterFractionVerified ? waterFraction >= WATER_FRACTION_MODE_
     if (pf.skipFlux === true) {
       try {
         const outBuf = await renderNeighbourSampledWaterPlate(styleBuf, 512);
-        const { genCover, compare } = await measureRender(outBuf, pf);
+        const { genCover, compare, redGuideFrac } = await measureRender(outBuf, pf);
         const screenRatio = await waterScreenRatio(outBuf, rawSatBuf);
         // The complete gate set, applied to the plate exactly as to a render.
         const gates = evaluateRenderGates({
@@ -604,6 +605,7 @@ const allowWater = waterFractionVerified ? waterFraction >= WATER_FRACTION_MODE_
           compare,
           sourceCover: pf.measured && pf.measured.sourceCover,
           sourceWater: pf.measured && pf.measured.sourceWater,
+          redGuideFrac,
           waterPolicy: null,
         });
         const waterPolicy = evaluateWaterCellPolicy({
@@ -711,7 +713,7 @@ const allowWater = waterFractionVerified ? waterFraction >= WATER_FRACTION_MODE_
         const genE = await edgeVec(outBuf);
         const cSat = corr(genE, satE);
         const cRef = corr(genE, effectiveRefE);
-        const { genCover, compare } = await measureRender(outBuf, pf);
+        const { genCover, compare, redGuideFrac } = await measureRender(outBuf, pf);
         const waterScreen = effectiveMode === "water" ? await waterScreenRatio(outBuf, rawSatBuf) : 0;
         const satelliteAndVectorSupport = Boolean(rawSatBuf && rawSatBuf.length && vectorPresent);
         const landSupport = satelliteAndVectorSupport && (!waterFractionVerified || waterFraction < WATER_FRACTION_MODE_WATER);
@@ -746,6 +748,7 @@ const allowWater = waterFractionVerified ? waterFraction >= WATER_FRACTION_MODE_
           compare,
           sourceCover: pf.measured && pf.measured.sourceCover,
           sourceWater: pf.measured && pf.measured.sourceWater,
+          redGuideFrac,
           waterPolicy: null,
           modeSupport,
         });

@@ -57,7 +57,26 @@ export const GATE_LIMITS = Object.freeze({
   // 0.168, and the lowest real defect it catches is 0.187.
   maxBuiltOnWaterWarmFrac: 0.18,
   builtFracOnWaterWarmMin: 0.02, // per-block threshold, warm measure
+  // G17 - red guide residue (#e52521 boundary pixels surviving into the render).
+  maxRedGuideFrac: 0.004,
 });
+
+/**
+ * Fraction of unmistakable bright-red guide pixels (#e52521 family) surviving
+ * in a raw RGB buffer { data, width, height }.
+ */
+export function measureRedGuideResidue(rgb) {
+  if (!rgb || !rgb.data || !rgb.data.length) return 0;
+  const { data } = rgb;
+  const n = Math.floor(data.length / 3);
+  if (!n) return 0;
+  let red = 0;
+  for (let i = 0; i < data.length; i += 3) {
+    const r = data[i], g = data[i + 1], b = data[i + 2];
+    if (r >= 175 && r - g >= 95 && r - b >= 95) red++;
+  }
+  return red / n;
+}
 
 // Source-side class codes, carried in the preflight artifact.
 export const SRC_FLAT_OTHER = 0;  // flat, not water
@@ -183,6 +202,7 @@ export function evaluateRenderGates({
   modeSupport = true,
   sourceCover = null,
   sourceWater = null,
+  redGuideFrac = null,
 } = {}) {
   const failures = [];
   const checks = {};
@@ -294,6 +314,15 @@ export function evaluateRenderGates({
     const limit = pureOpenSea ? 1.5 : 2.0;
     if (typeof waterScreen === "number" && Number.isFinite(waterScreen) && !(waterScreen <= limit)) {
       failures.push(`G14-water-screen:${waterScreen.toFixed(2)}>${limit}`);
+    }
+  }
+
+  // G17 - red guide residue: the prompt forbids leaving any red boundary guide
+  // pixels in the output.
+  if (typeof redGuideFrac === "number" && Number.isFinite(redGuideFrac)) {
+    checks.redGuideFrac = redGuideFrac;
+    if (redGuideFrac > L.maxRedGuideFrac) {
+      failures.push(`G17-red-guide-residue:${redGuideFrac.toFixed(4)}>${L.maxRedGuideFrac}`);
     }
   }
 

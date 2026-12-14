@@ -322,6 +322,7 @@ export function evaluatePostRender({  tileId,
   fullBleed = null,
   perspective = null,
   waterPolicy = null,
+  fieldsApplied = true,
 } = {}) {
   const failures = [];
   const warnings = [];
@@ -358,11 +359,21 @@ export function evaluatePostRender({  tileId,
 
   if (water) {
     const f = field.water || {};
-    if (f.ok === false) failures.push(`global-water-field:${(f.breaches || []).map((b) => b.metric + "=" + b.deviation).join(",")}`);
+    if (f.neighbours === 0) warnings.push("field-no-neighbours:water");
+    if (f.ok === false) {
+      const msg = `global-water-field:${(f.breaches || []).map((b) => b.metric + "=" + b.deviation).join(",")}`;
+      if (fieldsApplied) failures.push(msg);
+      else warnings.push(msg);
+    }
   }
   if (tileClass === TILE_CLASSES.FOREST) {
     const f = field.forest || {};
-    if (f.ok === false) failures.push(`global-forest-field:${(f.breaches || []).map((b) => b.metric + "=" + b.deviation).join(",")}`);
+    if (f.neighbours === 0) warnings.push("field-no-neighbours:forest");
+    if (f.ok === false) {
+      const msg = `global-forest-field:${(f.breaches || []).map((b) => b.metric + "=" + b.deviation).join(",")}`;
+      if (fieldsApplied) failures.push(msg);
+      else warnings.push(msg);
+    }
   }
 
   // G1, G7 and the water screen are derived here AND replayed by

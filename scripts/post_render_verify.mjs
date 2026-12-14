@@ -51,7 +51,7 @@ import {
   decodeBlockMap,
   structBlocks,
 } from "./lib/cover_classify.mjs";
-import { GATE_LIMITS, evaluateRenderGates } from "./lib/render_gates.mjs";
+import { GATE_LIMITS, evaluateRenderGates, measureRedGuideResidue } from "./lib/render_gates.mjs";
 import {
   FIELD_DEVIATION_MAX,
   TILE_CLASSES,
@@ -315,6 +315,8 @@ for (const file of files) {
         builtOnWaterWarmFrac: compareStructures(renderWarmStructs, srcWater, { builtFracMin: GATE_LIMITS.builtFracOnWaterWarmMin }).builtOnWaterFrac,
       }
     : { flattenedFrac: 0, inventedSeaFrac: 0, droppedWaterFrac: 0, builtOnWaterFrac: 0, builtOnWaterWarmFrac: 0 };
+  const rgb = await rawRgb(renderBuf);
+  const redGuideFrac = measureRedGuideResidue(rgb);
   const g1Min = isForest ? G1_MIN_FOREST : G1_MIN_URBAN;
   const screen = isWaterClass(tileClass) ? await waterScreenRatio(renderBuf, satelliteBuf) : null;
   const gates = gateInputsPresent
@@ -335,6 +337,7 @@ for (const file of files) {
         // here so a render built on a stale artifact cannot be promoted.
         sourceCover: (pf && pf.measured && pf.measured.sourceCover) || null,
         sourceWater: (pf && pf.measured && pf.measured.sourceWater) || null,
+        redGuideFrac,
         // The human sign-off on a water cell is a separate step: this stage
         // produces the pairs for review and names the cells that still need
         // eyes, so the technical gates decide the technical part.
@@ -351,7 +354,6 @@ for (const file of files) {
   const fb = fullBleedStats(grey, gw, gh);
   const ps = perspectiveStats(grey, gw, gh);
 
-  const rgb = await rawRgb(renderBuf);
   // Masks are decided once, from the render as generated, and reused for every
   // later measurement of this tile. Re-detecting after a grade would change the
   // pixel set and break the 5% comparison for reasons unrelated to the artwork.
@@ -484,6 +486,7 @@ for (const e of entries) {
     field,
     fullBleed: e.fullBleed,
     perspective: e.perspective,
+    fieldsApplied: APPLY_FIELDS,
   });
   // The complete gate set owns the verdict. Its specific failures are named,
   // not just counted, and each defect is named once: the verdict already

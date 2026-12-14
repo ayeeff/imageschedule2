@@ -439,14 +439,18 @@ for (const job of jobs) {
     const wA = wAlpha ? wAlpha[i] : 0;
     const fA = fAlpha ? fAlpha[i] : 0;
     if (wA > 0.005) {
-      const k = 0.94 * wA;
+      const k = 0.90 * wA;
       const px = i % SIZE, py = (i - px) / SIZE;
       const gx = (coords.x * SIZE + px) * (1024 / SIZE);
       const gy = (coords.y * SIZE + py) * (1024 / SIZE);
       const [tR, tG, tB] = sampleBlueRippledWater(gx, gy, shoreAlpha ? shoreAlpha[i] : 1);
-      out[p] = clampByte(rgb[p] * (1 - k) + tR * k);
-      out[p + 1] = clampByte(rgb[p + 1] * (1 - k) + tG * k);
-      out[p + 2] = clampByte(rgb[p + 2] * (1 - k) + tB * k);
+      const smL = (0.299 * smoothRgb[p] + 0.587 * smoothRgb[p + 1] + 0.114 * smoothRgb[p + 2]) / 255;
+      const pxL = (0.299 * rgb[p] + 0.587 * rgb[p + 1] + 0.114 * rgb[p + 2]) / 255;
+      const relief = Math.max(-0.18, Math.min(0.18, (pxL - smL) * 0.9));
+      const wSc = 1 + relief;
+      out[p] = clampByte(rgb[p] * (1 - k) + tR * wSc * k);
+      out[p + 1] = clampByte(rgb[p + 1] * (1 - k) + tG * wSc * k);
+      out[p + 2] = clampByte(rgb[p + 2] * (1 - k) + tB * wSc * k);
     } else if (fA > 0.005) {
       const k = 0.62 * fA;
       const smL = (0.299 * smoothRgb[p] + 0.587 * smoothRgb[p + 1] + 0.114 * smoothRgb[p + 2]) / 255;

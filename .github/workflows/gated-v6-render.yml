@@ -26,7 +26,7 @@ on:
       max_gate_attempts:
         description: "Maximum FLUX attempts per cell"
         required: false
-        default: "2"
+        default: "3"
         type: string
 
 permissions:
@@ -171,7 +171,7 @@ jobs:
           CLASS_STYLE_REFS: "1"
           PRECONDITION_LFW: "0"
           WATER_COMPOSITE: "0"
-          MAX_GATE_ATTEMPTS: ${{ inputs.max_gate_attempts || '2' }}
+          MAX_GATE_ATTEMPTS: ${{ inputs.max_gate_attempts || '3' }}
         run: node scripts/fixwater_klein4b.mjs
       - name: Upload shard renders artifact
         uses: actions/upload-artifact@v4

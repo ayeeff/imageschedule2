@@ -21,10 +21,10 @@ import { auditPrompt, WATER_WORDS, LAND_OBJECT_WORDS } from "./preflight.mjs";
 // no water nouns" (lib/prompts.mjs). The shared audit only checks water words on
 // a FOREST cell, so the filter is where that intent is enforced.
 const FORBIDDEN_BY_CLASS = {
-  LAND: [WATER_WORDS],
+  LAND: [WATER_WORDS, LAND_OBJECT_WORDS],
   FOREST: [WATER_WORDS, LAND_OBJECT_WORDS],
   WATER_ONLY: [LAND_OBJECT_WORDS],
-  WATER_STYLE: [],
+  WATER_STYLE: [LAND_OBJECT_WORDS],
 };
 
 function wordCount(s) {

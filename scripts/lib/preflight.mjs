@@ -308,7 +308,7 @@ export function promptClassFor({ mode, waterFraction = 0, allowWater = false, wa
 }
 
 export const WATER_WORDS = /\b(ocean|oceans|sea|seas|seafront|reservoir|reservoirs|coast|coasts|coastal|harbou?r|harbou?rs|bay|bays|gulf|gulfs|estuary|estuaries|river|rivers|lake|lakes|water|waterway|waterways|dock|docks|marina|marinas)\b/i;
-export const LAND_OBJECT_WORDS = /\b(building|buildings|tower|towers|house|houses|street grid|street grids|city block|city blocks|park|parks|pier|pieres|piers|island|islands|causeway|causeways|marina|marinas|sea wall|sea walls|lawn|lawns|road|roads)\b/i;
+export const LAND_OBJECT_WORDS = /\b(building|buildings|tower|towers|house|houses|street grid|street grids|city block|city blocks|park|parks|pier|pieres|piers|island|islands|causeway|causeways|marina|marinas|sea wall|sea walls|lawn|lawns|road|roads|roof|roofs|shopfront|shopfronts|lantern|lanterns|alley|alleys|plaza|plazas|temple|temples|eaves|wall|walls|stall|stalls|shop|shops|pagoda|pagodas|courtyard|courtyards)\b/i;
 
 // The one legal place for pier/causeway words on a heavy-water cell: a verified
 // bridge over water, where the prompt may preserve only what the ground truth
