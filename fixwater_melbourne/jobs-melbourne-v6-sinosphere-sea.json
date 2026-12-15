@@ -1,0 +1,42 @@
+[
+  {
+    "city": "melbourne",
+    "style": "sinosphere",
+    "ref": "sinosphere_ref_16x9.jpg",
+    "satFile": "melbourne-z14-14789-10056-satellite-ref.jpg",
+    "tileId": "z14/14789/10056",
+    "saveAs": "melbourne-z14-14789-10056-sinosphere.jpg"
+  },
+  {
+    "city": "melbourne",
+    "style": "sinosphere",
+    "ref": "sinosphere_ref_16x9.jpg",
+    "satFile": "melbourne-z14-14778-10059-satellite-ref.jpg",
+    "tileId": "z14/14778/10059",
+    "saveAs": "melbourne-z14-14778-10059-sinosphere.jpg"
+  },
+  {
+    "city": "melbourne",
+    "style": "sinosphere",
+    "ref": "sinosphere_ref_16x9.jpg",
+    "satFile": "melbourne-z14-14779-10060-satellite-ref.jpg",
+    "tileId": "z14/14779/10060",
+    "saveAs": "melbourne-z14-14779-10060-sinosphere.jpg"
+  },
+  {
+    "city": "melbourne",
+    "style": "sinosphere",
+    "ref": "sinosphere_ref_16x9.jpg",
+    "satFile": "melbourne-z14-14780-10060-satellite-ref.jpg",
+    "tileId": "z14/14780/10060",
+    "saveAs": "melbourne-z14-14780-10060-sinosphere.jpg"
+  },
+  {
+    "city": "melbourne",
+    "style": "sinosphere",
+    "ref": "sinosphere_ref_16x9.jpg",
+    "satFile": "melbourne-z14-14787-10055-satellite-ref.jpg",
+    "tileId": "z14/14787/10055",
+    "saveAs": "melbourne-z14-14787-10055-sinosphere.jpg"
+  }
+]
