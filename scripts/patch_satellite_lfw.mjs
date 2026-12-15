@@ -31,7 +31,7 @@ import { loadSatelliteMaskAt, WATER_COMPOSITE_MASK_DELTA } from "./lib/water_com
 const GENERIC_WATER_RGB = [22, 74, 122];
 const GENERIC_MUDFLAT_RGB = [22, 74, 122];
 const GENERIC_FOREST_RGB = [45, 138, 62];
-const SEAWALL_RGB = [184, 180, 172]; // #B8B4AC natural concrete seawall (replaces red outline)
+const SEAWALL_RGB = [200, 194, 182]; // #C8C2B6 crisp pale-grey/sand shoreline fence (prevents bay shoreline creep)
 const FOREST_CANOPY_PAL = [
   [34, 118, 50],
   [45, 138, 62],

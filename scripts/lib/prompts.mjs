@@ -148,13 +148,25 @@ export function describeSpatialAnchors({ sourceCover = null, sourceWater = null,
         ? ` Open blue water extends uninterrupted off the ${joinList(edges)} ${edges.length === 1 ? "edge" : "edges"} of the frame with no framing borders or enclosures along ${edges.length === 1 ? "that edge" : "those edges"}.`
         : ` Open blue water extends uninterrupted off the ${joinList(edges)} ${edges.length === 1 ? "edge" : "edges"} of the frame with no piers, seawalls, docks, jetties, or borders framing ${edges.length === 1 ? "that edge" : "those edges"}.`)
       : "";
-    if (!region && !edgePhrase && !splitPhrase) return "";
+    const openCorners = [];
+    if (q) {
+      if (q.ul >= 0.80) openCorners.push("top-left");
+      if (q.ur >= 0.80) openCorners.push("top-right");
+      if (q.ll >= 0.80) openCorners.push("bottom-left");
+      if (q.lr >= 0.80) openCorners.push("bottom-right");
+    }
+    const cornerPhrase = openCorners.length > 0 && openCorners.length < 4
+      ? (promptClass === "WATER_ONLY"
+        ? ` The ${joinList(openCorners)} ${openCorners.length === 1 ? "corner is" : "corners are"} completely open blue sea water extending to the frame edge.`
+        : ` The ${joinList(openCorners)} ${openCorners.length === 1 ? "corner is" : "corners are"} completely open blue sea water extending all the way to the frame edge with zero land, zero beaches, and zero trees.`)
+      : "";
+    if (!region && !edgePhrase && !splitPhrase && !cornerPhrase) return "";
     const base = region
       ? (promptClass === "WATER_ONLY"
         ? ` The ${region} is deep blue open water — keep it 100% calm and empty.`
         : ` The ${region} is deep blue open water — snap coastal edges cleanly to the concrete seawall shoreline and keep land strictly on the non-water side.`)
       : "";
-    return `${base}${splitPhrase}${edgePhrase}`;
+    return `${base}${cornerPhrase}${splitPhrase}${edgePhrase}`;
   }
   const cArr = sourceCover && sourceCover.kinds ? decodeBlockMap(sourceCover.kinds) : null;
   const cGrid = sourceCover && sourceCover.grid ? Number(sourceCover.grid) : 0;

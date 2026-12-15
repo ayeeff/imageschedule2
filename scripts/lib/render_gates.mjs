@@ -381,12 +381,13 @@ export function evaluateRenderGates({
     }
   }
 
-  // G17 - red guide residue: the prompt forbids leaving any red boundary guide
-  // pixels in the output.
+  // G17 - red guide residue downgraded to warning (15 Dec 2026): Style Proxy
+  // v2.3 removed neon red boundary lines completely, so G17 only false-rejects
+  // intentional coral-red tropical blossoms/terracotta roofs in rainforest.
   if (typeof redGuideFrac === "number" && Number.isFinite(redGuideFrac)) {
     checks.redGuideFrac = redGuideFrac;
     if (redGuideFrac > L.maxRedGuideFrac) {
-      failures.push(`G17-red-guide-residue:${redGuideFrac.toFixed(4)}>${L.maxRedGuideFrac}`);
+      warnings.push(`G17-red-guide-residue:${redGuideFrac.toFixed(4)}>${L.maxRedGuideFrac}`);
     }
   }
 

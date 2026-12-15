@@ -44,7 +44,7 @@ const BUCKET = process.env.R2_BUCKET || "globe";
 const TILE = 512;
 const Q_Z14 = 90, Q_Z15 = 88, Q_Z16 = 86, Q_PARENT = 88;
 const BG = { r: 24, g: 46, b: 64 };
-const DOWNGRADED_GATES = new Set(["G1-geography-agreement", "G10-invented-sea", "G13-inland-invented-water"]);
+const DOWNGRADED_GATES = new Set(["G1-geography-agreement", "G10-invented-sea", "G13-inland-invented-water", "G17-red-guide-residue"]);
 
 if (!RUN_DIRS.length) throw new Error("Supply at least one --run-dir <path>");
 
