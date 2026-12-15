@@ -516,6 +516,33 @@ function measureSatCover(buf, size = 128) {
   });
 }
 
+export async function extractZ14MajorRoadSvg(vecPm, x14, y14) {
+  if (!vecPm) return null;
+  const vectorCell = await readVectorCell(vecPm, x14, y14);
+  if (!vectorCell || !vectorCell.mvtBuf) return null;
+  const layer = scanMvtLayer(vectorCell.mvtBuf, "roads", vectorCell.crop);
+  const { extent, vbX, vbY, vbSize, features } = layer;
+  const paths = [];
+  for (const f of features) {
+    if (f.geomStart < 0 || f.geomType !== 2) continue;
+    const brunnel = norm(f.props.brunnel);
+    if (brunnel === "tunnel" || f.props.is_tunnel === true) continue;
+    const kind = norm(f.props.kind);
+    const detail = norm(f.props.kind_detail);
+    const tier =
+      kind === "highway" || detail === "motorway" || detail === "trunk" ? 3 :
+      kind === "major_road" || detail === "primary" || detail === "secondary" ? 2 :
+      kind === "minor_road" || detail === "tertiary" ? 1 : 0;
+    if (tier === 0) continue;
+    const isBridge = brunnel === "bridge" || f.props.is_bridge === true || f.props.bridge === true || f.props.bridge === "yes";
+    const zOrder = Number(f.props.layer || 0) * 10 + (isBridge ? 5 : 0) + tier;
+    const d = decodeGeometryPath(vectorCell.mvtBuf, f.geomStart, f.geomEnd, false);
+    if (d) paths.push({ d, tier, zOrder });
+  }
+  paths.sort((a, b) => a.zOrder - b.zOrder);
+  return { extent, vbX, vbY, vbSize, paths };
+}
+
 export async function buildZ14LandForestWaterMasks({
   vecPm,
   x14,

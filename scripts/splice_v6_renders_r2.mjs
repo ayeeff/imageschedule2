@@ -18,6 +18,8 @@ import { S3Client, GetObjectCommand, PutObjectCommand, HeadObjectCommand, CopyOb
 import { PMTiles, tileIdToZxy } from "pmtiles";
 import sharp from "sharp";
 import { writePmtilesV3, verifyPmtilesV3 } from "./lib/pmtiles_v3_writer.mjs";
+import { featherAndColorMatchTile, applyVectorRoadOverlay } from "./lib/seamless_tile.mjs";
+import { computeRefLabStats, applyRefLabGrade } from "./lib/macro_inpaint.mjs";
 
 const argv = process.argv.slice(2);
 const getArg = (name, def = "") => {
@@ -38,6 +40,11 @@ const RUN_DIRS = getArgs("run-dir");
 const WORK_DIR = getArg("work-dir", "work-splice");
 const RESCORE = getArg("rescore-current-gates", "1") !== "0";
 const BUILD_Z15_Z16 = getArg("build-z15-z16", "1") !== "0";
+const SEAM_BLEND = getArg("seam-blend", "1") !== "0";
+const SEAM_MARGIN = Number(getArg("seam-margin", "40"));
+const ROAD_OVERLAY = getArg("road-overlay", "1") !== "0";
+const VECTOR_PM_PATH = getArg("vector-pm", process.env.VECTOR_PM || "");
+const REF_GRADE_PATH = getArg("ref-grade", process.env.REF_GRADE_PATH || "");
 const DRY_RUN = getArg("dry-run", "0") === "1";
 const BUCKET = process.env.R2_BUCKET || "globe";
 
@@ -280,10 +287,37 @@ async function main() {
     console.log(`[splice] no live R2 archive at ${liveKey}; building fresh archive`);
   }
 
+  let vecPath = VECTOR_PM_PATH;
+  if (ROAD_OVERLAY && (!vecPath || !fs.existsSync(vecPath))) {
+    const autoVec = path.join(WORK_DIR, `${CITY}.pmtiles`);
+    const vecKey = `data/${CITY}-2d/${CITY}.pmtiles`;
+    if (!fs.existsSync(autoVec) && await headExists(s3, vecKey)) {
+      console.log(`[splice] downloading vector PMTiles ${BUCKET}/${vecKey} for road overlay...`);
+      await downloadR2(s3, vecKey, autoVec);
+    }
+    if (fs.existsSync(autoVec)) vecPath = autoVec;
+  }
+  const vectorPm = ROAD_OVERLAY && vecPath && fs.existsSync(vecPath)
+    ? new PMTiles(new DiskSource(vecPath))
+    : null;
+  const refAlias = STYLE === "studioghibli" ? "ghibli" : STYLE === "cyberpunk" ? "cyber" : STYLE;
+  const autoRef = [REF_GRADE_PATH, `${STYLE}_ref_master.jpg`, `${STYLE}_ref_1x1.jpg`, `${refAlias}_ref_1x1.jpg`]
+    .find((p) => p && fs.existsSync(p));
+  const refStats = autoRef ? await computeRefLabStats(fs.readFileSync(autoRef)) : null;
+  if (refStats) console.log(`[splice] global LAB ref-grade enabled (${autoRef})`);
+  if (vectorPm) console.log(`[splice] post-splice vector road overlay enabled (${vecPath})`);
   const dirtyZ14 = new Set();
   for (const [key, item] of selected.entries()) {
     const raw = fs.readFileSync(item.file);
-    const z14Buf = await sharp(raw).resize(TILE, TILE, { fit: "fill" }).jpeg({ quality: Q_Z14, mozjpeg: true }).toBuffer();
+    let z14Buf = SEAM_BLEND
+      ? await featherAndColorMatchTile({ tileBuf: raw, x: item.x, y: item.y, tileMap, marginPx: SEAM_MARGIN, tileSize: TILE, quality: Q_Z14 })
+      : await sharp(raw).resize(TILE, TILE, { fit: "fill" }).jpeg({ quality: Q_Z14, mozjpeg: true }).toBuffer();
+    if (refStats) {
+      z14Buf = await applyRefLabGrade(z14Buf, refStats, { tileSize: TILE, strength: 0.55, quality: Q_Z14 });
+    }
+    if (vectorPm) {
+      z14Buf = await applyVectorRoadOverlay({ tileBuf: z14Buf, vectorPm, x: item.x, y: item.y, styleKey: STYLE, tileSize: TILE, quality: Q_Z14 });
+    }
     tileMap.set(key, { z: 14, x: item.x, y: item.y, data: z14Buf });
     dirtyZ14.add(key);
     if (BUILD_Z15_Z16) await buildChildCrops(z14Buf, item.x, item.y, tileMap);

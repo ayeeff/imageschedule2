@@ -18,7 +18,6 @@ import {
 import { GATE_LIMITS, evaluateRenderGates, measureRedGuideResidue, rendererFixableFailures } from "./lib/render_gates.mjs";
 import { markVerifiedWater, markVerifiedWaterEnhance } from "./lib/water_mark_input.mjs";
 import { preconditionSatInput } from "./lib/input_precondition.mjs";
-import { applyRegionalPalette } from "./lib/regional_presets.mjs";
 import {
   compositeVerifiedOpenSea,
   COMPOSITE_STATUSES,
@@ -45,6 +44,18 @@ import {
 // heavy-water). Importing keeps one source of truth for both stages.
 import { buildCellPrompt, retryPrefix } from "./lib/prompts.mjs";
 import { PREFLIGHT_VERSION, FOREST_MAX_SOURCE_BUILT, FOREST_MIN_COVER, auditPrompt } from "./lib/preflight.mjs";
+import {
+  normalizeSatHistogram,
+  burnVectorRoadGuides,
+  buildSuperTileContext,
+  cropSuperTileCenter,
+  compositeNeighborBorders,
+} from "./lib/seamless_tile.mjs";
+import {
+  computeCitySatTarget,
+  buildFeatheredInpaintMask,
+  buildNeighborStripRef,
+} from "./lib/macro_inpaint.mjs";
 
 const ACCOUNT_ID = process.env.CLOUDFLARE_ACCOUNT_ID;
 const API_TOKEN = process.env.CLOUDFLARE_API_TOKEN;
@@ -62,7 +73,21 @@ const MAX_GATE_ATTEMPTS = Number(process.env.MAX_GATE_ATTEMPTS || 3);
 // changes what the model is shown, so it is an explicit opt-in until measured.
 const WATER_MARK_INPUT = process.env.WATER_MARK_INPUT === "1";
 const PRECONDITION_LFW = process.env.PRECONDITION_LFW === "1";
-const CLASS_STYLE_REFS = process.env.CLASS_STYLE_REFS === "1";
+// Disabled: swapping input_image_1 per class causes per-tile histogram/palette drift.
+const CLASS_STYLE_REFS = false;
+const GLOBAL_SAT_NORM = process.env.GLOBAL_SAT_NORM !== "0";
+const FIXED_SEED = Number(process.env.FIXED_SEED ?? 42);
+const FLUX_GUIDANCE = Number(process.env.FLUX_GUIDANCE ?? 1.0);
+const FLUX_STEPS = Number(process.env.FLUX_STEPS ?? 4);
+const SUPER_TILE_HALO_PX = Number(process.env.SUPER_TILE_HALO_PX ?? 256);
+const CHECKERBOARD_PASS = process.env.CHECKERBOARD_PASS !== "0";
+const NEIGHBOR_BORDER_PX = Number(process.env.NEIGHBOR_BORDER_PX ?? 112);
+const VECTOR_ROAD_GUIDE = process.env.VECTOR_ROAD_GUIDE !== "0";
+const INPAINT_PASS2 = process.env.INPAINT_PASS2 !== "0";
+const INPAINT_BORDER_PX = Number(process.env.INPAINT_BORDER_PX ?? 128);
+const INPAINT_FEATHER_PX = Number(process.env.INPAINT_FEATHER_PX ?? 24);
+let citySatTarget = null;
+let pass2MaskPng = null;
 // Post-render water cutout composite (lib/water_composite.mjs). Opt-in only
 // (WATER_COMPOSITE=1) now that 2-pass pre-render satellite patching handles
 // water/forest conditioning before FLUX without slicing coastal buildings.
@@ -266,13 +291,22 @@ export async function renderNeighbourSampledWaterPlate(styleBuf, outSize = 512) 
   return sharp({ create: { width: outSize, height: outSize, channels: 3, background: colour } }).jpeg({ quality: 92 }).toBuffer();
 }
 
-async function callFlux4b(prompt, satBuf, satName, styleBuf, styleName) {
+async function callFlux4b(prompt, satBuf, satName, styleBuf, styleName, { maskBuf = null, neighborRefBuf = null } = {}) {
   const form = new FormData();
   form.append("prompt", prompt);
   form.append("input_image_0", new Blob([satBuf], { type: "image/jpeg" }), satName);
   form.append("input_image_1", new Blob([styleBuf], { type: "image/jpeg" }), styleName);
+  if (neighborRefBuf) {
+    form.append("input_image_2", new Blob([neighborRefBuf], { type: "image/jpeg" }), "neighbor-strip.jpg");
+  }
+  if (maskBuf) {
+    form.append("mask", new Blob([maskBuf], { type: "image/png" }), "inpaint-mask.png");
+  }
   form.append("width", "1024");
   form.append("height", "1024");
+  form.append("guidance", String(FLUX_GUIDANCE));
+  form.append("steps", String(FLUX_STEPS));
+  form.append("seed", String(FIXED_SEED));
 
   for (let attempt = 1; attempt <= 6; attempt++) {
     const res = await fetch(
@@ -345,14 +379,14 @@ for (const ref of new Set(jobs.map((j) => j.ref))) {
   refEdgeCache.set(ref, await edgeVec(rb));
 }
 
-function resolveStyleRef(job, promptClass) {
-  if (!CLASS_STYLE_REFS || !job.style) return job.ref;
-  const suffix = promptClass === "FOREST" ? "forest" : promptClass === "WATER_ONLY" ? "water" : "";
-  if (!suffix) return job.ref;
-  const candidate = `${job.style}_ref_${suffix}.jpg`;
-  const resolved = path.resolve(path.dirname(path.resolve(job.ref)), candidate);
-  if (fs.existsSync(resolved)) return candidate;
-  if (fs.existsSync(path.resolve(candidate))) return candidate;
+// Route all cells (LAND, FOREST, WATER_STYLE, WATER_ONLY) through one composite
+// master reference (<style>_ref_master.jpg) so every tile shares a single harmonized palette.
+function resolveStyleRef(job) {
+  if (!job.style) return job.ref;
+  const masterName = `${job.style}_ref_master.jpg`;
+  const resolved = path.resolve(path.dirname(path.resolve(job.ref)), masterName);
+  if (fs.existsSync(resolved)) return resolved;
+  if (fs.existsSync(path.resolve(masterName))) return path.resolve(masterName);
   return job.ref;
 }
 
@@ -373,11 +407,26 @@ let totalCalls = 0;
 let idx = 0;
 const results = [];
 const skippedCells = [];
+const renderedTileMap = new Map();
 const CONCURRENCY = 4;
 
-async function worker() {
-  while (idx < jobs.length) {
-    const job = jobs[idx++];
+function parseJobCoords(job) {
+  const m = String(job.tileId || job.saveAs || "").match(/(?:^z|z)(\d+)[/-](\d+)[/-](\d+)/i);
+  return m ? { z: Number(m[1]), x: Number(m[2]), y: Number(m[3]) } : null;
+}
+
+async function runQueue(queue) {
+  let qIdx = 0;
+  async function qWorker() {
+    while (qIdx < queue.length) {
+      await processJob(queue[qIdx++]);
+    }
+  }
+  await Promise.all(Array.from({ length: CONCURRENCY }, () => qWorker()));
+}
+
+async function processJob(jobArg) {
+  for (const job of [jobArg]) {
     const pf = preflightMap.get(job.tileId) || preflightMap.get(job.saveAs);
     if (!pf) {
       preflightSkipped++;
@@ -647,7 +696,7 @@ const allowWater = waterFractionVerified ? waterFraction >= WATER_FRACTION_MODE_
     }
 
     try {
-      const effectiveRef = resolveStyleRef(job, promptClass);
+      const effectiveRef = resolveStyleRef(job);
       const { buf: effectiveStyleBuf, edge: effectiveRefE } = await getRefAssets(effectiveRef);
       let precondBuf = null;
       if (PRECONDITION_LFW && coords && vectorPm && satelliteWaterMaskPm) {
@@ -665,12 +714,6 @@ const allowWater = waterFractionVerified ? waterFraction >= WATER_FRACTION_MODE_
           console.log(`  [precond] ${job.saveAs} water=${(precond.waterFrac * 100).toFixed(1)}% forest=${(precond.forestFrac * 100).toFixed(1)}% ref=${path.basename(effectiveRef)}`);
         }
       }
-      let tintedCondBuf = precondBuf || satBuf;
-      const pal = await applyRegionalPalette(tintedCondBuf, { city: job.city, style: job.style });
-      if (pal.applied) {
-        tintedCondBuf = pal.buf;
-        console.log(`  [palette] ${job.saveAs} region=${pal.region} blend=${pal.blend.toFixed(2)}`);
-      }
       let best = null;
       let gateOk = false;
       let lastFailures = [];
@@ -679,7 +722,21 @@ const allowWater = waterFractionVerified ? waterFraction >= WATER_FRACTION_MODE_
         totalCalls++;
         // Only the conditioning input is marked; every measurement and gate below
         // keeps using the raw satellite.
-        let condBuf = tintedCondBuf;
+        let condBuf = precondBuf || satBuf;
+        if (GLOBAL_SAT_NORM && !precondBuf) {
+          condBuf = await normalizeSatHistogram(condBuf, citySatTarget || undefined);
+        }
+        if (VECTOR_ROAD_GUIDE && vectorPm && coords) {
+          condBuf = await burnVectorRoadGuides({
+            condBuf,
+            vectorPm,
+            x: coords.x,
+            y: coords.y,
+            styleKey: job.style,
+            size: 1024,
+            opacity: 0.85,
+          });
+        }
         if (WATER_MARK_INPUT) {
           const srcWater = decodeBlockMap(pf.measured && pf.measured.sourceWater && pf.measured.sourceWater.water);
           if (srcWater && srcWater.length) {
@@ -692,9 +749,55 @@ const allowWater = waterFractionVerified ? waterFraction >= WATER_FRACTION_MODE_
             console.warn(`  [water-mark] ${job.saveAs}: no verified water map in the artifact, sending the raw satellite`);
           }
         }
-        const haloPad = Number(process.env.HALO_PAD_PX ?? 96);
-        const useHalo = haloPad > 0 && waterFraction >= 0.65;
+        let maskBuf = null;
+        let neighborRefBuf = null;
+        if (CHECKERBOARD_PASS && coords && ((coords.x + coords.y) & 1) === 1 && NEIGHBOR_BORDER_PX > 0) {
+          const borderW = INPAINT_PASS2 ? INPAINT_BORDER_PX : NEIGHBOR_BORDER_PX;
+          const prevCond = condBuf;
+          condBuf = await compositeNeighborBorders({
+            x: coords.x,
+            y: coords.y,
+            condBuf,
+            renderedMap: renderedTileMap,
+            borderPx: borderW,
+            size: 1024,
+          });
+          if (INPAINT_PASS2 && condBuf !== prevCond) {
+            if (!pass2MaskPng) {
+              pass2MaskPng = await buildFeatheredInpaintMask({ size: 1024, borderPx: INPAINT_BORDER_PX, featherPx: INPAINT_FEATHER_PX });
+            }
+            maskBuf = pass2MaskPng;
+            neighborRefBuf = await buildNeighborStripRef({ x: coords.x, y: coords.y, renderedMap: renderedTileMap, size: 1024, stripPx: INPAINT_BORDER_PX });
+          }
+        }
+        let usedSuperTile = false;
         let fluxInputBuf = condBuf;
+        if (SUPER_TILE_HALO_PX > 0 && coords) {
+          const satDir = path.dirname(path.resolve(RENDER_SAT_ROOT, job.satFile));
+          const satTemplate = path.basename(job.satFile);
+          const loadSatNeighbor = async (nx, ny) => {
+            if (nx === coords.x && ny === coords.y) return condBuf;
+            const nbName = satTemplate.replace(/z\d+[-_]\d+[-_]\d+/i, `z${coords.z}-${nx}-${ny}`);
+            const nbPath = path.join(satDir, nbName);
+            if (!fs.existsSync(nbPath)) return null;
+            const nbRaw = fs.readFileSync(nbPath);
+            return GLOBAL_SAT_NORM ? normalizeSatHistogram(nbRaw) : nbRaw;
+          };
+          const superCtx = await buildSuperTileContext({
+            x: coords.x,
+            y: coords.y,
+            loadSatTile: loadSatNeighbor,
+            coreSize: 512,
+            haloPx: SUPER_TILE_HALO_PX,
+            outSize: 1024,
+          });
+          if (superCtx) {
+            fluxInputBuf = superCtx;
+            usedSuperTile = true;
+          }
+        }
+        const haloPad = Number(process.env.HALO_PAD_PX ?? 96);
+        const useHalo = !usedSuperTile && haloPad > 0 && waterFraction >= 0.65;
         if (useHalo) {
           fluxInputBuf = await sharp(condBuf)
             .resize(1024, 1024, { fit: "fill" })
@@ -703,8 +806,15 @@ const allowWater = waterFractionVerified ? waterFraction >= WATER_FRACTION_MODE_
             .jpeg({ quality: 92 })
             .toBuffer();
         }
-        let outBufRaw = await callFlux4b(prompt, fluxInputBuf, job.satFile, effectiveStyleBuf, path.basename(effectiveRef));
-        if (useHalo) {
+        let outBufRaw = await callFlux4b(prompt, fluxInputBuf, job.satFile, effectiveStyleBuf, path.basename(effectiveRef), { maskBuf, neighborRefBuf });
+        if (usedSuperTile) {
+          outBufRaw = await cropSuperTileCenter(outBufRaw, {
+            coreSize: 512,
+            haloPx: SUPER_TILE_HALO_PX,
+            outSize: 1024,
+            finalSize: 1024,
+          });
+        } else if (useHalo) {
           const cropSize = Math.round((1024 * 1024) / (1024 + 2 * haloPad));
           const cropOff = Math.floor((1024 - cropSize) / 2);
           outBufRaw = await sharp(outBufRaw)
@@ -897,10 +1007,37 @@ const allowWater = waterFractionVerified ? waterFraction >= WATER_FRACTION_MODE_
       results.push({ tileId: job.tileId, gateOk: false, transportError: err.message });
       console.error(`[FAIL] ${job.saveAs}: ${err.message}`);
     }
+    if (gateOk && coords && fs.existsSync(outPath)) {
+      renderedTileMap.set(`14/${coords.x}/${coords.y}`, fs.readFileSync(outPath));
+    }
   }
 }
 
-await Promise.all(Array.from({ length: CONCURRENCY }, () => worker()));
+if (GLOBAL_SAT_NORM && !citySatTarget) {
+  const sampleBufs = [];
+  const step = Math.max(1, Math.floor(jobs.length / 32));
+  for (let i = 0; i < jobs.length && sampleBufs.length < 32; i += step) {
+    const sp = path.resolve(RENDER_SAT_ROOT, jobs[i].satFile);
+    if (fs.existsSync(sp)) sampleBufs.push(fs.readFileSync(sp));
+  }
+  citySatTarget = await computeCitySatTarget(sampleBufs);
+  console.log(`[sat-norm] city-wide target mean=${citySatTarget.mean.map((v) => v.toFixed(1)).join(",")} std=${citySatTarget.std.map((v) => v.toFixed(1)).join(",")}`);
+}
+
+if (CHECKERBOARD_PASS) {
+  const evenJobs = [];
+  const oddJobs = [];
+  for (const j of jobs) {
+    const c = parseJobCoords(j);
+    if (c && ((c.x + c.y) & 1) === 1) oddJobs.push(j);
+    else evenJobs.push(j);
+  }
+  console.log(`[checkerboard] pass 1 (even): ${evenJobs.length} tiles, pass 2 (odd): ${oddJobs.length} tiles`);
+  await runQueue(evenJobs);
+  await runQueue(oddJobs);
+} else {
+  await runQueue(jobs);
+}
 const printedEstimateUsd = +(totalCalls * (2 * 0.000059 + 0.000287)).toFixed(4);   // repository viewer printed estimate, not invoiced cost
 // Deterministic composite accounting, so a run states how many tiles had verified
 // open sea painted in-process, and how many were withheld on a mask contradiction.

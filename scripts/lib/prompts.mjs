@@ -29,10 +29,10 @@ const UNIFIED_WATER_RULE =
   "Render ONLY the blue-masked regions as flat open sea and bay water; solid dry hillside ground everywhere outside the blue mask.";
 
 const UNIFIED_URBAN_FOREST_RULES =
-  "Render all grey and white linear roads, multi-lane highways, overpasses, and bridges continuously across the terrain without interruption. Fill the entire urban and suburban footprint with dense, tightly packed rows of small individual residential houses, compact flat-roofed urban buildings, and narrow streets matching the exact built footprint — never replace residential blocks with empty grey plazas or large parks. Render all green regions strictly as a dense, unbroken mountain forest or park made exclusively of flat, round top-down circular leaf canopies with natural brown dirt clearings, rocky mountain ridges, and olive-green grassy slopes in any open terrain gaps; zero roads, zero buildings, zero tree trunks, and zero pointed conifer spires inside the green canopy. Completely dry inland terrain, solid ground everywhere.";
+  "Follow every linear road, multi-lane highway, overpass, and bridge guide line in input_image_0 continuously across all four tile edges at the exact same pixel position, width, and angle without terminating, bending, or shifting alignment. Fill the entire urban and suburban footprint with dense, tightly packed rows of small individual residential houses, compact flat-roofed urban buildings, and narrow streets matching the exact built footprint — never replace residential blocks with empty grey plazas or large parks. Render all green regions strictly as a dense, unbroken mountain forest or park made exclusively of flat, round top-down circular leaf canopies with natural brown dirt clearings, rocky mountain ridges, and olive-green grassy slopes in any open terrain gaps; zero roads, zero buildings, zero tree trunks, and zero pointed conifer spires inside the green canopy. Completely dry inland terrain, solid ground everywhere.";
 
 const UNIFIED_COASTAL_URBAN_FOREST_RULES =
-  "Render all grey and white linear roads, multi-lane highways, overpasses, and bridges continuously across the terrain and water without interruption. Fill the entire urban and suburban footprint with dense, tightly packed rows of small individual residential houses, compact flat-roofed urban buildings, and narrow streets matching the exact built footprint — never replace residential blocks with empty grey plazas or large parks. Render all green and dark-earth regions across the hillside strictly as a dense, unbroken mountain forest or park made exclusively of flat, round top-down circular leaf canopies with natural brown dirt clearings, rocky slopes, and olive-green meadow patches in any forest gaps; zero roads, zero buildings, zero tree trunks, and zero pointed conifer spires inside the green canopy. Solid dry hillside ground everywhere outside the blue mask.";
+  "Follow every linear road, multi-lane highway, overpass, and bridge guide line in input_image_0 continuously across all four tile edges and across water at the exact same pixel position, width, and angle without terminating, bending, or shifting alignment. Fill the entire urban and suburban footprint with dense, tightly packed rows of small individual residential houses, compact flat-roofed urban buildings, and narrow streets matching the exact built footprint — never replace residential blocks with empty grey plazas or large parks. Render all green and dark-earth regions across the hillside strictly as a dense, unbroken mountain forest or park made exclusively of flat, round top-down circular leaf canopies with natural brown dirt clearings, rocky slopes, and olive-green meadow patches in any forest gaps; zero roads, zero buildings, zero tree trunks, and zero pointed conifer spires inside the green canopy. Solid dry hillside ground everywhere outside the blue mask.";
 
 function formatQuadrantRegion(ul, ur, ll, lr, minFrac = 0.35) {
   const hasUL = ul >= minFrac, hasUR = ur >= minFrac, hasLL = ll >= minFrac, hasLR = lr >= minFrac;
@@ -179,61 +179,78 @@ export function describeSpatialAnchors({ sourceCover = null, sourceWater = null,
     : ` The ${region} green region is an unbroken, dense wild forest canopy with zero roads and zero buildings; keep urban footprints strictly outside the textured green forest edge.`;
 }
 
+// Fixed global style tokens shared identically across all four prompt classes
+// (LAND, FOREST, WATER_STYLE, WATER_ONLY) so lighting, saturation, outline
+// weight, and palette never drift between adjacent tiles.
+// Note: no water or building nouns appear here so preflight class audits pass.
+export const GLOBAL_STYLE_TOKENS = {
+  isometric:
+    "SimCity pixel-art illustration, uniform 1:10000 map scale, fine-grain miniature scale matching reference, crisp uniform dark ink outlines, bright balanced daylight lighting, consistent saturation, clean cel-shaded flat colors",
+  studioghibli:
+    "hand-drawn Studio Ghibli cel-shaded illustration, uniform 1:10000 map scale, fine-grain miniature scale matching reference, uniform dark slate-teal outlines (#1e313d), warm balanced daylight lighting, cream-white (#f5f2e1), mossy meadow-green, terracotta (#cc6b47), and sandy-beige (#d6b68b) palette",
+  cyberpunk:
+    "glare-free twilight Cyberpunk pixel-art illustration, uniform 1:10000 map scale, fine-grain miniature scale matching reference, uniform dark outlines (#18212b), balanced twilight lighting, slate-blue and gunmetal (#3b4c5e, #54687a) with subtle cyan (#00e5ff), magenta (#ff3385), and amber (#ffaa2b) accents",
+  sinosphere:
+    "bright daylight East Asian Sinosphere cel-shaded illustration, uniform 1:10000 map scale, fine-grain miniature scale matching reference, uniform dark outlines, balanced daylight lighting, dark-slate, lapis-teal, imperial-gold, warm stone, and emerald-jade palette",
+  rainforest:
+    "tropical solarpunk cel-shaded illustration, uniform 1:10000 map scale, fine-grain miniature scale matching reference, uniform dark outlines, warm balanced daylight lighting, warm timber, terracotta, lush emerald, coral-red, and warm stone palette",
+};
+
 export const WATER_STYLE_PROMPTS = {
   isometric:
-    `${NADIR_PREFIX} Match the SimCity pixel-art palette and crisp dark ink outlines of input_image_1: sunlit flat rooftops, clean street grids matching input_image_0, sandy-beige roads, green parks, and calm uniform teal-blue open water.`,
+    `${NADIR_PREFIX} Match input_image_1 (${GLOBAL_STYLE_TOKENS.isometric}): sunlit flat rooftops, clean street grids matching input_image_0, sandy-beige roads, green parks, and calm uniform teal-blue open water.`,
   studioghibli:
-    `${NADIR_PREFIX} Match the hand-drawn Studio Ghibli cel-shaded palette of input_image_1: dark slate-teal outlines (#1e313d), cream-white stucco (#f5f2e1), mossy meadow-green and terracotta rooftops (#cc6b47), sandy-beige roads (#d6b68b), and calm mint-teal open water (#4db3a2).`,
+    `${NADIR_PREFIX} Match input_image_1 (${GLOBAL_STYLE_TOKENS.studioghibli}): crisp sunlit rooftops, clean street grids matching input_image_0, sandy-beige roads, lush parks, and calm mint-teal open water (#4db3a2).`,
   cyberpunk:
-    `${NADIR_PREFIX} Match the glare-free twilight Cyberpunk pixel-art palette of input_image_1: slate-blue and gunmetal rooftops (#3b4c5e, #54687a), dark outlines (#18212b), subtle cyan (#00e5ff), magenta (#ff3385), and amber (#ffaa2b) accents, dark asphalt roads (#2f3844), and calm deep steel-teal open water (#2b5769).`,
+    `${NADIR_PREFIX} Match input_image_1 (${GLOBAL_STYLE_TOKENS.cyberpunk}): crisp rooftops, dark asphalt roads (#2f3844) matching input_image_0, cool slate-teal parks, and calm deep steel-teal open water (#2b5769).`,
   sinosphere:
-    `${NADIR_PREFIX} Match the bright daylight East Asian Sinosphere cel-shaded palette of input_image_1: crisp dark-slate tiled roofs, lapis-teal and imperial-gold glazed roofs, warm stone streets, grey asphalt highways, flat round top-down circular green tree canopies, and clear jade-teal open water (#327e7c).`,
+    `${NADIR_PREFIX} Match input_image_1 (${GLOBAL_STYLE_TOKENS.sinosphere}): dark-slate and glazed rooftops, warm stone streets, grey asphalt highways matching input_image_0, flat round top-down circular green tree canopies, and clear jade-teal open water (#327e7c).`,
   rainforest:
-    `${NADIR_PREFIX} Match the tropical solarpunk cel-shaded palette of input_image_1: warm timber and terracotta roofs, lush emerald vines, dense tropical canopy with coral-red blossoms, warm stone paths, and calm uniform turquoise-jade open water.`,
+    `${NADIR_PREFIX} Match input_image_1 (${GLOBAL_STYLE_TOKENS.rainforest}): warm timber and terracotta roofs, lush emerald vines, dense tropical canopy with coral-red blossoms, warm stone paths matching input_image_0, and calm uniform turquoise-jade open water.`,
 };
 
 // Pure open-sea / >=70% water prompts: ZERO urban/building/tower/house/street-grid
 // words so FLUX never invents an island on open harbour (section 15 rule 13).
 export const WATER_ONLY_PROMPTS = {
   isometric:
-    `${NADIR_PREFIX} Match the cel-shaded pixel-art palette of input_image_1: crisp dark ink outlines, calm uniform teal-blue open water, and stylized coastal shorelines matching ONLY the real land visible in input_image_0.`,
+    `${NADIR_PREFIX} Match input_image_1 (${GLOBAL_STYLE_TOKENS.isometric}): calm uniform teal-blue open water and stylized coastal shorelines matching ONLY the real land visible in input_image_0.`,
   studioghibli:
-    `${NADIR_PREFIX} Match the hand-drawn Studio Ghibli cel-shaded palette of input_image_1: dark slate-teal outlines (#1e313d), calm uniform mint-teal water (#4db3a2), and stylized coastal shorelines matching ONLY the real land visible in input_image_0.`,
+    `${NADIR_PREFIX} Match input_image_1 (${GLOBAL_STYLE_TOKENS.studioghibli}): calm uniform mint-teal open water (#4db3a2) and stylized coastal shorelines matching ONLY the real land visible in input_image_0.`,
   cyberpunk:
-    `${NADIR_PREFIX} Match the twilight Cyberpunk cel-shaded palette of input_image_1: crisp dark outlines (#18212b), calm deep steel-teal open water (#2b5769), and stylized coastal shorelines matching ONLY the real land visible in input_image_0.`,
+    `${NADIR_PREFIX} Match input_image_1 (${GLOBAL_STYLE_TOKENS.cyberpunk}): calm deep steel-teal open water (#2b5769) and stylized coastal shorelines matching ONLY the real land visible in input_image_0.`,
   sinosphere:
-    `${NADIR_PREFIX} Match the bright daylight East Asian Sinosphere cel-shaded palette of input_image_1: crisp dark outlines, clear jade-teal open water (#327e7c), and stylized coastal shorelines matching ONLY the real land visible in input_image_0.`,
+    `${NADIR_PREFIX} Match input_image_1 (${GLOBAL_STYLE_TOKENS.sinosphere}): clear jade-teal open water (#327e7c) and stylized coastal shorelines matching ONLY the real land visible in input_image_0.`,
   rainforest:
-    `${NADIR_PREFIX} Match the tropical cel-shaded palette of input_image_1: crisp dark outlines, calm uniform turquoise-jade open water, and stylized coastal shorelines matching ONLY the real land visible in input_image_0.`,
+    `${NADIR_PREFIX} Match input_image_1 (${GLOBAL_STYLE_TOKENS.rainforest}): calm uniform turquoise-jade open water and stylized coastal shorelines matching ONLY the real land visible in input_image_0.`,
 };
 
 // Pure inland urban/land prompts: ZERO water/ocean/sea/reservoir words so FLUX
 // never paints teal patches onto dark mountain shadows (section 15 rule 6).
 export const LAND_STYLE_PROMPTS = {
   isometric:
-    `${NADIR_PREFIX} Match the SimCity pixel-art palette and crisp dark ink outlines of input_image_1: sunlit flat rooftops, clean street grids matching input_image_0, sandy-beige roads, green parks, and dense emerald forested hills.`,
+    `${NADIR_PREFIX} Match input_image_1 (${GLOBAL_STYLE_TOKENS.isometric}): sunlit flat rooftops, clean street grids matching input_image_0, sandy-beige roads, green parks, and dense emerald forested hills.`,
   studioghibli:
-    `${NADIR_PREFIX} Match the hand-drawn Studio Ghibli cel-shaded palette of input_image_1: dark slate-teal outlines (#1e313d), cream-white stucco (#f5f2e1), mossy meadow-green and terracotta rooftops (#cc6b47), sandy-beige roads (#d6b68b), and lush green forested hills.`,
+    `${NADIR_PREFIX} Match input_image_1 (${GLOBAL_STYLE_TOKENS.studioghibli}): crisp sunlit rooftops, clean street grids matching input_image_0, sandy-beige roads, and lush green forested hills.`,
   cyberpunk:
-    `${NADIR_PREFIX} Match the bright-twilight Cyberpunk pixel-art palette of input_image_1: slate-blue and gunmetal rooftops (#3b4c5e, #54687a), crisp dark outlines (#18212b), subtle cyan (#00e5ff), magenta (#ff3385), and amber (#ffaa2b) accents, dark asphalt roads (#2f3844), and cool slate-teal forested hills (#2a4c54, #34585c).`,
+    `${NADIR_PREFIX} Match input_image_1 (${GLOBAL_STYLE_TOKENS.cyberpunk}): crisp rooftops, dark asphalt roads (#2f3844) matching input_image_0, and cool slate-teal forested hills (#2a4c54, #34585c).`,
   sinosphere:
-    `${NADIR_PREFIX} Match the bright daylight East Asian Sinosphere cel-shaded palette of input_image_1: dark-slate tiled roofs, jade-teal and imperial-gold glazed roofs, warm stone avenues, grey asphalt highways, and dense forested slopes made strictly of flat round top-down circular broadleaf canopies with zero side-view tree trunks.`,
+    `${NADIR_PREFIX} Match input_image_1 (${GLOBAL_STYLE_TOKENS.sinosphere}): dark-slate and glazed rooftops, warm stone avenues, grey asphalt highways matching input_image_0, and dense forested slopes made strictly of flat round top-down circular broadleaf canopies with zero side-view tree trunks.`,
   rainforest:
-    `${NADIR_PREFIX} Match the overgrown tropical solarpunk cel-shaded palette of input_image_1: warm timber and terracotta roofs, cascading emerald vines, dense tropical canopy with coral-red blossoms, and warm stone alleys.`,
+    `${NADIR_PREFIX} Match input_image_1 (${GLOBAL_STYLE_TOKENS.rainforest}): warm timber and terracotta roofs, cascading emerald vines, dense tropical canopy with coral-red blossoms, and warm stone alleys matching input_image_0.`,
 };
 
 // Pure forest/mountain prompts: ZERO building words AND ZERO water words.
 export const FOREST_STYLE_PROMPTS = {
   isometric:
-    `${NADIR_PREFIX} Match the cel-shaded foliage palette of input_image_1: crisp dark ink outlines, dense layered dark-green and emerald tree canopies, contoured ridges, shaded wooded valleys, natural rock outcrops, and thin mountain trails.`,
+    `${NADIR_PREFIX} Match input_image_1 (${GLOBAL_STYLE_TOKENS.isometric}): dense layered dark-green and emerald tree canopies, contoured ridges, shaded wooded valleys, natural rock outcrops, and thin mountain trails.`,
   studioghibli:
-    `${NADIR_PREFIX} Match the hand-drawn Studio Ghibli foliage palette of input_image_1: crisp slate-teal outlines, lush sunlit meadow-green and deep-emerald flat round top-down circular leaf canopies with zero side-view tree trunks, grassy clearings, wooded ridges, and winding mountain paths.`,
+    `${NADIR_PREFIX} Match input_image_1 (${GLOBAL_STYLE_TOKENS.studioghibli}): lush sunlit meadow-green and deep-emerald flat round top-down circular leaf canopies with zero side-view tree trunks, grassy clearings, wooded ridges, and winding mountain paths.`,
   cyberpunk:
-    `${NADIR_PREFIX} Match the twilight cel-shaded foliage palette of input_image_1: crisp dark outlines (#18212b), layered cool slate-teal and muted emerald-teal flat round top-down circular tree canopies (#2a4c54, #34585c) with zero side-view trunks, contoured ridges, and wooded valleys.`,
+    `${NADIR_PREFIX} Match input_image_1 (${GLOBAL_STYLE_TOKENS.cyberpunk}): layered cool slate-teal and muted emerald-teal flat round top-down circular tree canopies (#2a4c54, #34585c) with zero side-view trunks, contoured ridges, and wooded valleys.`,
   sinosphere:
-    `${NADIR_PREFIX} Match the bright daylight East Asian cel-shaded foliage palette of input_image_1: crisp dark outlines, layered lush jade-green and emerald flat round top-down circular broadleaf canopies with zero side-view tree trunks or conifer cones, shaded green valleys, and winding mountain trails.`,
+    `${NADIR_PREFIX} Match input_image_1 (${GLOBAL_STYLE_TOKENS.sinosphere}): layered lush jade-green and emerald flat round top-down circular broadleaf canopies with zero side-view tree trunks or conifer cones, shaded green valleys, and winding mountain trails.`,
   rainforest:
-    `${NADIR_PREFIX} Match the bright daylight tropical jungle canopy palette of input_image_1: crisp dark outlines, dense layered sunlit emerald-green tree canopies with tiny coral-red blossoms, mossy ridges, and wooded valleys.`,
+    `${NADIR_PREFIX} Match input_image_1 (${GLOBAL_STYLE_TOKENS.rainforest}): dense layered sunlit emerald-green tree canopies with tiny coral-red blossoms, mossy ridges, and wooded valleys.`,
 };
 
 export const PROMPTS_BY_CLASS = {
@@ -310,10 +327,10 @@ export function retryPrefix({ promptClass, failures = [] } = {}) {
   if (list.some((f) => f.startsWith("G9-") || f.startsWith("G11-") || f.startsWith("G10-"))) {
     return "NO STRUCTURES ON WATER: the verified open water must stay flat, empty water; remove every invented building, pier, island, causeway, wall and lawn from it.";
   }
-  if (promptClass === "FOREST") return "PURE FORESTED HILLS ONLY: Keep the entire frame lush green forested mountain slopes matching input_image_0.";
-  if (promptClass === "WATER_ONLY") return "EMPTY OPEN HARBOUR WATER ONLY: Keep all dark sea areas 100% flat empty teal water matching input_image_0; draw land ONLY where input_image_0 shows real land.";
+  if (promptClass === "FOREST") return "STRUCTURE LOCK: Keep the entire frame continuous natural tree canopy matching input_image_0 boundaries.";
+  if (promptClass === "WATER_ONLY") return "OPEN WATER STRUCTURE LOCK: Keep all open water areas strictly empty and unobstructed matching input_image_0; draw land ONLY where input_image_0 shows real land.";
   if (promptClass === "WATER_STYLE") return "COASTLINE LOCK: Keep every shoreline exactly where input_image_0 shows it, with no invented land offshore.";
-  return "STRICT GEOGRAPHY LOCK: Follow input_image_0 ONLY for all roads, city blocks, and green forested hills.";
+  return "STRICT GEOGRAPHY LOCK: Follow input_image_0 ONLY for all roads, building footprints, and canopy boundaries.";
 }
 
 /** The theme prompt for a cell, in the shape the hybrid builder expects. */
