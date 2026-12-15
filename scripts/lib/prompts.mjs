@@ -28,10 +28,10 @@ const UNIFIED_WATER_RULE =
   "Render all blue regions strictly as flat open bay or reservoir water with grey concrete seawalls only where grey borders exist, and never invent ponds or water inside green terrain.";
 
 const UNIFIED_URBAN_FOREST_RULES =
-  "Render all grey and white linear roads, multi-lane highways, overpasses, and bridges continuously on top of the terrain without interruption, bordered by compact flat-roofed urban buildings and courtyards matching the exact urban footprint. Render all green regions strictly as a dense, unbroken mountain forest made exclusively of flat, round top-down circular leaf canopies and dark green forest valleys, with zero roads, zero buildings, zero tree trunks, and zero pointed pine cones.";
+  "Render all grey and white linear roads, multi-lane highways, overpasses, and bridges continuously on top of the terrain without interruption, bordered by compact flat-roofed urban buildings and courtyards matching the exact urban footprint. Render all green regions strictly as a dense, unbroken mountain forest made exclusively of flat, round top-down circular leaf canopies and dark green forest valleys, with zero roads, zero buildings, zero tree trunks, and zero pointed conifer spires.";
 
 const UNIFIED_COASTAL_URBAN_FOREST_RULES =
-  "Render all grey and white linear roads, multi-lane highways, overpasses, and bridges continuously on top of the terrain and water without interruption, bordered by compact flat-roofed urban buildings and courtyards matching the exact urban footprint. Render all green regions strictly as a dense, unbroken mountain forest made exclusively of flat, round top-down circular leaf canopies and dark green forest valleys, with zero roads, zero buildings, zero tree trunks, and zero pointed pine cones.";
+  "Render all grey and white linear roads, multi-lane highways, overpasses, and bridges continuously on top of the terrain and water without interruption, bordered by compact flat-roofed urban buildings and courtyards matching the exact urban footprint. Render all green regions strictly as a dense, unbroken mountain forest made exclusively of flat, round top-down circular leaf canopies and dark green forest valleys, with zero roads, zero buildings, zero tree trunks, and zero pointed conifer spires.";
 
 function formatQuadrantRegion(ul, ur, ll, lr, minFrac = 0.35) {
   const hasUL = ul >= minFrac, hasUR = ur >= minFrac, hasLL = ll >= minFrac, hasLR = lr >= minFrac;
@@ -180,7 +180,7 @@ export function buildCellPrompt({ style, promptClass, mode, waterPctLabel, bridg
     const waterClause = hasVerifiedWater
       ? ` CRITICAL: ${waterPctLabel} of input_image_0 is verified open water, clearly marked as blue rippled water bordered by a grey concrete seawall — keep it ONLY calm, empty, flat stylized water${mudflatNote} with NO structures on it.${bridgeKeep}`
       : "";
-    return `${styleBase}${anchor} Render all green regions strictly as a dense, unbroken mountain forest made exclusively of flat, round top-down circular leaf canopies and dark green forest valleys, preserving exact ridges, winding trails, clearings, and shadows in the same positions, with zero tree trunks and zero pointed pine cones.${waterClause} Use input_image_1 ONLY for tree linework and foliage palette. ${NADIR_SUFFIX} ${FULL_BLEED_CLAUSE}`;
+    return `${styleBase}${anchor} Render all green regions strictly as a dense, unbroken mountain forest made exclusively of flat, round top-down circular leaf canopies and dark green forest valleys, preserving exact ridges, winding trails, clearings, and shadows in the same positions, with zero tree trunks and zero pointed conifer spires.${waterClause} Use input_image_1 ONLY for tree linework and foliage palette. ${NADIR_SUFFIX} ${FULL_BLEED_CLAUSE}`;
   }
   if (promptClass === "LAND") {
     const body = hasVerifiedWater

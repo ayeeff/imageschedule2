@@ -65,14 +65,12 @@ function buildForestCanopyTexture(w, h, seed) {
   }
   const rng = mulberry32(seed);
   const scale = w / 512;
-  const rMin = Math.max(2, Math.round(3.5 * scale));
-  const rMax = Math.max(4, Math.round(8.5 * scale));
-  const count = Math.round((w * h) / Math.max(18, 45 * scale * scale));
-  for (let k = 0; k < count; k++) {
-    const cx = Math.floor(rng() * w);
-    const cy = Math.floor(rng() * h);
-    const r = rMin + Math.floor(rng() * (rMax - rMin + 1));
-    const shade = FOREST_CANOPY_PAL[Math.floor(rng() * FOREST_CANOPY_PAL.length)];
+  const rMin = Math.max(2, Math.round(3.0 * scale));
+  const rMax = Math.max(4, Math.round(6.5 * scale));
+  const shOff = Math.max(1, Math.round(2 * scale));
+  const SHADOW_RGB = [27, 59, 30]; // #1B3B1E subtle broadleaf rosette shadow
+  const clusterCount = Math.round((w * h) / Math.max(45, 130 * scale * scale));
+  const stampCircle = (cx, cy, r, col, alpha = 1) => {
     const r2 = r * r;
     const y0 = Math.max(0, cy - r), y1 = Math.min(h - 1, cy + r);
     const x0 = Math.max(0, cx - r), x1 = Math.min(w - 1, cx + r);
@@ -82,11 +80,35 @@ function buildForestCanopyTexture(w, h, seed) {
         const dx = xx - cx;
         if (dx * dx + dy * dy <= r2) {
           const p = (yy * w + xx) * 3;
-          tex[p] = shade[0];
-          tex[p + 1] = shade[1];
-          tex[p + 2] = shade[2];
+          if (alpha >= 0.99) {
+            tex[p] = col[0]; tex[p + 1] = col[1]; tex[p + 2] = col[2];
+          } else {
+            tex[p] = clampByte(tex[p] * (1 - alpha) + col[0] * alpha);
+            tex[p + 1] = clampByte(tex[p + 1] * (1 - alpha) + col[1] * alpha);
+            tex[p + 2] = clampByte(tex[p + 2] * (1 - alpha) + col[2] * alpha);
+          }
         }
       }
+    }
+  };
+  for (let k = 0; k < clusterCount; k++) {
+    const bx = Math.floor(rng() * w);
+    const by = Math.floor(rng() * h);
+    const lobes = 3 + Math.floor(rng() * 3);
+    const baseR = rMin + Math.floor(rng() * (rMax - rMin + 1));
+    const offsets = [];
+    for (let l = 0; l < lobes; l++) {
+      const ang = (Math.PI * 2 * l) / lobes + (rng() - 0.5) * 0.7;
+      const dist = l === 0 ? 0 : Math.round(baseR * (0.45 + rng() * 0.45));
+      const lx = bx + Math.round(Math.cos(ang) * dist);
+      const ly = by + Math.round(Math.sin(ang) * dist);
+      const lr = Math.max(2, Math.round(baseR * (0.72 + rng() * 0.35)));
+      offsets.push([lx, ly, lr]);
+    }
+    for (const [lx, ly, lr] of offsets) stampCircle(lx + shOff, ly + shOff, lr, SHADOW_RGB, 0.38);
+    for (const [lx, ly, lr] of offsets) {
+      const shade = FOREST_CANOPY_PAL[Math.floor(rng() * FOREST_CANOPY_PAL.length)];
+      stampCircle(lx, ly, lr, shade, 1);
     }
   }
   return tex;
@@ -487,7 +509,7 @@ for (const job of jobs) {
   const [{ data: rgb }, { data: smoothRgb }, { data: cleanUrbanRgb }] = await Promise.all([
     sharp(rawBuf).resize(SIZE, SIZE, { fit: "fill", kernel: "lanczos3" }).removeAlpha().raw().toBuffer({ resolveWithObject: true }),
     sharp(rawBuf).resize(SIZE, SIZE, { fit: "fill", kernel: "lanczos3" }).blur(8).removeAlpha().raw().toBuffer({ resolveWithObject: true }),
-    sharp(rawBuf).resize(SIZE, SIZE, { fit: "fill", kernel: "lanczos3" }).median(3).removeAlpha().raw().toBuffer({ resolveWithObject: true }),
+    sharp(rawBuf).resize(SIZE, SIZE, { fit: "fill", kernel: "lanczos3" }).median(3).clahe({ width: 32, height: 32, maxSlope: 3 }).removeAlpha().raw().toBuffer({ resolveWithObject: true }),
   ]);
   const urbanEdges = computeSobelEdges(cleanUrbanRgb, SIZE, SIZE);
 
@@ -501,10 +523,13 @@ for (const job of jobs) {
   const forestTex = forestPx > 0 ? buildForestCanopyTexture(SIZE, SIZE, (coords.x * 73856093) ^ (coords.y * 19349663) ^ 42) : null;
   const rSeawall = Math.max(2, Math.round((SIZE * 3) / 512));
   const seawallBin = new Uint8Array(classMask.length);
+  const seawallHalo = new Uint8Array(classMask.length);
   if (waterPx > 0) {
     const wDilated = morph1D(waterBin, SIZE, rSeawall, true);
+    const wHalo = morph1D(waterBin, SIZE, rSeawall + 2, true);
     for (let i = 0; i < classMask.length; i++) {
       if (wDilated[i] && !waterBin[i]) seawallBin[i] = 1;
+      if (wHalo[i] && !waterBin[i]) seawallHalo[i] = 1;
     }
   }
 
@@ -535,17 +560,25 @@ for (const job of jobs) {
       out[p] = clampByte(cleanUrbanRgb[p] * (1 - k) + forestTex[p] * fScale * k);
       out[p + 1] = clampByte(cleanUrbanRgb[p + 1] * (1 - k) + forestTex[p + 1] * fScale * k);
       out[p + 2] = clampByte(cleanUrbanRgb[p + 2] * (1 - k) + forestTex[p + 2] * fScale * k);
-    } else if (urbanEdges[i] > 55) {
-      const ek = Math.min(0.32, ((urbanEdges[i] - 55) / 180) * 0.32);
-      out[p] = clampByte(out[p] * (1 - ek) + 42 * ek);
-      out[p + 1] = clampByte(out[p + 1] * (1 - ek) + 42 * ek);
-      out[p + 2] = clampByte(out[p + 2] * (1 - ek) + 42 * ek);
+    } else {
+      const lum = 0.299 * out[p] + 0.587 * out[p + 1] + 0.114 * out[p + 2];
+      if (lum > 110) {
+        out[p] = clampByte(out[p] * 1.08);
+        out[p + 1] = clampByte(out[p + 1] * 1.08);
+        out[p + 2] = clampByte(out[p + 2] * 1.08);
+      }
+      if (!seawallHalo[i] && urbanEdges[i] > 55) {
+        const ek = Math.min(0.28, ((urbanEdges[i] - 55) / 180) * 0.28);
+        out[p] = clampByte(out[p] * (1 - ek) + 42 * ek);
+        out[p + 1] = clampByte(out[p + 1] * (1 - ek) + 42 * ek);
+        out[p + 2] = clampByte(out[p + 2] * (1 - ek) + 42 * ek);
+      }
     }
     if (seawallBin[i]) {
-      const sk = 0.85;
-      out[p] = clampByte(out[p] * (1 - sk) + SEAWALL_RGB[0] * sk);
-      out[p + 1] = clampByte(out[p + 1] * (1 - sk) + SEAWALL_RGB[1] * sk);
-      out[p + 2] = clampByte(out[p + 2] * (1 - sk) + SEAWALL_RGB[2] * sk);
+      const sk = 0.88;
+      out[p] = clampByte(cleanUrbanRgb[p] * (1 - sk) + SEAWALL_RGB[0] * sk);
+      out[p + 1] = clampByte(cleanUrbanRgb[p + 1] * (1 - sk) + SEAWALL_RGB[1] * sk);
+      out[p + 2] = clampByte(cleanUrbanRgb[p + 2] * (1 - sk) + SEAWALL_RGB[2] * sk);
     }
   }
 
