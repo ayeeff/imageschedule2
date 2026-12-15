@@ -1,0 +1,105 @@
+name: Splice Gate-Passed v6 Renders -> R2 PMTiles
+
+on:
+  workflow_dispatch:
+    inputs:
+      city:
+        description: "City slug (e.g. hongkong)"
+        required: true
+        default: "hongkong"
+        type: string
+      style:
+        description: "Style slug (e.g. sinosphere)"
+        required: true
+        default: "sinosphere"
+        type: string
+      run_ids:
+        description: "Comma-separated gated-v6-render.yml run IDs in order (later overrides earlier)"
+        required: true
+        type: string
+      rescore_current_gates:
+        description: "Apply current downgraded warning rules when reading older post-report.json (1 or 0)"
+        required: false
+        default: "1"
+        type: string
+      build_z15_z16:
+        description: "Rebuild z15/z16 crops for spliced z14 tiles (1 or 0)"
+        required: false
+        default: "1"
+        type: string
+      dry_run:
+        description: "1 = verify splice only, do not upload to R2"
+        required: false
+        default: "0"
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  splice:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Download post-gates and renders artifacts from workflow runs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          CITY="${{ inputs.city }}"
+          STYLE="${{ inputs.style }}"
+          IFS=',' read -ra IDS <<< "${{ inputs.run_ids }}"
+          mkdir -p work-runs
+          for raw in "${IDS[@]}"; do
+            RID="$(echo "$raw" | xargs)"
+            [ -z "$RID" ] && continue
+            OUT="work-runs/run-${RID}"
+            mkdir -p "${OUT}/post-gates" "${OUT}/renders"
+            echo "=== Downloading run ${RID} ==="
+            gh run download "$RID" --repo "${{ github.repository }}" \
+              -n "post-gates-${CITY}-${STYLE}-v6" --dir "${OUT}/post-gates"
+            gh run download "$RID" --repo "${{ github.repository }}" \
+              -n "renders-${CITY}-${STYLE}-v6" --dir "${OUT}/renders"
+          done
+
+      - name: Splice gate-passed renders into R2 PMTiles (with pre-patch backup)
+        env:
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          R2_DATALAKE_ACCESS_KEY_ID: ${{ secrets.R2_DATALAKE_ACCESS_KEY_ID }}
+          R2_DATALAKE_SECRET_ACCESS_KEY: ${{ secrets.R2_DATALAKE_SECRET_ACCESS_KEY }}
+        run: |
+          set -euo pipefail
+          ARGS=(
+            "--city" "${{ inputs.city }}"
+            "--style" "${{ inputs.style }}"
+            "--work-dir" "work-splice"
+            "--rescore-current-gates" "${{ inputs.rescore_current_gates }}"
+            "--build-z15-z16" "${{ inputs.build_z15_z16 }}"
+            "--dry-run" "${{ inputs.dry_run }}"
+          )
+          IFS=',' read -ra IDS <<< "${{ inputs.run_ids }}"
+          for raw in "${IDS[@]}"; do
+            RID="$(echo "$raw" | xargs)"
+            [ -z "$RID" ] && continue
+            ARGS+=("--run-dir" "work-runs/run-${RID}")
+          done
+          node scripts/splice_v6_renders_r2.mjs "${ARGS[@]}"
+
+      - name: Upload splice summary artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: splice-summary-${{ inputs.city }}-${{ inputs.style }}
+          path: work-splice/splice-summary-*.json
+          retention-days: 30
