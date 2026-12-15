@@ -151,9 +151,22 @@ function collectPassedRenders(runDirs) {
     const allFiles = findFilesRecursive(dir);
     const reportPath = allFiles.find((f) => f.endsWith(`${CITY}-${STYLE}-post-report.json`))
       || allFiles.find((f) => f.endsWith("-post-report.json"));
-    if (!reportPath) throw new Error(`Missing post-report.json under ${dir}`);
-    const report = JSON.parse(fs.readFileSync(reportPath, "utf8"));
-    const entries = report.entries || report.tiles || [];
+    let entries = [];
+    if (reportPath) {
+      const report = JSON.parse(fs.readFileSync(reportPath, "utf8"));
+      entries = report.entries || report.tiles || [];
+    } else {
+      // Fallback when postflight did not upload post-report.json: use render-shard summary.json (gateOk === true only)
+      const summaryPaths = allFiles.filter((f) => path.basename(f) === "summary.json");
+      if (!summaryPaths.length) throw new Error(`Missing post-report.json and shard summary.json under ${dir}`);
+      for (const sp of summaryPaths) {
+        const s = JSON.parse(fs.readFileSync(sp, "utf8"));
+        for (const r of (s.results || [])) {
+          entries.push({ tileId: r.tileId, ok: r.gateOk === true, failures: r.gateOk === true ? [] : (r.failures || ["render-gate-not-passed"]) });
+        }
+      }
+      console.log(`[splice] loaded ${entries.length} shard results from ${summaryPaths.length} summary.json file(s) under ${dir}`);
+    }
 
     const renderIndex = new Map();
     const re = new RegExp(`z(\\d+)-(\\d+)-(\\d+)-${STYLE}\\.(jpg|jpeg|png|webp)$`, "i");

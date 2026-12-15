@@ -551,6 +551,10 @@ for (const e of entries) {
 // Write pairs, sheets, report
 // ---------------------------------------------------------------------------
 
+// Disable libvips operation cache on large runs (>300 tiles) to prevent 7GB runner OOM
+if (entries.length > 300) sharp.cache(false);
+
+const pairPaths = [];
 for (const e of entries) {
   const stem = `${e.tileId.replace(/\//g, "-")}`;
   // Canonical per-cell artifact: ORIGINAL satellite | PATCHED satellite (style proxy) | ORIGINAL AI render.
@@ -561,8 +565,27 @@ for (const e of entries) {
     patchedSatellite: e.patchedSatelliteBuf,
     render: await encodeRgb(e.renderBuf),
   }]);
-  fs.writeFileSync(path.join(pairsDir, `${stem}-pair.jpg`), pair);
+  const pairPath = path.join(pairsDir, `${stem}-pair.jpg`);
+  fs.writeFileSync(pairPath, pair);
+  pairPaths.push(pairPath);
   if (e.fieldBuf) fs.writeFileSync(path.join(pairsDir, `${stem}-field.jpg`), e.fieldBuf);
+  // Release multi-MB raw/JPEG buffers immediately so 1,500+ tile runs never OOM
+  e.satelliteBuf = null;
+  e.patchedSatelliteBuf = null;
+  e.renderBuf = null;
+  e.fieldBuf = null;
+}
+
+async function stackPairImages(paths) {
+  if (!paths.length) return buildPairSheet([]);
+  const firstMeta = await sharp(paths[0]).metadata();
+  const w = firstMeta.width || 1536;
+  const h = firstMeta.height || 542;
+  const composites = paths.map((p, idx) => ({ input: p, left: 0, top: idx * h }));
+  return sharp({ create: { width: w, height: h * paths.length, channels: 3, background: { r: 0, g: 0, b: 0 } } })
+    .composite(composites)
+    .jpeg({ quality: 88 })
+    .toBuffer();
 }
 
 // A full-size contact sheet would exceed JPEG's 65,535 px dimension ceiling on
@@ -570,30 +593,20 @@ for (const e of entries) {
 // canonical side-by-side artifacts. Nothing is omitted.
 const CONTACT_SHARD_SIZE = Number(process.env.CONTACT_SHARD_SIZE || 48);
 const contactSheets = [];
-if (entries.length === 0) {
+if (pairPaths.length === 0) {
   const sheet = await buildPairSheet([]);
   const sheetPath = path.join(sheetsDir, `${CITY}-${STYLE}-contact.jpg`);
   fs.writeFileSync(sheetPath, sheet);
   contactSheets.push(sheetPath);
-} else if (entries.length <= CONTACT_SHARD_SIZE) {
-  const sheet = await buildPairSheet(await Promise.all(entries.map(async (e) => ({
-    label: e.label,
-    satellite: e.satelliteBuf,
-    patchedSatellite: e.patchedSatelliteBuf,
-    render: e.fieldBuf || await encodeRgb(e.renderBuf),
-  }))));
+} else if (pairPaths.length <= CONTACT_SHARD_SIZE) {
+  const sheet = await stackPairImages(pairPaths);
   const sheetPath = path.join(sheetsDir, `${CITY}-${STYLE}-contact.jpg`);
   fs.writeFileSync(sheetPath, sheet);
   contactSheets.push(sheetPath);
 } else {
-  for (let i = 0, n = 1; i < entries.length; i += CONTACT_SHARD_SIZE, n++) {
-    const part = entries.slice(i, i + CONTACT_SHARD_SIZE);
-    const sheet = await buildPairSheet(await Promise.all(part.map(async (e) => ({
-      label: e.label,
-      satellite: e.satelliteBuf,
-      patchedSatellite: e.patchedSatelliteBuf,
-      render: e.fieldBuf || await encodeRgb(e.renderBuf),
-    }))));
+  for (let i = 0, n = 1; i < pairPaths.length; i += CONTACT_SHARD_SIZE, n++) {
+    const part = pairPaths.slice(i, i + CONTACT_SHARD_SIZE);
+    const sheet = await stackPairImages(part);
     const sheetPath = path.join(sheetsDir, `${CITY}-${STYLE}-contact-${String(n).padStart(3, "0")}.jpg`);
     fs.writeFileSync(sheetPath, sheet);
     contactSheets.push(sheetPath);

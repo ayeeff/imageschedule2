@@ -66,10 +66,15 @@ jobs:
             OUT="work-runs/run-${RID}"
             mkdir -p "${OUT}/post-gates" "${OUT}/renders"
             echo "=== Downloading run ${RID} ==="
-            gh run download "$RID" --repo "${{ github.repository }}" \
-              -n "post-gates-${CITY}-${STYLE}-v6" --dir "${OUT}/post-gates"
-            gh run download "$RID" --repo "${{ github.repository }}" \
-              -n "renders-${CITY}-${STYLE}-v6" --dir "${OUT}/renders"
+            if gh run download "$RID" --repo "${{ github.repository }}" \
+              -n "post-gates-${CITY}-${STYLE}-v6" --dir "${OUT}/post-gates" 2>/dev/null; then
+              gh run download "$RID" --repo "${{ github.repository }}" \
+                -n "renders-${CITY}-${STYLE}-v6" --dir "${OUT}/renders"
+            else
+              echo "post-gates-${CITY}-${STYLE}-v6 not found; falling back to render-shard-* artifacts"
+              gh run download "$RID" --repo "${{ github.repository }}" \
+                -p "render-shard-*" --dir "${OUT}/renders"
+            fi
           done
 
       - name: Splice gate-passed renders into R2 PMTiles (with pre-patch backup)
