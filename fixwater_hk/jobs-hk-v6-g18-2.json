@@ -1,18 +1,18 @@
-﻿[
-    {
-        "city":  "hongkong",
-        "style":  "sinosphere",
-        "ref":  "sinosphere_ref_16x9.jpg",
-        "satFile":  "hongkong-z14-13372-7136-satellite-ref.jpg",
-        "tileId":  "z14/13372/7136",
-        "saveAs":  "hongkong-z14-13372-7136-sinosphere.jpg"
-    },
-    {
-        "city":  "hongkong",
-        "style":  "sinosphere",
-        "ref":  "sinosphere_ref_16x9.jpg",
-        "satFile":  "hongkong-z14-13370-7133-satellite-ref.jpg",
-        "tileId":  "z14/13370/7133",
-        "saveAs":  "hongkong-z14-13370-7133-sinosphere.jpg"
-    }
+[
+  {
+    "city": "hongkong",
+    "style": "sinosphere",
+    "ref": "sinosphere_ref_16x9.jpg",
+    "satFile": "hongkong-z14-13372-7136-satellite-ref.jpg",
+    "tileId": "z14/13372/7136",
+    "saveAs": "hongkong-z14-13372-7136-sinosphere.jpg"
+  },
+  {
+    "city": "hongkong",
+    "style": "sinosphere",
+    "ref": "sinosphere_ref_16x9.jpg",
+    "satFile": "hongkong-z14-13370-7133-satellite-ref.jpg",
+    "tileId": "z14/13370/7133",
+    "saveAs": "hongkong-z14-13370-7133-sinosphere.jpg"
+  }
 ]
