@@ -102,6 +102,8 @@ const CITY_REGION_SETS = {
   ]),
 };
 
+import sharp from "sharp";
+
 export function regionForCity(city = "") {
   const slug = String(city || "").toLowerCase().replace(/[^a-z0-9]/g, "");
   if (!slug) return "";
@@ -114,4 +116,92 @@ export function regionForCity(city = "") {
 export function regionalUrbanBlock(city = "") {
   const region = regionForCity(city);
   return region ? REGIONAL_PRESETS[region] : "";
+}
+
+// RGB tuples: { primary: [R,G,B], secondary: [R,G,B], verge: [R,G,B] }
+export const REGIONAL_PALETTES = {
+  eastasia:   { primary: [140, 141, 142], secondary: [179, 106, 76],  verge: [168, 165, 158] },
+  europe:     { primary: [196, 98, 59],   secondary: [184, 90, 58],   verge: [199, 188, 168] },
+  latam:      { primary: [196, 98, 59],   secondary: [184, 90, 58],   verge: [199, 188, 168] },
+  japan:      { primary: [86, 99, 115],   secondary: [109, 115, 122], verge: [138, 142, 145] },
+  mena:       { primary: [223, 201, 168], secondary: [234, 224, 208], verge: [214, 190, 150] },
+  uk:         { primary: [143, 74, 62],   secondary: [82, 86, 94],    verge: [75, 115, 68] },
+  anz_canada: { primary: [94, 100, 107],  secondary: [166, 94, 70],   verge: [122, 130, 86] },
+  usa:        { primary: [110, 104, 98],  secondary: [138, 118, 98],  verge: [138, 142, 126] },
+  africa:     { primary: [154, 160, 166], secondary: [158, 75, 54],   verge: [168, 104, 72] },
+};
+
+const DEFAULT_STYLE_PALETTE_BLEND = {
+  studioghibli: 0.45,
+  isometric: 0.45,
+  sinosphere: 0.45,
+  rainforest: 0.0,
+  cyberpunk: 0.0,
+};
+
+function rgbHueDeg(r, g, b) {
+  const max = Math.max(r, g, b);
+  const min = Math.min(r, g, b);
+  const d = max - min;
+  if (d === 0) return 0;
+  let h;
+  if (max === r) h = ((g - b) / d) % 6;
+  else if (max === g) h = (b - r) / d + 2;
+  else h = (r - g) / d + 4;
+  h *= 60;
+  return h < 0 ? h + 360 : h;
+}
+
+/**
+ * Pre-tints unmasked urban/suburban midtones (70 <= V <= 210) and bright verges
+ * (V > 210) toward the city's regional roof/ground palette while preserving dark
+ * shadow troughs (V < 70), water pixels, and green forest canopy pixels.
+ */
+export async function applyRegionalPalette(imgBuf, { city = "", style = "", blend = null } = {}) {
+  const region = regionForCity(city);
+  const palette = region ? REGIONAL_PALETTES[region] : null;
+  if (!palette) return { buf: imgBuf, applied: false, region: "", blend: 0 };
+
+  const envBlend = process.env.REGIONAL_PALETTE_BLEND;
+  const effBlend = blend !== null
+    ? Number(blend)
+    : envBlend !== undefined && envBlend !== ""
+      ? Number(envBlend)
+      : (DEFAULT_STYLE_PALETTE_BLEND[String(style || "").toLowerCase()] ?? 0.45);
+
+  if (!(effBlend > 0)) return { buf: imgBuf, applied: false, region, blend: 0 };
+
+  const { data, info } = await sharp(imgBuf).removeAlpha().raw().toBuffer({ resolveWithObject: true });
+  const keep = 1.0 - effBlend;
+  const { primary, secondary, verge } = palette;
+
+  for (let i = 0; i + 2 < data.length; i += 3) {
+    const r = data[i];
+    const g = data[i + 1];
+    const b = data[i + 2];
+    const v = Math.max(r, g, b);
+    // Preserve dark shadow troughs & structural road/building edges
+    if (v < 70) continue;
+    // Preserve verified/patched water (blue-dominant) and forest canopies (green-dominant)
+    if (b >= r + 14 && b >= g + 6) continue;
+    if (g >= r + 12 && g >= b + 10) continue;
+
+    let target;
+    if (v > 210) {
+      target = verge;
+    } else {
+      // OpenCV H < 35 (0..179 scale) == 0..70 deg warm hue
+      const hue = rgbHueDeg(r, g, b);
+      target = hue < 70 || hue >= 330 ? primary : secondary;
+    }
+
+    data[i] = Math.min(255, Math.max(0, Math.round(r * keep + target[0] * effBlend)));
+    data[i + 1] = Math.min(255, Math.max(0, Math.round(g * keep + target[1] * effBlend)));
+    data[i + 2] = Math.min(255, Math.max(0, Math.round(b * keep + target[2] * effBlend)));
+  }
+
+  const out = await sharp(data, { raw: { width: info.width, height: info.height, channels: 3 } })
+    .jpeg({ quality: 92 })
+    .toBuffer();
+  return { buf: out, applied: true, region, blend: effBlend };
 }

@@ -18,6 +18,7 @@ import {
 import { GATE_LIMITS, evaluateRenderGates, measureRedGuideResidue, rendererFixableFailures } from "./lib/render_gates.mjs";
 import { markVerifiedWater, markVerifiedWaterEnhance } from "./lib/water_mark_input.mjs";
 import { preconditionSatInput } from "./lib/input_precondition.mjs";
+import { applyRegionalPalette } from "./lib/regional_presets.mjs";
 import {
   compositeVerifiedOpenSea,
   COMPOSITE_STATUSES,
@@ -664,6 +665,12 @@ const allowWater = waterFractionVerified ? waterFraction >= WATER_FRACTION_MODE_
           console.log(`  [precond] ${job.saveAs} water=${(precond.waterFrac * 100).toFixed(1)}% forest=${(precond.forestFrac * 100).toFixed(1)}% ref=${path.basename(effectiveRef)}`);
         }
       }
+      let tintedCondBuf = precondBuf || satBuf;
+      const pal = await applyRegionalPalette(tintedCondBuf, { city: job.city, style: job.style });
+      if (pal.applied) {
+        tintedCondBuf = pal.buf;
+        console.log(`  [palette] ${job.saveAs} region=${pal.region} blend=${pal.blend.toFixed(2)}`);
+      }
       let best = null;
       let gateOk = false;
       let lastFailures = [];
@@ -672,7 +679,7 @@ const allowWater = waterFractionVerified ? waterFraction >= WATER_FRACTION_MODE_
         totalCalls++;
         // Only the conditioning input is marked; every measurement and gate below
         // keeps using the raw satellite.
-        let condBuf = precondBuf || satBuf;
+        let condBuf = tintedCondBuf;
         if (WATER_MARK_INPUT) {
           const srcWater = decodeBlockMap(pf.measured && pf.measured.sourceWater && pf.measured.sourceWater.water);
           if (srcWater && srcWater.length) {
