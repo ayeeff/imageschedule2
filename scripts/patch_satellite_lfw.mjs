@@ -135,6 +135,7 @@ function computeSobelEdges(rgb, w, h) {
 }
 
 function sampleBlueRippledWater(gx, gy, shoreAlpha) {
+  // Smooth low-frequency depth gradient (no repeating dotted stipples that trigger pool/dock framing)
   const depth = Math.min(1, Math.max(0, (shoreAlpha - 0.45) / 0.55));
   let r, g, b;
   if (depth < 0.5) {
@@ -148,21 +149,8 @@ function sampleBlueRippledWater(gx, gy, shoreAlpha) {
     g = RIPPLE_WATER_PAL.mid[1] * (1 - t) + RIPPLE_WATER_PAL.deep[1] * t;
     b = RIPPLE_WATER_PAL.mid[2] * (1 - t) + RIPPLE_WATER_PAL.deep[2] * t;
   }
-  const w1 = Math.sin(gx * 0.032 + gy * 0.14 + Math.sin(gy * 0.028) * 1.6);
-  const w2 = Math.sin(gx * 0.019 - gy * 0.095 + 1.7);
-  const wave = (w1 + w2) * 0.5;
-  if (wave > 0.72) {
-    const wt = (wave - 0.72) / 0.28;
-    r = r * (1 - wt * 0.42) + RIPPLE_WATER_PAL.ripple[0] * (wt * 0.42);
-    g = g * (1 - wt * 0.42) + RIPPLE_WATER_PAL.ripple[1] * (wt * 0.42);
-    b = b * (1 - wt * 0.42) + RIPPLE_WATER_PAL.ripple[2] * (wt * 0.42);
-  } else if (wave < -0.62) {
-    const dt = (-0.62 - wave) / 0.38;
-    r *= 1 - dt * 0.09;
-    g *= 1 - dt * 0.09;
-    b *= 1 - dt * 0.09;
-  }
-  return [r, g, b];
+  const swell = (Math.sin(gx * 0.008 + gy * 0.014) + Math.cos(gx * 0.005 - gy * 0.011)) * 1.6;
+  return [r + swell, g + swell, b + swell];
 }
 
 async function loadRawMaskTile(maskPm, x, y, size) {

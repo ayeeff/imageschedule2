@@ -73,16 +73,48 @@ function quadrantMeans(arr, grid, predicate) {
   };
 }
 
+function detectWaterEdges(arr, grid) {
+  if (!arr || !grid || arr.length !== grid * grid) return [];
+  let top = 0, bottom = 0, left = 0, right = 0;
+  for (let i = 0; i < grid; i++) {
+    if (arr[i] >= 128) top++;
+    if (arr[(grid - 1) * grid + i] >= 128) bottom++;
+    if (arr[i * grid] >= 128) left++;
+    if (arr[i * grid + (grid - 1)] >= 128) right++;
+  }
+  const edges = [];
+  if (top / grid >= 0.55) edges.push("top");
+  if (right / grid >= 0.55) edges.push("right");
+  if (bottom / grid >= 0.55) edges.push("bottom");
+  if (left / grid >= 0.55) edges.push("left");
+  return edges;
+}
+
+function joinList(items) {
+  if (items.length <= 1) return items[0] || "";
+  if (items.length === 2) return `${items[0]} and ${items[1]}`;
+  return `${items.slice(0, -1).join(", ")}, and ${items[items.length - 1]}`;
+}
+
 export function describeSpatialAnchors({ sourceCover = null, sourceWater = null, promptClass = "LAND" } = {}) {
   if (promptClass === "WATER_ONLY" || promptClass === "WATER_STYLE") {
     const wArr = sourceWater && sourceWater.water ? decodeBlockMap(sourceWater.water) : null;
     const wGrid = sourceWater && sourceWater.grid ? Number(sourceWater.grid) : 0;
     const q = wArr && wGrid ? quadrantMeans(wArr, wGrid, (v) => v >= 128) : null;
     const region = q ? formatQuadrantRegion(q.ul, q.ur, q.ll, q.lr, 0.30) : "";
-    if (!region) return "";
-    return promptClass === "WATER_ONLY"
-      ? ` The ${region} is deep blue open water — keep it 100% calm and empty.`
-      : ` The ${region} is deep blue open water — snap coastal edges cleanly to the concrete seawall shoreline and keep land strictly on the non-water side.`;
+    const edges = wArr && wGrid ? detectWaterEdges(wArr, wGrid) : [];
+    const edgePhrase = edges.length > 0
+      ? (promptClass === "WATER_ONLY"
+        ? ` Open blue water extends uninterrupted off the ${joinList(edges)} ${edges.length === 1 ? "edge" : "edges"} of the frame with no framing borders or enclosures along ${edges.length === 1 ? "that edge" : "those edges"}.`
+        : ` Open blue water extends uninterrupted off the ${joinList(edges)} ${edges.length === 1 ? "edge" : "edges"} of the frame with no piers, seawalls, docks, jetties, or borders framing ${edges.length === 1 ? "that edge" : "those edges"}.`)
+      : "";
+    if (!region && !edgePhrase) return "";
+    const base = region
+      ? (promptClass === "WATER_ONLY"
+        ? ` The ${region} is deep blue open water — keep it 100% calm and empty.`
+        : ` The ${region} is deep blue open water — snap coastal edges cleanly to the concrete seawall shoreline and keep land strictly on the non-water side.`)
+      : "";
+    return `${base}${edgePhrase}`;
   }
   const cArr = sourceCover && sourceCover.kinds ? decodeBlockMap(sourceCover.kinds) : null;
   const cGrid = sourceCover && sourceCover.grid ? Number(sourceCover.grid) : 0;

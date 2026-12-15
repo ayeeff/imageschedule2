@@ -684,7 +684,28 @@ const allowWater = waterFractionVerified ? waterFraction >= WATER_FRACTION_MODE_
             console.warn(`  [water-mark] ${job.saveAs}: no verified water map in the artifact, sending the raw satellite`);
           }
         }
-        const outBufRaw = await callFlux4b(prompt, condBuf, job.satFile, effectiveStyleBuf, path.basename(effectiveRef));
+        const haloPad = Number(process.env.HALO_PAD_PX ?? 96);
+        const useHalo = haloPad > 0 && waterFraction >= 0.65;
+        let fluxInputBuf = condBuf;
+        if (useHalo) {
+          fluxInputBuf = await sharp(condBuf)
+            .resize(1024, 1024, { fit: "fill" })
+            .extend({ top: haloPad, bottom: haloPad, left: haloPad, right: haloPad, extendWith: "mirror" })
+            .resize(1024, 1024, { fit: "fill", kernel: "lanczos3" })
+            .jpeg({ quality: 92 })
+            .toBuffer();
+        }
+        let outBufRaw = await callFlux4b(prompt, fluxInputBuf, job.satFile, effectiveStyleBuf, path.basename(effectiveRef));
+        if (useHalo) {
+          const cropSize = Math.round((1024 * 1024) / (1024 + 2 * haloPad));
+          const cropOff = Math.floor((1024 - cropSize) / 2);
+          outBufRaw = await sharp(outBufRaw)
+            .resize(1024, 1024, { fit: "fill" })
+            .extract({ left: cropOff, top: cropOff, width: cropSize, height: cropSize })
+            .resize(1024, 1024, { fit: "fill", kernel: "lanczos3" })
+            .jpeg({ quality: 92 })
+            .toBuffer();
+        }
         // Post-step, before any measurement: paint verified open sea
         // deterministically. The composite must run here and not after the gates,
         // because a tile repaired after scoring has never actually been scored
