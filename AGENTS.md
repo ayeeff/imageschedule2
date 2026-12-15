@@ -571,23 +571,81 @@ measured in that session; nothing was spliced, uploaded or promoted.
    reproduced the `imageschedule2` verdict exactly (103 cells, 32 passed, 71 failed), which is the
    test that the mirrored runners and gate modules behave identically.
 
-## Style-Aligned Semantic Proxy satellite patch workflow (14–15 Dec 2026)
+## Style-Aligned Semantic Proxy v2.3 & Production Playbook (HK + Melbourne Session, 14–15 Dec 2026)
 
-Instead of post-render water cutouts (which slice coastal buildings and fail visual inspection) or neon red boundary lines (which FLUX.2 Klein 4B sometimes copies literally as red walls/curbs), conditioning happens **before FLUX** via `scripts/patch_satellite_lfw.mjs` (and `osm_eastasia/scripts/build_satellite_patched_v6_r2.mjs`) as a **Style-Aligned Semantic Proxy**:
+> **Purpose:** Complete, LLM-digestible reference for the validated v6 AI map-tile pipeline, every failure mode solved, exact proxy/prompt rules, and copy-paste operational commands. Follow these invariants unconditionally.
 
-`raw satellite (read-only) -> run_preflight.mjs (with PATCH_SAT_OUT, RAW_SAT_ROOT -> Pass 1 urban bilateral/median + subtle Sobel roof/road edges, Pass 2 textured mottled forest canopy + feathered edge, Pass 3 seamless deep-blue rippled water + warm grey concrete seawall strip) -> visual inspection of PATCH_SAT_OUT -> renderer (RENDER_SAT_ROOT=PATCH_SAT_OUT, WATER_COMPOSITE=0) -> run_postflight.mjs (SAT_ROOT=raw baseline, PATCHED_SAT_ROOT=PATCH_SAT_OUT, POST_NO_FIELDS=1)`
+### 1. Validated Benchmark Progression
+| Stage / Pipeline | City & Style | Stage 2 Pass Rate | Key Breakthrough |
+|---|---|---:|---|
+| Legacy raw satellite + post-water cutout (12 Dec) | HK `sinosphere` (135) | `19.3%` (`26/135`) | Post-render water cutouts sliced coastal buildings |
+| v2 routing + flatness classifier (13 Dec) | HK `sinosphere` (103) | `31.1%` (`32/103`) | Fixed stale water-fraction routing |
+| Style Proxy v1 (concrete seawall + mottled forest + rippled water, zero red lines) | HK `sinosphere` (477) | `72.3%` (`345/477`) | Eliminated red-line residue (`G17=0`), `G11` dropped to `0.4%` |
+| **Style Proxy v2.3** (rosettes + CLAHE/OSM roads + smooth water + speck-fill + forest-closing + 96px halo + zero pine/pond prompts) | **HK `isometric` (473)** | **`93.2%` (`441/473`)** | `G1=0, G9=0, G10=0, G13=0, G17=0` |
+| **Style Proxy v2.3** | **HK `studioghibli` (473)** | **`96.6%` (`457/473`)** | `G11=0, G1=0, G10=0, G13=0, G17=0` |
+| **Style Proxy v2.3 (5% New-City Pilots)** | **Melbourne (all 5 styles × 79)** | **`94.9%–100.0%` (`386/395 = 97.7%`)** | `studioghibli 79/79`, `isometric 78/79`, `sinosphere 77/79`, `rainforest 77/79`, `cyberpunk 75/79` (0 water/forest/red-line defects) |
 
-- **Ground-truth invariant:** `run_preflight.mjs` and `run_postflight.mjs` always score against the untouched raw satellite (`SAT_ROOT`). `run_postflight.mjs` refuses to run if `PATCHED_SAT_ROOT === SAT_ROOT`.
-- **Three-part Style-Aligned Semantic Proxy (zero red outlines):**
-  1. **Urban pre-stylization:** Edge-preserving `median(3)` noise smoothing + subtle dark charcoal (`#2A2A2A`) Sobel roof/road edge overlay (`grad > 55`, up to `32%` blend) to lock FLUX to strict 90° top-down building footprints instead of tilting isometric.
-  2. **Textured Forest Canopy + Feathered Edge:** Deterministic mottled multi-tone top-down tree-crown blobs (`#227632`, `#2d8a3e`, `#3a9846`, `#1c682e`) blended (`k = 0.72`) with real satellite hillside luminance/ridge relief, feathered over `3–5px` at the forest-to-urban boundary (no hard red line).
-  3. **Textured Deep-Blue Rippled Water + Concrete Seawall Strip:** Seamless global-coordinate deep-blue rippled water (`#144472` deep / `#1a4e80` mid / `#265c8e` shallow coastal band + `#5d9ed4` subtle horizontal ripples modulated `±18%` by satellite luminance) applied to all verified open sea, lakes, reservoirs, rivers, and shallow/mudflat bay water (satellite water mask ∩ OSM water, minus bridges), bordered on the water-to-land coast by a `2–4px` **warm grey concrete seawall strip (`#B8B4AC`)** (excluding OSM buildings/roads) instead of a neon red line.
-- **PERMANENT INVARIANT — ZERO Post-Render Water Overlay or Postflight Patching (`WATER_COMPOSITE=0`, `POST_NO_FIELDS=1`):** Water and forest filters MUST ONLY be applied pre-render to the patched satellite input (`*-satellite-patched-v6.pmtiles`). NEVER overlay, composite, or patch water onto AI-rendered tiles post-render (`WATER_COMPOSITE=0`, `POST_NO_FIELDS=1`), because post-render water masks unnaturally crop coastal buildings and shoreline details. Postflight (`run_postflight.mjs`) runs measure-only against raw baseline imagery (field drift is reported as warnings when `POST_NO_FIELDS=1`).
-- **Red-guide-residue gate (`G17-red-guide-residue`) & pure-open-sea routing:** Retained as a safety backstop (rejects renders with `> 0.4%` bright-red pixels). Pure-open-sea (`wf >= 0.90`) cells with `> 1%` real land (`PLATE_MAX_LAND_FRAC`) are routed to FLUX under the noun-filtered `WATER_ONLY` prompt (zero building/roof/lantern/shopfront/seawall nouns).
-- **MANDATORY — 3-Panel Visual Inspection Pairs (`*-pair.jpg` & Contact Sheets):** Every Stage 2 `*-pair.jpg` and contact sheet generated by `scripts/post_render_verify.mjs` / `scripts/run_postflight.mjs` MUST render **three panels side by side (`1536×542`)**: **(1) Original raw satellite** (`SAT_ROOT` / `SAT_PMTILES`), **(2) Patched satellite style proxy (water + forest + seawall)** (`PATCHED_SAT_ROOT` / `PATCHED_SAT_PMTILES`), and **(3) AI render** (`RENDER_DIR`), so visual inspection always shows raw ground truth, exact FLUX conditioning input (`input_image_0`), and generated output together.
-- **Visual inspection gate:** Always inspect patched tiles in `PATCH_SAT_OUT` / rebuilt PMTiles before launching a paid FLUX run.
-- **CRITICAL — Mandatory 5% Pilot Sample Before Any New-City Full Paid Run:** Before launching a full paid FLUX batch on any new city, ALWAYS first sample **5% of the city's total target tiles** (stratified evenly across the sorted tile list so coastal, water, urban, and forest tiles are all covered — e.g., `88` tiles out of `1,756` for Melbourne), run Stage 1 preflight + paid FLUX render + Stage 2 postflight, and inspect the Stage 2 report & 3-panel triptych pairs for any city-specific defects or gate issues before running the full city batch.
-- **CRITICAL — Mandatory >= 3 Patched Water Tiles AND >= 3 Patched Forest Tiles Gate Before Any Paid API Render Run:** Before commencing any paid API AI render run, both `scripts/run_preflight.mjs` and `scripts/run_postflight.mjs` MUST sample the patched satellite PMTiles (`PATCHED_SAT_PMTILES`, e.g. `<city>-satellite-patched-v6.pmtiles`) or patched satellite directory (`PATCHED_SAT_ROOT` / `PATCH_SAT_OUT` via `scripts/lib/patched_sat_gate.mjs`) until at least **3 confirmed patched water tiles** (matching `#164a7a` deep blue or legacy `#2b7a8c` water patch colors) **AND at least 3 confirmed patched forest tiles** (matching `#2d8a3e` marked forest canopy patch color, differing from raw satellite baseline) are found. If fewer than 3 patched water tiles OR fewer than 3 patched forest tiles are found, the runner fails closed (exit `2`) and no paid FLUX run may start.
-- **MANDATORY — Ask Whether Splice Is Required After Postflight (Server-to-Server GitHub Runner Splice):** After Stage 2 postflight (`scripts/run_postflight.mjs`) completes with `passed > 0`, both the postflight runner output and the agent MUST explicitly ask the user whether to splice the gate-passed renders into live R2 `data/<city>-2d/<city>-<style>.pmtiles`. Never splice locally when a GitHub runner can do it server-to-server (`$0` API cost) via `.github/workflows/splice-v6-renders-r2.yml` + `scripts/splice_v6_renders_r2.mjs`:
-  - `gh workflow run splice-v6-renders-r2.yml --repo ayeeff/imageschedule2 --ref <branch> -f city=<city> -f style=<style> -f run_ids="<id1>,<id2>" -f rescore_current_gates=1 -f build_z15_z16=1 -f dry_run=0`
-  - Only gate-passed tiles are spliced (failed cells are never spliced), `z15`/`z16` crops and `z13..minZoom` ancestors are rebuilt cleanly from all 4 children, an automatic pre-patch R2 snapshot (`backups/pmtiles/<YYYYMMDD>/<city>-<style>.pmtiles`) is saved before `PutObjectCommand`, and `ayeeff/gdrivecopy` (`backup-r2-to-gdrive.yml`) is triggered afterward for `data/<city>-2d`.
+### 2. End-to-End Workflow (Zero-Drift Sequence)
+```text
+1. Build Style Proxy v2.3 PMTiles on GitHub Runners ($0 API cost):
+   ayeeff/osm_* -> patch-satellite-v6.yml (-f force=true) -> R2 globe/data/<city>-2d/<city>-satellite-patched-v6.pmtiles
+2. Build Job List (intersect viewer metroZ14Surrounded with tiles ACTUALLY present in <city>-satellite.pmtiles):
+   Avoids missing-fringe preflight failures (e.g. Melbourne 1,756 -> 1,663 valid tiles).
+3. Mandatory 5% New-City Pilot Sample -> Verify -> Full Run (requires explicit user approval + cost estimate):
+   ayeeff/imageschedule2 -> gated-v6-render.yml (Stage 1 preflight -> Sharded FLUX.2 Klein 4B -> Stage 2 postflight)
+4. Visual Inspection of 3-Panel Triptychs (Original Satellite | Patched Sat Style Proxy | AI Render, 1536x542).
+5. Server-to-Server R2 Splice ($0 API cost, asks user first, pre-patch backup mandatory):
+   ayeeff/imageschedule2 -> splice-v6-renders-r2.yml (-f rescore_current_gates=0) -> R2 globe/data/<city>-2d/<city>-<style>.pmtiles
+6. Backup changed R2 objects to Google Drive:
+   ayeeff/gdrivecopy -> backup-r2-to-gdrive.yml
+```
+
+### 3. Style Proxy v2.3 Specification (`osm_*/scripts/build_satellite_patched_v6_r2.mjs` & `scripts/patch_satellite_lfw.mjs`)
+Conditioning happens **100% pre-render** on `input_image_0`. Every rule targets a measured FLUX.2 Klein 4B failure mode:
+1. **Zero Neon Red Lines:** Never draw `#e52521` outlines (FLUX copies bright red as painted walls/curbs). Use natural structural edges instead:
+   - **Coastal Seawall (`#B8B4AC`):** `2–4px` dilated warm-grey concrete seawall along water-to-land edges, excluding OSM buildings & dilated roads/bridges so bridges span cleanly over water. Suppress dark Sobel edge darkening inside `seawallHalo` so no harsh black outline frames the seawall.
+   - **Forest-to-Urban Edge:** Soft `3–5px` feathered transition (no hard line).
+2. **Smooth Low-Frequency Water Gradient + Boat-Speck Hole Fill (`fillWaterSpeckHoles`):**
+   - Fill enclosed non-water holes (`<= 1.5%` tile area, not touching tile borders or bridges/roads) into `waterBin` before seawall dilation — removes bright white/yellow boat specks and false grey boat-rings that otherwise cause FLUX to grow trees inside bays (`14/13372/7136`).
+   - Overwrite **100% of `waterBin` (`k = wA`, zero raw satellite luminance bleed)** with a smooth low-frequency coastal-to-deep blue gradient (`#265c8e -> #1a4e80 -> #144472` + `±1.6` RGB organic swell). **Never use repeating bright wave stipples** — repeating dots make FLUX treat open sea as a tiled pool and hallucinate concrete border walls along top/bottom tile edges (`14/13366/7135`).
+   - Deep and shallow/mudflat bay water share the exact same deep-blue fill so FLUX never builds on shallow water.
+3. **Clustered Broadleaf Canopy Rosettes + Forest Closing:**
+   - Stamp **3–5 lobe overlapping cauliflower/broccoli rosettes** (`#227632`, `#2d8a3e`, `#3a9846`, `#1c682e`) with subtle `#1B3B1E` bottom-right drop shadows (`0.38` alpha), blended (`k = 0.72`) with satellite hillside ridge relief. Uniform isolated circles read as cone bases and trigger 45° isometric pines; overlapping rosettes lock flat 90° broadleaf canopies while staying within `patched_sat_gate` (`stdDev <= 14`).
+   - Apply **morphological closing** (`rForestClose = 6` at 512px / `3` at 256px, excluding water/roads/buildings) on `forestBin` to close dark enclosed shadow ravines that FLUX otherwise mistakes for blue ponds (`14/13391/7144`, `14/13379/7150`).
+4. **Urban & Highway Contrast + Anti-Pond Warm Shadow Lift:**
+   - Apply edge-preserving `median(3)` + local `clahe({ width: 32, height: 32, maxSlope: 3 })` + subtle dark charcoal (`#2A2A2A`) Sobel roof edges (outside `seawallHalo`).
+   - Overlay OSM `roadRaw` pixels with crisp `#4A4A4A` asphalt + `#D0D0D0` edge highlights and lift light-grey pixels (`lum > 110`) so highway interchanges & overpasses never blur into dirt (`14/13390/7145`).
+   - Shift remaining dark non-road shadow pockets (`max(R,G,B) < 90`) toward warm earthy olive-brown (`#555F41`, `0.42` blend) and apply a subtle warm urban tint (`+8 R, -5 B`) so dark city blocks never read as blue pools.
+
+### 4. Prompt Engineering & Renderer Runtime Rules (`scripts/lib/prompts.mjs` & `scripts/fixwater_klein4b.mjs`)
+- **Zero Forbidden Triggers:**
+  - **NEVER include `pine`, `pines`, `sakura`, or `cherry`** in any prompt — they trigger 45° side-view isometric conifer/cherry-blossom sprites. Always specify **strictly flat, round top-down circular broadleaf canopies with zero side-view tree trunks or pointed conifer spires**.
+  - **NEVER use negative water priming** (`"never invent ponds"`, `"seawalls"` on dry tiles) — T5/CLIP attends to `"pond"` and draws ponds in forest clearings. Describe dry gaps positively as **natural brown dirt clearings, rocky mountain ridges, and olive-green grassy/meadow slopes; completely dry inland terrain, solid ground everywhere**.
+  - **Zero land/building/pier/seawall nouns in `WATER_ONLY`** (`W6` audit enforced); **zero water/bay nouns in dry `LAND`/`FOREST`** (`W5` audit enforced).
+- **Dynamic Spatial Anchors (`describeSpatialAnchors`):**
+  - `detectWaterEdges`: any outer frame edge (`top`, `right`, `bottom`, `left`) with `>= 55%` verified water injects an explicit open-water edge-continuity anchor so FLUX extends sea off the frame with no framing piers/walls.
+  - `detectSplitWaterPolygons`: 4-connected BFS on `sourceWater` detects causeway/bridge-split bays (`>= 2` polygons) and explicitly anchors **both** quadrants as unobstructed open blue water with zero trees.
+- **96px Halo Mirror-Pad & Center-Crop (`HALO_PAD_PX=96` for `wf >= 0.65`):**
+  - On `HEAVY_WATER`/`PURE_SEA` tiles (`wf >= 0.65`), `fixwater_klein4b.mjs` mirror-pads `condBuf` by `96px` on all 4 sides before FLUX inference and center-crops back (`862x862 -> 1024x1024`), pushing canvas-boundary framing walls completely outside the final tile.
+- **Cloudflare FLUX.2 Klein 4B API Fact:** `@cf/black-forest-labs/flux-2-klein-4b` is a step-distilled dual-reference rectified-flow endpoint (`prompt`, `input_image_0`, `input_image_1`, `width`, `height`) — it does **not** expose `denoise`/`strength`/`guidance` overrides.
+- **Smart Retry Loop:** `rendererFixableFailures()` stops spending paid retries once only human-only `visual-inspection` remains; `retryPrefix()` names the exact failed water/geometry gate rather than restating the class.
+
+### 5. Permanent Hard Invariants & Operational Guardrails
+- **ZERO Post-Render Water Overlay or Postflight Patching (`WATER_COMPOSITE=0`, `POST_NO_FIELDS=1`):** Never composite water over AI renders post-render (it unnaturally crops coastal buildings). Postflight runs measure-only against raw satellite ground truth (`SAT_ROOT !== PATCHED_SAT_ROOT`).
+- **OOM-Safe Postflight (`scripts/post_render_verify.mjs`):** For runs `> 300` tiles, `sharp.cache(false)` is enabled, per-tile raw/JPEG buffers are freed immediately after writing each `*-pair.jpg`, and 48-row contact sheets stack the saved pair JPEGs directly (keeps RAM `< 300 MB` on 1,600+ tile cities).
+- **MANDATORY — 3-Panel Visual Inspection Pairs (`1536×542`):** Every `*-pair.jpg` and contact sheet shows **(1) Original raw satellite**, **(2) `PATCHED SAT (STYLE PROXY)`**, and **(3) `AI RENDER`**.
+- **CRITICAL — Mandatory `>= 3` Patched Water AND `>= 3` Patched Forest Tiles Gate (`scripts/lib/patched_sat_gate.mjs`):** Both `run_preflight.mjs` and `run_postflight.mjs` fail closed (exit `2`) unless at least 3 confirmed patched water tiles AND 3 confirmed patched forest tiles are found in `PATCHED_SAT_PMTILES` / `PATCHED_SAT_ROOT`.
+- **CRITICAL — Mandatory 5% Pilot Sample Gate for New Cities:** Before launching a full paid FLUX batch on any new city, ALWAYS intersect `metroZ14Surrounded` with `<city>-satellite.pmtiles`, sample **5%** evenly across the sorted tile list, run Stage 1 + FLUX + Stage 2, and visually inspect the report & triptychs before the full run.
+- **CRITICAL — Paid-API Approval Gate:** Never dispatch `gated-v6-render.yml` without notifying the user of the exact workflow, city/style, tile count, and estimated cost (`~$0.00193/tile` base floor, `~1.2–1.5x` with retries) and receiving explicit approval.
+- **MANDATORY — Server-to-Server R2 Splice & Pre-Patch Backup (`splice-v6-renders-r2.yml`):**
+  - After postflight completes with `passed > 0`, ask the user whether to splice into R2 `data/<city>-2d/<city>-<style>.pmtiles`.
+  - Run server-to-server (`$0` API cost, never splice failed tiles, use `-f rescore_current_gates=0` for strict `ok: true` only; automatically falls back to `render-shard-*/summary.json` `gateOk === true` if postflight artifacts are absent):
+    ```powershell
+    gh workflow run splice-v6-renders-r2.yml --repo ayeeff/imageschedule2 --ref fill-hk-surrounded-20261210 -f city=<city> -f style=<style> -f run_ids="<id1>" -f rescore_current_gates=0 -f build_z15_z16=1 -f dry_run=0
+    ```
+  - Automatically saves pre-patch snapshot `backups/pmtiles/<YYYYMMDD>/<city>-<style>.pmtiles`, rebuilds `z15`/`z16` crops + `z13..minZoom` ancestors, and syncs to Google Drive via `ayeeff/gdrivecopy` (`backup-r2-to-gdrive.yml`).
+- **CRITICAL — Rebuilding `osm_*` Proxy PMTiles Requires `-f force=true`:** `patch-satellite-v6.yml` defaults to `force=false` (which skips existing R2 PMTiles in 18s). Always pass `-f force=true` when rolling out a new proxy version across all 7 repos (`osm_eastasia`, `osm_eu`, `osm_mena`, `osm_others`, `osm_theamericas`, `osm_useast`, `osm_uswest`):
+  ```powershell
+  gh workflow run patch-satellite-v6.yml --repo ayeeff/osm_<region> --ref master -f force=true
+  ```
+- **Mirror & Smoke-Test Invariant:** Any change to `scripts/lib/prompts.mjs`, `scripts/patch_satellite_lfw.mjs`, `scripts/fixwater_klein4b.mjs`, `scripts/post_render_verify.mjs`, or `AGENTS.md` MUST be mirrored across `imageschedule2`, `imageschedule`, and `artwork/scripts` (and `build_satellite_patched_v6_r2.mjs` across all 7 `osm_*` repos), and pass all 4 smoke suites (`207` tests: `preflight_smoke.mjs`, `render_gate_smoke.mjs`, `water_composite_smoke.mjs`, `post_render_smoke.mjs`) before pushing. Stage ONLY explicit files (`git add -- <files>`), never `git add -A`.
