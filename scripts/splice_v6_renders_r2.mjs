@@ -301,8 +301,14 @@ async function main() {
     ? new PMTiles(new DiskSource(vecPath))
     : null;
   const refAlias = STYLE === "studioghibli" ? "ghibli" : STYLE === "cyberpunk" ? "cyber" : STYLE;
-  const autoRef = [REF_GRADE_PATH, `${STYLE}_ref_master.jpg`, `${STYLE}_ref_1x1.jpg`, `${refAlias}_ref_1x1.jpg`]
-    .find((p) => p && fs.existsSync(p));
+  const autoRef = [
+    REF_GRADE_PATH,
+    `edited_refs_v24/${refAlias}_ref_16x9.jpg`,
+    `${refAlias}_ref_16x9.jpg`,
+    `${STYLE}_ref_master.jpg`,
+    `${STYLE}_ref_1x1.jpg`,
+    `${refAlias}_ref_1x1.jpg`,
+  ].find((p) => p && fs.existsSync(p));
   const refStats = autoRef ? await computeRefLabStats(fs.readFileSync(autoRef)) : null;
   if (refStats) console.log(`[splice] global LAB ref-grade enabled (${autoRef})`);
   if (vectorPm) console.log(`[splice] post-splice vector road overlay enabled (${vecPath})`);
