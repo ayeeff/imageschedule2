@@ -27,6 +27,7 @@ import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { GATE_LIMITS } from "./lib/render_gates.mjs";
 import { MIN_PATCHED_WATER_TILES, MIN_PATCHED_FOREST_TILES, verifyPatchedWaterTiles } from "./lib/patched_sat_gate.mjs";
+import { verifyStyleRefsSync } from "./lib/style_refs_sync.mjs";
 
 const SCRIPTS_DIR = import.meta.dirname;
 const JOBS_PATH = path.resolve(process.env.JOBS_PATH || "fixwater_hk/jobs.json");
@@ -118,6 +119,16 @@ if (!VECTOR_PM) {
   fail(2, "no VECTOR_PM. Every cell would fail G0-no-vector-tile. Supply the city vector PMTiles.");
 }
 if (isLocal(VECTOR_PM) && !fs.existsSync(VECTOR_PM)) fail(2, `vector PMTiles not found: ${VECTOR_PM}`);
+
+const styleSync = verifyStyleRefsSync({ repoRoot: path.resolve(SCRIPTS_DIR, "..") });
+if (!styleSync.ok) {
+  const details = styleSync.mismatches.map((m) => `  - ${m.file}: ${m.detail}`).join("\n");
+  fail(
+    2,
+    `style-refs-sync FAILED (${styleSync.mismatches.length} mismatch(es) across ${styleSync.activeRoots.join(", ")}):\n${details}\nSync *_ref*.jpg across imageschedule, imageschedule2, and artwork (or set ALLOW_STYLE_REF_DRIFT=1).`
+  );
+}
+console.log(`[preflight] style-refs-sync PASS: ${styleSync.checkedCount} ref(s) verified across ${styleSync.activeRoots.length || 1} root(s)`);
 
 if (PATCHED_SAT_PMTILES || PATCHED_SAT_ROOT || RENDER_SAT_ROOT) {
   await enforcePatchedWaterSample({
