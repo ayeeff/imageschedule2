@@ -87,7 +87,7 @@ jobs:
         run: |
           node - <<'EOF'
           const fs = require("fs");
-          const jobs = JSON.parse(fs.readFileSync("${{ inputs.jobs_path }}", "utf8"));
+          const jobs = JSON.parse(fs.readFileSync("${{ inputs.jobs_path }}", "utf8").replace(/^\uFEFF/, ""));
           const pf = JSON.parse(fs.readFileSync("work/preflight.json", "utf8"));
           const cells = Array.isArray(pf.cells) ? pf.cells : [];
           const okIds = new Set(cells.filter((c) => c.preflightOk === true).map((c) => c.tileId));

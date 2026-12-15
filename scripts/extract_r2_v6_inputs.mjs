@@ -121,7 +121,11 @@ async function main() {
     await downloadR2File(s3, bucket, `data/${args.city}-2d/${name}`, path.join(pmDir, name));
   }
 
-  const jobs = JSON.parse(await fs.promises.readFile(path.resolve(args.jobs), "utf8"));
+  // A jobs file written by an editor or PowerShell may carry a UTF-8 BOM. That
+  // is an encoding artifact, not bad data, and it must not cost a dispatch:
+  // run 49432392499 died here before preflight because of one.
+  const jobsRaw = await fs.promises.readFile(path.resolve(args.jobs), "utf8");
+  const jobs = JSON.parse(jobsRaw.replace(/^\uFEFF/, ""));
   if (!Array.isArray(jobs) || jobs.length === 0) {
     throw new Error(`Jobs file empty or invalid: ${args.jobs}`);
   }
