@@ -171,9 +171,19 @@ child.on("exit", (code) => {
   if (fs.existsSync(REPORT.replace(/\.json$/i, ".md"))) {
     console.log(`readable  ${REPORT.replace(/\.json$/i, ".md")}`);
   }
+  if (summary && summary.passed > 0) {
+    const repo = process.env.GITHUB_REPOSITORY || "ayeeff/imageschedule2";
+    const ref = process.env.GITHUB_REF_NAME || "main";
+    const runId = process.env.GITHUB_RUN_ID || "<run_id>";
+    console.log("");
+    console.log(`[postflight] SPLICE REQUIRED? ${summary.passed}/${summary.tiles} tile(s) passed Stage 2 for ${CITY}/${STYLE}.`);
+    console.log(`[postflight] Ask the user whether to splice the gate-passed renders into R2 data/${CITY}-2d/${CITY}-${STYLE}.pmtiles (failed tiles are never spliced).`);
+    console.log(`[postflight] Server-to-server GitHub runner splice ($0 API cost, automatic pre-patch R2 snapshot):`);
+    console.log(`             gh workflow run splice-v6-renders-r2.yml --repo ${repo} --ref ${ref} -f city=${CITY} -f style=${STYLE} -f run_ids="${runId}" -f rescore_current_gates=1 -f build_z15_z16=1 -f dry_run=0`);
+  }
   if (code !== 0) {
     console.error("");
-    console.error("Nothing may be promoted to R2, a PMTiles archive or the viewer until every cell passes.");
+    console.error("Failed cells are withheld and never spliced. Only gate-passed cells may be promoted via splice-v6-renders-r2.yml after user confirmation.");
     process.exit(code === null ? 1 : code);
   }
 });
