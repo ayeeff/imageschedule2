@@ -25,13 +25,13 @@ const NADIR_SUFFIX =
   "Clean 2D vector cartography style, flat cel-shaded colors, overhead nadir perspective.";
 
 const UNIFIED_WATER_RULE =
-  "Render all blue regions strictly as flat open bay or reservoir water with grey concrete seawalls only where grey borders exist, and never invent ponds or water inside green terrain.";
+  "Render ONLY the blue-masked regions as flat open sea and bay water; solid dry hillside ground everywhere outside the blue mask.";
 
 const UNIFIED_URBAN_FOREST_RULES =
-  "Render all grey and white linear roads, multi-lane highways, overpasses, and bridges continuously on top of the terrain without interruption, bordered by compact flat-roofed urban buildings and courtyards matching the exact urban footprint. Render all green regions strictly as a dense, unbroken mountain forest made exclusively of flat, round top-down circular leaf canopies and dark green forest valleys, with zero roads, zero buildings, zero tree trunks, and zero pointed conifer spires.";
+  "Render all grey and white linear roads, multi-lane highways, overpasses, and bridges continuously across the terrain without interruption, bordered by compact flat-roofed grey and tan urban buildings and courtyards matching the exact urban footprint. Render all green regions strictly as a dense, unbroken mountain forest made exclusively of flat, round top-down circular leaf canopies with natural brown dirt clearings, rocky mountain ridges, and olive-green grassy slopes in any open terrain gaps; zero roads, zero buildings, zero tree trunks, and zero pointed conifer spires inside the forest. Completely dry inland mountain terrain, solid ground everywhere.";
 
 const UNIFIED_COASTAL_URBAN_FOREST_RULES =
-  "Render all grey and white linear roads, multi-lane highways, overpasses, and bridges continuously on top of the terrain and water without interruption, bordered by compact flat-roofed urban buildings and courtyards matching the exact urban footprint. Render all green regions strictly as a dense, unbroken mountain forest made exclusively of flat, round top-down circular leaf canopies and dark green forest valleys, with zero roads, zero buildings, zero tree trunks, and zero pointed conifer spires.";
+  "Render all grey and white linear roads, multi-lane highways, overpasses, and bridges continuously across the terrain and water without interruption, bordered by compact flat-roofed grey and tan urban buildings and courtyards matching the exact urban footprint. Render all green and dark-earth regions across the hillside strictly as a dense, unbroken mountain forest made exclusively of flat, round top-down circular leaf canopies with natural brown dirt clearings, rocky slopes, and olive-green meadow patches in any forest gaps; zero roads, zero buildings, zero tree trunks, and zero pointed conifer spires inside the forest. Solid dry hillside ground everywhere outside the blue mask.";
 
 function formatQuadrantRegion(ul, ur, ll, lr, minFrac = 0.35) {
   const hasUL = ul >= minFrac, hasUR = ur >= minFrac, hasLL = ll >= minFrac, hasLR = lr >= minFrac;
@@ -252,7 +252,7 @@ export function buildCellPrompt({ style, promptClass, mode, waterPctLabel, bridg
     const waterClause = hasVerifiedWater
       ? ` CRITICAL: ${waterPctLabel} of input_image_0 is verified open water, clearly marked as blue rippled water bordered by a grey concrete seawall — keep it ONLY calm, empty, flat stylized water${mudflatNote} with NO structures on it.${bridgeKeep}`
       : "";
-    return `${styleBase}${anchor} Render all green regions strictly as a dense, unbroken mountain forest made exclusively of flat, round top-down circular leaf canopies and dark green forest valleys, preserving exact ridges, winding trails, clearings, and shadows in the same positions, with zero tree trunks and zero pointed conifer spires.${waterClause} Use input_image_1 ONLY for tree linework and foliage palette. ${NADIR_SUFFIX} ${FULL_BLEED_CLAUSE}`;
+    return `${styleBase}${anchor} Render all green regions strictly as a dense, unbroken mountain forest made exclusively of flat, round top-down circular leaf canopies with natural brown dirt clearings, rocky ridges, and olive-green meadow patches in any forest gaps, preserving exact winding trails and shadows in the same positions, with zero tree trunks and zero pointed conifer spires.${waterClause} Solid dry mountain ground everywhere outside any blue mask. Use input_image_1 ONLY for tree linework and foliage palette. ${NADIR_SUFFIX} ${FULL_BLEED_CLAUSE}`;
   }
   if (promptClass === "LAND") {
     const body = hasVerifiedWater

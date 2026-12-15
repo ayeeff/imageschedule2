@@ -534,7 +534,13 @@ for (const job of jobs) {
     ? boxBlurAlpha(morph1D(morph1D(morph1D(waterBin, SIZE, 2, true), SIZE, 2, false), SIZE, 2, false), SIZE, 3)
     : null;
   const shoreAlpha = waterPx > 0 ? boxBlurAlpha(waterBin, SIZE, Math.max(3, Math.round(SIZE / 42))) : null;
-  // Pass 2: Mottled tree-crown forest canopy with soft feathered border (no red line)
+  // Pass 2: Morphologically close dark forest holes + mottled broadleaf canopy with soft feathered border
+  if (forestPx > 0) {
+    const fClosed = morph1D(morph1D(forestBin, SIZE, 6, true), SIZE, 6, false);
+    for (let i = 0; i < classMask.length; i++) {
+      if (fClosed[i] && !waterBin[i]) forestBin[i] = 1;
+    }
+  }
   const fAlpha = forestPx > 0 ? boxBlurAlpha(forestBin, SIZE, 5) : null;
   const forestTex = forestPx > 0 ? buildForestCanopyTexture(SIZE, SIZE, (coords.x * 73856093) ^ (coords.y * 19349663) ^ 42) : null;
   const rSeawall = Math.max(2, Math.round((SIZE * 3) / 512));
@@ -574,11 +580,21 @@ for (const job of jobs) {
       out[p + 1] = clampByte(cleanUrbanRgb[p + 1] * (1 - k) + forestTex[p + 1] * fScale * k);
       out[p + 2] = clampByte(cleanUrbanRgb[p + 2] * (1 - k) + forestTex[p + 2] * fScale * k);
     } else {
+      const maxC = Math.max(out[p], out[p + 1], out[p + 2]);
       const lum = 0.299 * out[p] + 0.587 * out[p + 1] + 0.114 * out[p + 2];
-      if (lum > 110) {
+      if (maxC < 90) {
+        const dk = 0.42;
+        out[p] = clampByte(out[p] * (1 - dk) + 85 * dk);
+        out[p + 1] = clampByte(out[p + 1] * (1 - dk) + 95 * dk);
+        out[p + 2] = clampByte(out[p + 2] * (1 - dk) + 65 * dk);
+      } else if (lum > 110) {
         out[p] = clampByte(out[p] * 1.08);
         out[p + 1] = clampByte(out[p + 1] * 1.08);
         out[p + 2] = clampByte(out[p + 2] * 1.08);
+      }
+      if (!seawallHalo[i]) {
+        out[p] = clampByte(out[p] + 8);
+        out[p + 2] = clampByte(out[p + 2] - 5);
       }
       if (!seawallHalo[i] && urbanEdges[i] > 55) {
         const ek = Math.min(0.28, ((urbanEdges[i] - 55) / 180) * 0.28);
