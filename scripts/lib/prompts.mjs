@@ -133,7 +133,21 @@ export function buildCellPrompt({ style, promptClass, mode, waterPctLabel, bridg
 
 // Retry prefixes. Only the failing constraint is restated, never softened
 // (artwork/agents.md section 3, stage 3).
-export function retryPrefix({ promptClass }) {
+export function retryPrefix({ promptClass, failures = [] } = {}) {
+  // A retry that restates the class instead of the failure spends a paid call
+  // on the same mistake. 14/13370/7133 rendered a forest and temple complex
+  // over a verified-water strip while the class prefix still said "coastline
+  // lock", so the water-specific failures are named first.
+  const list = (Array.isArray(failures) ? failures : []).map(String);
+  if (list.some((f) => f.startsWith("G18-deep-dropped-water"))) {
+    return "RESTORE THE OPEN WATER: verified open water inside the red outline was replaced by forest, land and buildings; keep every blue water area water in its exact position, with no land, trees, buildings, walls or structures on or beside it.";
+  }
+  if (list.some((f) => f.startsWith("G12-dropped-water"))) {
+    return "RESTORE THE OPEN WATER: the verified open water in input_image_0 was dropped; keep all blue water in place and draw land only where input_image_0 shows real land.";
+  }
+  if (list.some((f) => f.startsWith("G9-") || f.startsWith("G11-") || f.startsWith("G10-"))) {
+    return "NO STRUCTURES ON WATER: the verified open water must stay flat, empty water; remove every invented building, pier, island, causeway, wall and lawn from it.";
+  }
   if (promptClass === "FOREST") return "PURE FORESTED HILLS ONLY: Keep the entire frame lush green forested mountain slopes matching input_image_0.";
   if (promptClass === "WATER_ONLY") return "EMPTY OPEN HARBOUR WATER ONLY: Keep all dark sea areas 100% flat empty teal water matching input_image_0; draw land ONLY where input_image_0 shows real land.";
   if (promptClass === "WATER_STYLE") return "COASTLINE LOCK: Keep every shoreline exactly where input_image_0 shows it, with no invented land offshore.";

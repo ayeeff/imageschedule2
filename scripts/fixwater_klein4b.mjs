@@ -665,8 +665,9 @@ const allowWater = waterFractionVerified ? waterFraction >= WATER_FRACTION_MODE_
       }
       let best = null;
       let gateOk = false;
+      let lastFailures = [];
       for (let gTry = 1; gTry <= MAX_GATE_ATTEMPTS; gTry++) {
-        const prompt = gTry === 1 ? basePrompt : `${retryPrefix({ promptClass })} ${basePrompt}`;
+        const prompt = gTry === 1 ? basePrompt : `${retryPrefix({ promptClass, failures: lastFailures })} ${basePrompt}`;
         totalCalls++;
         // Only the conditioning input is marked; every measurement and gate below
         // keeps using the raw satellite.
@@ -777,6 +778,12 @@ const allowWater = waterFractionVerified ? waterFraction >= WATER_FRACTION_MODE_
           rendererGateOk,
         });
         const ok = rendererGateOk && waterPolicy.ok;
+        // Carried into the next attempt's prefix so the retry restates the
+        // failure it is being paid to fix.
+        lastFailures = [...gates.failures, ...(waterPolicy.failures || [])];
+        if (!ok && gTry < MAX_GATE_ATTEMPTS) {
+          console.log(`  [retry] ${job.saveAs} attempt ${gTry} failed (${lastFailures.join(",")}) - the next attempt restates that constraint`);
+        }
         const score = cSat - Math.max(0, cRef)
           - ((isForest || isHeavyWater) ? Math.max(0, genCover.builtFrac - satCover.builtFrac) * 2 : 0)
           - (!allowWater ? genCover.waterFrac * 3 : 0)

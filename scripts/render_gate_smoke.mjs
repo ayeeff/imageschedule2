@@ -16,6 +16,7 @@ import {
   measureWaterDisplacement,
 } from "./lib/cover_classify.mjs";
 import { GATE_LIMITS, evaluateRenderGates } from "./lib/render_gates.mjs";
+import { retryPrefix } from "./lib/prompts.mjs";
 
 const GRID = 64;
 const N = GRID * GRID;
@@ -178,6 +179,29 @@ function gateCase(compare, over = {}) {
 // ---------------------------------------------------------------------------
 // Report
 // ---------------------------------------------------------------------------
+
+// ---------------------------------------------------------------------------
+// 3. The retry prefix names the failure that is being re-rendered
+// ---------------------------------------------------------------------------
+
+{
+  const generic = retryPrefix({ promptClass: "WATER_STYLE" });
+  ok("retry: a clean first attempt keeps the class prefix", generic.startsWith("COASTLINE LOCK"), generic);
+
+  const g18 = retryPrefix({ promptClass: "WATER_STYLE", failures: ["G18-deep-dropped-water:0.204>0.1"] });
+  ok("retry: G18 restates the water that was replaced", /open water/i.test(g18) && /forest/i.test(g18), g18);
+  eq("retry: G18 is not the class prefix", g18 !== generic, true);
+
+  const g12 = retryPrefix({ promptClass: "WATER_STYLE", failures: ["G12-dropped-water:0.672>0.45"] });
+  ok("retry: G12 restates dropped water", /dropped/i.test(g12), g12);
+
+  const g11 = retryPrefix({ promptClass: "WATER_ONLY", failures: ["G11-built-on-water-warm:0.224>0.18"] });
+  ok("retry: G11 forbids structure on water", /NO STRUCTURES ON WATER/.test(g11), g11);
+
+  // G18 outranks the others when both fire, so the water loss is named.
+  const both = retryPrefix({ promptClass: "COASTAL", failures: ["G11-built-on-water:0.3>0.25", "G18-deep-dropped-water:0.2>0.1"] });
+  ok("retry: G18 outranks G11 when both fire", both === g18, both);
+}
 
 console.log(`render-gate-smoke: ${pass} passed, ${fail} failed`);
 if (fail) {
