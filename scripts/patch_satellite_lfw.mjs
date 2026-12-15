@@ -523,7 +523,7 @@ for (const job of jobs) {
   const [{ data: rgb }, { data: smoothRgb }, { data: cleanUrbanRgb }] = await Promise.all([
     sharp(rawBuf).resize(SIZE, SIZE, { fit: "fill", kernel: "lanczos3" }).removeAlpha().raw().toBuffer({ resolveWithObject: true }),
     sharp(rawBuf).resize(SIZE, SIZE, { fit: "fill", kernel: "lanczos3" }).blur(8).removeAlpha().raw().toBuffer({ resolveWithObject: true }),
-    sharp(rawBuf).resize(SIZE, SIZE, { fit: "fill", kernel: "lanczos3" }).median(3).clahe({ width: 32, height: 32, maxSlope: 3 }).removeAlpha().raw().toBuffer({ resolveWithObject: true }),
+    sharp(rawBuf).resize(SIZE, SIZE, { fit: "fill", kernel: "lanczos3" }).median(3).clahe({ width: 16, height: 16, maxSlope: 3 }).sharpen({ sigma: 1.0, m1: 1.2, m2: 2.0 }).removeAlpha().raw().toBuffer({ resolveWithObject: true }),
   ]);
   const urbanEdges = computeSobelEdges(cleanUrbanRgb, SIZE, SIZE);
 
