@@ -31,13 +31,86 @@ import { loadSatelliteMaskAt, WATER_COMPOSITE_MASK_DELTA } from "./lib/water_com
 const GENERIC_WATER_RGB = [22, 74, 122];
 const GENERIC_MUDFLAT_RGB = [22, 74, 122];
 const GENERIC_FOREST_RGB = [45, 138, 62];
-const RED_BORDER_RGB = [229, 37, 33];
+const SEAWALL_RGB = [184, 180, 172]; // #B8B4AC natural concrete seawall (replaces red outline)
+const FOREST_CANOPY_PAL = [
+  [34, 118, 50],
+  [45, 138, 62],
+  [58, 152, 70],
+  [28, 104, 46],
+];
 const RIPPLE_WATER_PAL = {
   deep: [20, 68, 114],      // #144472
   mid: [26, 78, 128],       // #1a4e80
   shallow: [38, 92, 142],   // #265c8e
   ripple: [93, 158, 212],   // #5d9ed4
 };
+
+function mulberry32(seed) {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function buildForestCanopyTexture(w, h, seed) {
+  const tex = new Uint8Array(w * h * 3);
+  for (let i = 0; i < w * h; i++) {
+    const p = i * 3;
+    tex[p] = GENERIC_FOREST_RGB[0];
+    tex[p + 1] = GENERIC_FOREST_RGB[1];
+    tex[p + 2] = GENERIC_FOREST_RGB[2];
+  }
+  const rng = mulberry32(seed);
+  const scale = w / 512;
+  const rMin = Math.max(2, Math.round(3.5 * scale));
+  const rMax = Math.max(4, Math.round(8.5 * scale));
+  const count = Math.round((w * h) / Math.max(18, 45 * scale * scale));
+  for (let k = 0; k < count; k++) {
+    const cx = Math.floor(rng() * w);
+    const cy = Math.floor(rng() * h);
+    const r = rMin + Math.floor(rng() * (rMax - rMin + 1));
+    const shade = FOREST_CANOPY_PAL[Math.floor(rng() * FOREST_CANOPY_PAL.length)];
+    const r2 = r * r;
+    const y0 = Math.max(0, cy - r), y1 = Math.min(h - 1, cy + r);
+    const x0 = Math.max(0, cx - r), x1 = Math.min(w - 1, cx + r);
+    for (let yy = y0; yy <= y1; yy++) {
+      const dy = yy - cy;
+      for (let xx = x0; xx <= x1; xx++) {
+        const dx = xx - cx;
+        if (dx * dx + dy * dy <= r2) {
+          const p = (yy * w + xx) * 3;
+          tex[p] = shade[0];
+          tex[p + 1] = shade[1];
+          tex[p + 2] = shade[2];
+        }
+      }
+    }
+  }
+  return tex;
+}
+
+function computeSobelEdges(rgb, w, h) {
+  const lum = new Float32Array(w * h);
+  for (let i = 0; i < w * h; i++) {
+    const p = i * 3;
+    lum[i] = 0.299 * rgb[p] + 0.587 * rgb[p + 1] + 0.114 * rgb[p + 2];
+  }
+  const edge = new Float32Array(w * h);
+  for (let y = 1; y < h - 1; y++) {
+    for (let x = 1; x < w - 1; x++) {
+      const gx = -lum[(y - 1) * w + (x - 1)] + lum[(y - 1) * w + (x + 1)]
+        - 2 * lum[y * w + (x - 1)] + 2 * lum[y * w + (x + 1)]
+        - lum[(y + 1) * w + (x - 1)] + lum[(y + 1) * w + (x + 1)];
+      const gy = -lum[(y - 1) * w + (x - 1)] - 2 * lum[(y - 1) * w + x] - lum[(y - 1) * w + (x + 1)]
+        + lum[(y + 1) * w + (x - 1)] + 2 * lum[(y + 1) * w + x] + lum[(y + 1) * w + (x + 1)];
+      edge[y * w + x] = Math.hypot(gx, gy);
+    }
+  }
+  return edge;
+}
 
 function sampleBlueRippledWater(gx, gy, shoreAlpha) {
   const depth = Math.min(1, Math.max(0, (shoreAlpha - 0.45) / 0.55));
@@ -411,29 +484,31 @@ for (const job of jobs) {
     continue;
   }
 
-  const [{ data: rgb }, { data: smoothRgb }] = await Promise.all([
+  const [{ data: rgb }, { data: smoothRgb }, { data: cleanUrbanRgb }] = await Promise.all([
     sharp(rawBuf).resize(SIZE, SIZE, { fit: "fill", kernel: "lanczos3" }).removeAlpha().raw().toBuffer({ resolveWithObject: true }),
     sharp(rawBuf).resize(SIZE, SIZE, { fit: "fill", kernel: "lanczos3" }).blur(8).removeAlpha().raw().toBuffer({ resolveWithObject: true }),
+    sharp(rawBuf).resize(SIZE, SIZE, { fit: "fill", kernel: "lanczos3" }).median(3).removeAlpha().raw().toBuffer({ resolveWithObject: true }),
   ]);
+  const urbanEdges = computeSobelEdges(cleanUrbanRgb, SIZE, SIZE);
 
-  // Pass 1a/1b: generic calm water + shallow brown mudflat filter (close 2px noise, erode 2px coast, feather 3px)
+  // Pass 1: Style-Aligned blue rippled water + natural concrete seawall strip
   const wAlpha = waterPx > 0
     ? boxBlurAlpha(morph1D(morph1D(morph1D(waterBin, SIZE, 2, true), SIZE, 2, false), SIZE, 2, false), SIZE, 3)
     : null;
   const shoreAlpha = waterPx > 0 ? boxBlurAlpha(waterBin, SIZE, Math.max(3, Math.round(SIZE / 42))) : null;
-  const mudAlpha = mudflatPx > 0 ? boxBlurAlpha(mudflatBin, SIZE, 3) : null;
-  // Pass 2: generic clear forest green filter (feather 3px)
-  const fAlpha = forestPx > 0 ? boxBlurAlpha(forestBin, SIZE, 3) : null;
-  const r20m = Math.max(2, Math.round((SIZE * 20) / 2263));
-  const wfUnion = new Uint8Array(classMask.length);
-  for (let i = 0; i < classMask.length; i++) if (waterBin[i] || forestBin[i]) wfUnion[i] = 1;
-  const wfDilated = morph1D(wfUnion, SIZE, r20m, true);
-  const redBorderBin = new Uint8Array(classMask.length);
-  for (let i = 0; i < classMask.length; i++) {
-    if (wfDilated[i] && !wfUnion[i]) redBorderBin[i] = 1;
+  // Pass 2: Mottled tree-crown forest canopy with soft feathered border (no red line)
+  const fAlpha = forestPx > 0 ? boxBlurAlpha(forestBin, SIZE, 5) : null;
+  const forestTex = forestPx > 0 ? buildForestCanopyTexture(SIZE, SIZE, (coords.x * 73856093) ^ (coords.y * 19349663) ^ 42) : null;
+  const rSeawall = Math.max(2, Math.round((SIZE * 3) / 512));
+  const seawallBin = new Uint8Array(classMask.length);
+  if (waterPx > 0) {
+    const wDilated = morph1D(waterBin, SIZE, rSeawall, true);
+    for (let i = 0; i < classMask.length; i++) {
+      if (wDilated[i] && !waterBin[i]) seawallBin[i] = 1;
+    }
   }
 
-  const out = Buffer.from(rgb);
+  const out = Buffer.from(cleanUrbanRgb);
   for (let i = 0; i < classMask.length; i++) {
     const p = i * 3;
     const wA = wAlpha ? wAlpha[i] : 0;
@@ -448,24 +523,29 @@ for (const job of jobs) {
       const pxL = (0.299 * rgb[p] + 0.587 * rgb[p + 1] + 0.114 * rgb[p + 2]) / 255;
       const relief = Math.max(-0.18, Math.min(0.18, (pxL - smL) * 0.9));
       const wSc = 1 + relief;
-      out[p] = clampByte(rgb[p] * (1 - k) + tR * wSc * k);
-      out[p + 1] = clampByte(rgb[p + 1] * (1 - k) + tG * wSc * k);
-      out[p + 2] = clampByte(rgb[p + 2] * (1 - k) + tB * wSc * k);
+      out[p] = clampByte(cleanUrbanRgb[p] * (1 - k) + tR * wSc * k);
+      out[p + 1] = clampByte(cleanUrbanRgb[p + 1] * (1 - k) + tG * wSc * k);
+      out[p + 2] = clampByte(cleanUrbanRgb[p + 2] * (1 - k) + tB * wSc * k);
     } else if (fA > 0.005) {
-      const k = 0.62 * fA;
+      const k = 0.72 * fA;
       const smL = (0.299 * smoothRgb[p] + 0.587 * smoothRgb[p + 1] + 0.114 * smoothRgb[p + 2]) / 255;
       const pxL = (0.299 * rgb[p] + 0.587 * rgb[p + 1] + 0.114 * rgb[p + 2]) / 255;
-      const detail = (pxL - smL) * 1.15;
-      const fScale = Math.max(0.75, Math.min(1.25, 0.96 + 0.16 * smL + detail));
-      out[p] = clampByte(rgb[p] * (1 - k) + GENERIC_FOREST_RGB[0] * fScale * k);
-      out[p + 1] = clampByte(rgb[p + 1] * (1 - k) + GENERIC_FOREST_RGB[1] * fScale * k);
-      out[p + 2] = clampByte(rgb[p + 2] * (1 - k) + GENERIC_FOREST_RGB[2] * fScale * k);
+      const detail = (pxL - smL) * 1.05;
+      const fScale = Math.max(0.78, Math.min(1.22, 0.96 + 0.14 * smL + detail));
+      out[p] = clampByte(cleanUrbanRgb[p] * (1 - k) + forestTex[p] * fScale * k);
+      out[p + 1] = clampByte(cleanUrbanRgb[p + 1] * (1 - k) + forestTex[p + 1] * fScale * k);
+      out[p + 2] = clampByte(cleanUrbanRgb[p + 2] * (1 - k) + forestTex[p + 2] * fScale * k);
+    } else if (urbanEdges[i] > 55) {
+      const ek = Math.min(0.32, ((urbanEdges[i] - 55) / 180) * 0.32);
+      out[p] = clampByte(out[p] * (1 - ek) + 42 * ek);
+      out[p + 1] = clampByte(out[p + 1] * (1 - ek) + 42 * ek);
+      out[p + 2] = clampByte(out[p + 2] * (1 - ek) + 42 * ek);
     }
-    if (redBorderBin[i]) {
-      const rk = 0.90;
-      out[p] = clampByte(out[p] * (1 - rk) + RED_BORDER_RGB[0] * rk);
-      out[p + 1] = clampByte(out[p + 1] * (1 - rk) + RED_BORDER_RGB[1] * rk);
-      out[p + 2] = clampByte(out[p + 2] * (1 - rk) + RED_BORDER_RGB[2] * rk);
+    if (seawallBin[i]) {
+      const sk = 0.85;
+      out[p] = clampByte(out[p] * (1 - sk) + SEAWALL_RGB[0] * sk);
+      out[p + 1] = clampByte(out[p + 1] * (1 - sk) + SEAWALL_RGB[1] * sk);
+      out[p + 2] = clampByte(out[p + 2] * (1 - sk) + SEAWALL_RGB[2] * sk);
     }
   }
 

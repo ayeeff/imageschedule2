@@ -3,7 +3,7 @@
 //
 // For every rendered tile this writes, under POST_ROOT:
 //
-//   pairs/<style>/<z>-<x>-<y>-pair.jpg     original satellite | patched satellite (water+forest+red) | AI render, labelled
+//   pairs/<style>/<z>-<x>-<y>-pair.jpg     original satellite | patched satellite (style proxy) | AI render, labelled
 //   pairs/<style>/<z>-<x>-<y>-field.jpg    render after the global fields
 //   sheets/<style>-contact.jpg             every pair stacked, the example format
 //   <city>-<style>-post-report.json/.md     per-tile verdicts (one file per run)
@@ -176,7 +176,7 @@ async function encodeRgb(rgb) {
 function labelSvg(label, width = 1024, height = 30, threePanel = false) {
   const safe = String(label).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
   const cols = threePanel
-    ? `<text x="522" y="21" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="15" fill="#9fd3ff">PATCHED SAT (WATER + FOREST + RED)</text>` +
+    ? `<text x="522" y="21" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="15" fill="#9fd3ff">PATCHED SAT (STYLE PROXY)</text>` +
       `<text x="1034" y="21" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="15" fill="#b8f5c8">AI RENDER</text>`
     : "";
   return Buffer.from(
@@ -553,7 +553,7 @@ for (const e of entries) {
 
 for (const e of entries) {
   const stem = `${e.tileId.replace(/\//g, "-")}`;
-  // Canonical per-cell artifact: ORIGINAL satellite | PATCHED satellite (water+forest+red) | ORIGINAL AI render.
+  // Canonical per-cell artifact: ORIGINAL satellite | PATCHED satellite (style proxy) | ORIGINAL AI render.
   // `-field.jpg`, when the global field pass ran, holds satellite | field output.
   const pair = await buildPairSheet([{
     label: e.label,
