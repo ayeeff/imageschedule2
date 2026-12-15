@@ -1,0 +1,26 @@
+[
+  {
+    "city": "melbourne",
+    "style": "studioghibli",
+    "ref": "ghibli_ref_16x9.jpg",
+    "satFile": "melbourne-z14-14798-10065-satellite-ref.jpg",
+    "tileId": "z14/14798/10065",
+    "saveAs": "melbourne-z14-14798-10065-studioghibli.jpg"
+  },
+  {
+    "city": "melbourne",
+    "style": "studioghibli",
+    "ref": "ghibli_ref_16x9.jpg",
+    "satFile": "melbourne-z14-14795-10065-satellite-ref.jpg",
+    "tileId": "z14/14795/10065",
+    "saveAs": "melbourne-z14-14795-10065-studioghibli.jpg"
+  },
+  {
+    "city": "melbourne",
+    "style": "studioghibli",
+    "ref": "ghibli_ref_16x9.jpg",
+    "satFile": "melbourne-z14-14787-10056-satellite-ref.jpg",
+    "tileId": "z14/14787/10056",
+    "saveAs": "melbourne-z14-14787-10056-studioghibli.jpg"
+  }
+]
