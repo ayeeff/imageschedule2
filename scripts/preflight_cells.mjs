@@ -358,6 +358,7 @@ for (const job of jobs) {
     ? themePromptFor({ style: job.style, city: job.city, tileId: job.tileId })
     : "";
   const builtPrompt = buildAuditedCellPrompt({
+    city: job.city || "",
     style: job.style,
     promptClass,
     mode: route.mode,

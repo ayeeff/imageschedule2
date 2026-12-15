@@ -571,6 +571,7 @@ const allowWater = waterFractionVerified ? waterFraction >= WATER_FRACTION_MODE_
       console.warn(`[WARN] ${job.saveAs}: preflight artifact carries no prompt; rebuilding it`);
     }
     basePrompt = storedPrompt || buildCellPrompt({
+      city: job.city || "",
       style: job.style,
       promptClass,
       mode: effectiveMode,

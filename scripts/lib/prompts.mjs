@@ -15,8 +15,9 @@ import { FULL_BLEED_CLAUSE, auditPrompt } from "./preflight.mjs";
 import { THEMES } from "./themes.mjs";
 import { classSafeThemeDetail } from "./hybrid_prompt.mjs";
 import { decodeBlockMap } from "./cover_classify.mjs";
+import { regionalUrbanBlock, regionForCity, REGIONAL_PRESETS } from "./regional_presets.mjs";
 
-export { FULL_BLEED_CLAUSE };
+export { FULL_BLEED_CLAUSE, regionalUrbanBlock, regionForCity, REGIONAL_PRESETS };
 
 const NADIR_PREFIX =
   "Strict 90-degree vertical nadir satellite map illustration, flat top-down orthographic plan view looking straight down at the ground, zero 3D tilt, zero isometric projection. Exactly preserve the spatial layout, boundaries, and color regions of input_image_0.";
@@ -247,7 +248,7 @@ export const PROMPTS_BY_CLASS = {
  * promptClass comes from preflight (lib/preflight.mjs promptClassFor), never
  * from the job file, so the routing and the wording cannot disagree.
  */
-export function buildCellPrompt({ style, promptClass, mode, waterPctLabel, bridgesLabel = "no", hasVerifiedWater = false, hasMudflatWater = false, mudflatPctLabel = "", spatialAnchor = "" }) {
+export function buildCellPrompt({ style, promptClass, mode, waterPctLabel, bridgesLabel = "no", hasVerifiedWater = false, hasMudflatWater = false, mudflatPctLabel = "", spatialAnchor = "", city = "" }) {
   const table = PROMPTS_BY_CLASS[promptClass];
   if (!table) throw new Error(`Unknown prompt class: ${promptClass}`);
   const styleBase = table[style];
@@ -259,6 +260,8 @@ export function buildCellPrompt({ style, promptClass, mode, waterPctLabel, bridg
     ? `, including shallow bay water areas (${mudflatPctLabel || "present"}) which must also be painted as calm flat stylized deep-blue open water`
     : "";
   const anchor = spatialAnchor ? ` ${spatialAnchor.trim()}` : "";
+  const regionalBlock = regionalUrbanBlock(city);
+  const regionalSuffix = regionalBlock ? ` ${regionalBlock}` : "";
 
   if (promptClass === "FOREST") {
     const waterClause = hasVerifiedWater
@@ -270,7 +273,7 @@ export function buildCellPrompt({ style, promptClass, mode, waterPctLabel, bridg
     const body = hasVerifiedWater
       ? `${UNIFIED_WATER_RULE} ${UNIFIED_COASTAL_URBAN_FOREST_RULES}`
       : UNIFIED_URBAN_FOREST_RULES;
-    return `${styleBase}${anchor} ${body} Use input_image_1 ONLY for art style and palette. ${NADIR_SUFFIX} ${FULL_BLEED_CLAUSE}`;
+    return `${styleBase}${anchor} ${body}${regionalSuffix} Use input_image_1 ONLY for art style and palette. ${NADIR_SUFFIX} ${FULL_BLEED_CLAUSE}`;
   }
   if (promptClass === "WATER_ONLY") {
     const bridgeRule =
@@ -287,7 +290,7 @@ export function buildCellPrompt({ style, promptClass, mode, waterPctLabel, bridg
     ? " Preserve ONLY the real bridges, piers, or causeways explicitly visible in input_image_0."
     : "";
   const waterClause = ` CRITICAL: ${waterPctLabel} of input_image_0 is verified open water marked as blue rippled water bordered by a grey concrete seawall — keep all blue water areas 100% calm, empty, flat stylized water${mudflatNote} with ZERO structures inside.${bridgeRule}`;
-  return `${styleBase}${anchor}${waterClause} ${UNIFIED_WATER_RULE} ${UNIFIED_COASTAL_URBAN_FOREST_RULES} Use input_image_1 ONLY for style and palette. ${NADIR_SUFFIX} ${FULL_BLEED_CLAUSE}`;
+  return `${styleBase}${anchor}${waterClause} ${UNIFIED_WATER_RULE} ${UNIFIED_COASTAL_URBAN_FOREST_RULES}${regionalSuffix} Use input_image_1 ONLY for style and palette. ${NADIR_SUFFIX} ${FULL_BLEED_CLAUSE}`;
 }
 
 // Retry prefixes. Only the failing constraint is restated, never softened
@@ -339,9 +342,10 @@ export function buildAuditedCellPrompt({
   mudflatPctLabel = "",
   sourceCover = null,
   sourceWater = null,
+  city = "",
 }) {
   const spatialAnchor = describeSpatialAnchors({ sourceCover, sourceWater, promptClass });
-  const base = buildCellPrompt({ style, promptClass, mode, waterPctLabel, bridgesLabel, hasVerifiedWater, hasMudflatWater, mudflatPctLabel, spatialAnchor });
+  const base = buildCellPrompt({ style, promptClass, mode, waterPctLabel, bridgesLabel, hasVerifiedWater, hasMudflatWater, mudflatPctLabel, spatialAnchor, city });
   const detail = themePrompt ? classSafeThemeDetail({ themePrompt, promptClass }) : "";
   const prompt = detail ? base + " Style detail: " + detail : base;
   const audit = auditPrompt({ promptClass, prompt, bridgesOverWaterVerified });
