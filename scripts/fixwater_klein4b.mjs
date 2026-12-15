@@ -1002,13 +1002,13 @@ const allowWater = waterFractionVerified ? waterFraction >= WATER_FRACTION_MODE_
         ` ${gateOk ? "PASS" : "FAIL"}${lifted ? " (lifted)" : ""}` +
         (!gateOk && best.gateFailures?.length ? ` reasons=${best.gateFailures.join(",")}` : "")
       );
+      if (gateOk && coords && fs.existsSync(outPath)) {
+        renderedTileMap.set(`14/${coords.x}/${coords.y}`, fs.readFileSync(outPath));
+      }
     } catch (err) {
       failed++;
       results.push({ tileId: job.tileId, gateOk: false, transportError: err.message });
       console.error(`[FAIL] ${job.saveAs}: ${err.message}`);
-    }
-    if (gateOk && coords && fs.existsSync(outPath)) {
-      renderedTileMap.set(`14/${coords.x}/${coords.y}`, fs.readFileSync(outPath));
     }
   }
 }
