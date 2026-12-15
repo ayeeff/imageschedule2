@@ -1,0 +1,34 @@
+[
+  {
+    "city": "melbourne",
+    "style": "isometric",
+    "ref": "isometric_ref_16x9.jpg",
+    "satFile": "melbourne-z14-14785-10041-satellite-ref.jpg",
+    "tileId": "z14/14785/10041",
+    "saveAs": "melbourne-z14-14785-10041-isometric.jpg"
+  },
+  {
+    "city": "melbourne",
+    "style": "isometric",
+    "ref": "isometric_ref_16x9.jpg",
+    "satFile": "melbourne-z14-14792-10059-satellite-ref.jpg",
+    "tileId": "z14/14792/10059",
+    "saveAs": "melbourne-z14-14792-10059-isometric.jpg"
+  },
+  {
+    "city": "melbourne",
+    "style": "isometric",
+    "ref": "isometric_ref_16x9.jpg",
+    "satFile": "melbourne-z14-14801-10048-satellite-ref.jpg",
+    "tileId": "z14/14801/10048",
+    "saveAs": "melbourne-z14-14801-10048-isometric.jpg"
+  },
+  {
+    "city": "melbourne",
+    "style": "isometric",
+    "ref": "isometric_ref_16x9.jpg",
+    "satFile": "melbourne-z14-14806-10051-satellite-ref.jpg",
+    "tileId": "z14/14806/10051",
+    "saveAs": "melbourne-z14-14806-10051-isometric.jpg"
+  }
+]
