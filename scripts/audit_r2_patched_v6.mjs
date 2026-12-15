@@ -371,7 +371,7 @@ async function auditOneCity(s3, bucket, item, maxSample) {
       }
 
       for (const [z, x, y] of picked) {
-        if (waterTiles >= 3 && shallowWaterTiles >= 1 && forestTiles >= 3 && redBorderTiles >= 3) break;
+        if (sampled >= 12 && waterTiles >= 3 && shallowWaterTiles >= 1 && forestTiles >= 3 && redBorderTiles === 0) break;
         const [tile, maskTile] = await Promise.all([
           pm.getZxy(z, x, y),
           maskPm && shallowWaterTiles < 2 ? maskPm.getZxy(z, x, y).catch(() => null) : Promise.resolve(null),
@@ -405,7 +405,7 @@ async function auditOneCity(s3, bucket, item, maxSample) {
   }
 
   let status = "PASS";
-  if (redBorderTiles < 1) reasons.push("no-red-border-tiles");
+  if (redBorderTiles > 0) reasons.push(`has-red-border-tiles:${redBorderTiles}`);
   if (waterTiles === 0 && shallowWaterTiles === 0 && forestTiles === 0) {
     reasons.push("no-patched-water-or-forest-tiles");
   }
@@ -415,7 +415,7 @@ async function auditOneCity(s3, bucket, item, maxSample) {
     r === "missing-watermask-v2" ||
     r === "missing-forestmask-v2" ||
     r === "no-z14-or-maxzoom-tiles" ||
-    r === "no-red-border-tiles" ||
+    r.startsWith("has-red-border-tiles") ||
     r === "no-patched-water-or-forest-tiles"
   );
 
@@ -425,7 +425,6 @@ async function auditOneCity(s3, bucket, item, maxSample) {
     if (waterTiles < 3) reasons.push(`water-tiles:${waterTiles}<3`);
     if (shallowWaterTiles < 1) reasons.push(`shallow-water-tiles:${shallowWaterTiles}<1`);
     if (forestTiles < 3) reasons.push(`forest-tiles:${forestTiles}<3`);
-    if (redBorderTiles < 3) reasons.push(`red-border-tiles:${redBorderTiles}<3`);
     if (reasons.length > 0) status = "WARN";
   }
 
@@ -460,9 +459,9 @@ function buildMarkdownReport(summary) {
   lines.push("| Metric | Count |");
   lines.push("|---|---:|");
   lines.push(`| Audited cities (\`v6\` or \`sat+vec\`) | ${summary.totals.audited} |`);
-  lines.push(`| PASS (\`water>=3, shallow>=1, forest>=3, red>=3, masks\`) | ${summary.totals.pass} |`);
+  lines.push(`| PASS (\`water>=3, shallow>=1, forest>=3, red=0, masks\`) | ${summary.totals.pass} |`);
   lines.push(`| WARN (partial signal in sample) | ${summary.totals.warn} |`);
-  lines.push(`| FAIL (corrupt / missing masks / no red border / unpatched) | ${summary.totals.fail} |`);
+  lines.push(`| FAIL (corrupt / missing masks / has red border / unpatched) | ${summary.totals.fail} |`);
   lines.push(`| Missing \`v6\` with \`sat+vec\` (counted in FAIL) | ${summary.totals.missingV6WithVec} |`);
   lines.push(`| Missing \`v6\` without vector archive (info) | ${summary.totals.missingV6NoVec} |`);
   lines.push("");
