@@ -134,6 +134,32 @@ function computeSobelEdges(rgb, w, h) {
   return edge;
 }
 
+function fillWaterSpeckHoles(waterBin, size, maxHoleFrac = 0.015) {
+  const n = size * size;
+  const maxHolePx = Math.max(16, Math.round(n * maxHoleFrac));
+  const visited = new Uint8Array(n);
+  const q = new Int32Array(n);
+  for (let i = 0; i < n; i++) {
+    if (waterBin[i] || visited[i]) continue;
+    let head = 0, tail = 0;
+    q[tail++] = i;
+    visited[i] = 1;
+    let touchesBorder = false;
+    while (head < tail) {
+      const cur = q[head++];
+      const x = cur % size, y = (cur - x) / size;
+      if (x === 0 || y === 0 || x === size - 1 || y === size - 1) touchesBorder = true;
+      if (x > 0 && !waterBin[cur - 1] && !visited[cur - 1]) { visited[cur - 1] = 1; q[tail++] = cur - 1; }
+      if (x < size - 1 && !waterBin[cur + 1] && !visited[cur + 1]) { visited[cur + 1] = 1; q[tail++] = cur + 1; }
+      if (y > 0 && !waterBin[cur - size] && !visited[cur - size]) { visited[cur - size] = 1; q[tail++] = cur - size; }
+      if (y < size - 1 && !waterBin[cur + size] && !visited[cur + size]) { visited[cur + size] = 1; q[tail++] = cur + size; }
+    }
+    if (!touchesBorder && tail <= maxHolePx) {
+      for (let k = 0; k < tail; k++) waterBin[q[k]] = 1;
+    }
+  }
+}
+
 function sampleBlueRippledWater(gx, gy, shoreAlpha) {
   // Smooth low-frequency depth gradient (no repeating dotted stipples that trigger pool/dock framing)
   const depth = Math.min(1, Math.max(0, (shoreAlpha - 0.45) / 0.55));
@@ -501,7 +527,9 @@ for (const job of jobs) {
   ]);
   const urbanEdges = computeSobelEdges(cleanUrbanRgb, SIZE, SIZE);
 
-  // Pass 1: Style-Aligned blue rippled water + natural concrete seawall strip
+  if (waterPx > 0) fillWaterSpeckHoles(waterBin, SIZE);
+
+  // Pass 1: Style-Aligned smooth blue water + natural concrete seawall strip
   const wAlpha = waterPx > 0
     ? boxBlurAlpha(morph1D(morph1D(morph1D(waterBin, SIZE, 2, true), SIZE, 2, false), SIZE, 2, false), SIZE, 3)
     : null;
@@ -527,18 +555,15 @@ for (const job of jobs) {
     const wA = wAlpha ? wAlpha[i] : 0;
     const fA = fAlpha ? fAlpha[i] : 0;
     if (wA > 0.005) {
-      const k = 0.90 * wA;
+      // Overwrite 100% of water mask with smooth procedural water (zero raw boat/debris speck bleed-through)
+      const k = wA;
       const px = i % SIZE, py = (i - px) / SIZE;
       const gx = (coords.x * SIZE + px) * (1024 / SIZE);
       const gy = (coords.y * SIZE + py) * (1024 / SIZE);
       const [tR, tG, tB] = sampleBlueRippledWater(gx, gy, shoreAlpha ? shoreAlpha[i] : 1);
-      const smL = (0.299 * smoothRgb[p] + 0.587 * smoothRgb[p + 1] + 0.114 * smoothRgb[p + 2]) / 255;
-      const pxL = (0.299 * rgb[p] + 0.587 * rgb[p + 1] + 0.114 * rgb[p + 2]) / 255;
-      const relief = Math.max(-0.18, Math.min(0.18, (pxL - smL) * 0.9));
-      const wSc = 1 + relief;
-      out[p] = clampByte(cleanUrbanRgb[p] * (1 - k) + tR * wSc * k);
-      out[p + 1] = clampByte(cleanUrbanRgb[p + 1] * (1 - k) + tG * wSc * k);
-      out[p + 2] = clampByte(cleanUrbanRgb[p + 2] * (1 - k) + tB * wSc * k);
+      out[p] = clampByte(cleanUrbanRgb[p] * (1 - k) + tR * k);
+      out[p + 1] = clampByte(cleanUrbanRgb[p + 1] * (1 - k) + tG * k);
+      out[p + 2] = clampByte(cleanUrbanRgb[p + 2] * (1 - k) + tB * k);
     } else if (fA > 0.005) {
       const k = 0.72 * fA;
       const smL = (0.299 * smoothRgb[p] + 0.587 * smoothRgb[p + 1] + 0.114 * smoothRgb[p + 2]) / 255;

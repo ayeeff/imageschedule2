@@ -96,6 +96,39 @@ function joinList(items) {
   return `${items.slice(0, -1).join(", ")}, and ${items[items.length - 1]}`;
 }
 
+function detectSplitWaterPolygons(arr, grid, minFrac = 0.03) {
+  if (!arr || !grid || arr.length !== grid * grid) return [];
+  const n = grid * grid;
+  const minCells = Math.max(4, Math.round(n * minFrac));
+  const visited = new Uint8Array(n);
+  const q = new Int32Array(n);
+  const polys = [];
+  for (let i = 0; i < n; i++) {
+    if (arr[i] < 128 || visited[i]) continue;
+    let head = 0, tail = 0, sumX = 0, sumY = 0;
+    q[tail++] = i;
+    visited[i] = 1;
+    while (head < tail) {
+      const cur = q[head++];
+      const x = cur % grid, y = (cur - x) / grid;
+      sumX += x; sumY += y;
+      if (x > 0 && arr[cur - 1] >= 128 && !visited[cur - 1]) { visited[cur - 1] = 1; q[tail++] = cur - 1; }
+      if (x < grid - 1 && arr[cur + 1] >= 128 && !visited[cur + 1]) { visited[cur + 1] = 1; q[tail++] = cur + 1; }
+      if (y > 0 && arr[cur - grid] >= 128 && !visited[cur - grid]) { visited[cur - grid] = 1; q[tail++] = cur - grid; }
+      if (y < grid - 1 && arr[cur + grid] >= 128 && !visited[cur + grid]) { visited[cur + grid] = 1; q[tail++] = cur + grid; }
+    }
+    if (tail >= minCells) {
+      const cx = sumX / tail / grid;
+      const cy = sumY / tail / grid;
+      const v = cy < 0.5 ? "upper" : "lower";
+      const h = cx < 0.5 ? "left" : "right";
+      polys.push({ area: tail / n, label: `${v}-${h}` });
+    }
+  }
+  polys.sort((a, b) => b.area - a.area);
+  return polys;
+}
+
 export function describeSpatialAnchors({ sourceCover = null, sourceWater = null, promptClass = "LAND" } = {}) {
   if (promptClass === "WATER_ONLY" || promptClass === "WATER_STYLE") {
     const wArr = sourceWater && sourceWater.water ? decodeBlockMap(sourceWater.water) : null;
@@ -103,18 +136,25 @@ export function describeSpatialAnchors({ sourceCover = null, sourceWater = null,
     const q = wArr && wGrid ? quadrantMeans(wArr, wGrid, (v) => v >= 128) : null;
     const region = q ? formatQuadrantRegion(q.ul, q.ur, q.ll, q.lr, 0.30) : "";
     const edges = wArr && wGrid ? detectWaterEdges(wArr, wGrid) : [];
+    const polys = wArr && wGrid ? detectSplitWaterPolygons(wArr, wGrid) : [];
+    const splitLabels = [...new Set(polys.slice(0, 3).map((p) => p.label))];
+    const splitPhrase = polys.length >= 2 && splitLabels.length >= 2
+      ? (promptClass === "WATER_ONLY"
+        ? ` Both the ${joinList(splitLabels)} blue water sections are completely open, unobstructed, calm empty blue water.`
+        : ` Both the ${joinList(splitLabels)} blue bay sections on either side of the causeway or bridge are completely open, unobstructed blue water with zero trees, zero islands, and zero land.`)
+      : "";
     const edgePhrase = edges.length > 0
       ? (promptClass === "WATER_ONLY"
         ? ` Open blue water extends uninterrupted off the ${joinList(edges)} ${edges.length === 1 ? "edge" : "edges"} of the frame with no framing borders or enclosures along ${edges.length === 1 ? "that edge" : "those edges"}.`
         : ` Open blue water extends uninterrupted off the ${joinList(edges)} ${edges.length === 1 ? "edge" : "edges"} of the frame with no piers, seawalls, docks, jetties, or borders framing ${edges.length === 1 ? "that edge" : "those edges"}.`)
       : "";
-    if (!region && !edgePhrase) return "";
+    if (!region && !edgePhrase && !splitPhrase) return "";
     const base = region
       ? (promptClass === "WATER_ONLY"
         ? ` The ${region} is deep blue open water — keep it 100% calm and empty.`
         : ` The ${region} is deep blue open water — snap coastal edges cleanly to the concrete seawall shoreline and keep land strictly on the non-water side.`)
       : "";
-    return `${base}${edgePhrase}`;
+    return `${base}${splitPhrase}${edgePhrase}`;
   }
   const cArr = sourceCover && sourceCover.kinds ? decodeBlockMap(sourceCover.kinds) : null;
   const cGrid = sourceCover && sourceCover.grid ? Number(sourceCover.grid) : 0;
