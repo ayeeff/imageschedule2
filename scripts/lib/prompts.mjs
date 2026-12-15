@@ -14,67 +14,135 @@
 import { FULL_BLEED_CLAUSE, auditPrompt } from "./preflight.mjs";
 import { THEMES } from "./themes.mjs";
 import { classSafeThemeDetail } from "./hybrid_prompt.mjs";
+import { decodeBlockMap } from "./cover_classify.mjs";
 
 export { FULL_BLEED_CLAUSE };
 
+const NADIR_PREFIX =
+  "Strict 90-degree top-down nadir orthographic game map illustration, directly preserving the exact layout, footprints, and boundaries of input_image_0.";
+
+const NADIR_SUFFIX =
+  "Clean 2D hand-drawn line art, flat cel-shaded colors, no tilt, no isometric perspective.";
+
 const NO_RED_LINE_CLAUSE =
-  "CRITICAL: The bright red outline in input_image_0 is ONLY an invisible editing mask guide — NEVER include, draw, or leave ANY red line, red outline, red border, red curb, or red stroke in the final output image; completely erase all red pixels into seamless natural ground or foliage.";
+  "CRITICAL: The red boundary line in input_image_0 is ONLY an invisible mask guide — NEVER draw or leave any red line, red outline, red curb, or red stroke in the final image; completely erase all red pixels into seamless natural ground, shoreline, or foliage.";
+
+function formatQuadrantRegion(ul, ur, ll, lr, minFrac = 0.35) {
+  const hasUL = ul >= minFrac, hasUR = ur >= minFrac, hasLL = ll >= minFrac, hasLR = lr >= minFrac;
+  const count = (hasUL ? 1 : 0) + (hasUR ? 1 : 0) + (hasLL ? 1 : 0) + (hasLR ? 1 : 0);
+  if (count === 0) return "";
+  if (count === 4) return "entire frame";
+  if (hasUL && hasLL && !hasUR && !hasLR) return "entire left half";
+  if (hasUR && hasLR && !hasUL && !hasLL) return "entire right half";
+  if (hasUL && hasUR && !hasLL && !hasLR) return "entire top half";
+  if (hasLL && hasLR && !hasUL && !hasUR) return "entire bottom half";
+  const parts = [];
+  if (hasUL) parts.push("upper-left");
+  if (hasUR) parts.push("upper-right");
+  if (hasLL) parts.push("lower-left");
+  if (hasLR) parts.push("lower-right");
+  return parts.join(" and ");
+}
+
+function quadrantMeans(arr, grid, predicate) {
+  if (!arr || !grid || arr.length !== grid * grid) return null;
+  const half = grid / 2;
+  let ul = 0, ur = 0, ll = 0, lr = 0;
+  let nUL = 0, nUR = 0, nLL = 0, nLR = 0;
+  for (let y = 0; y < grid; y++) {
+    for (let x = 0; x < grid; x++) {
+      const hit = predicate(arr[y * grid + x]) ? 1 : 0;
+      if (y < half) {
+        if (x < half) { ul += hit; nUL++; } else { ur += hit; nUR++; }
+      } else {
+        if (x < half) { ll += hit; nLL++; } else { lr += hit; nLR++; }
+      }
+    }
+  }
+  return {
+    ul: nUL ? ul / nUL : 0,
+    ur: nUR ? ur / nUR : 0,
+    ll: nLL ? ll / nLL : 0,
+    lr: nLR ? lr / nLR : 0,
+  };
+}
+
+export function describeSpatialAnchors({ sourceCover = null, sourceWater = null, promptClass = "LAND" } = {}) {
+  if (promptClass === "WATER_ONLY" || promptClass === "WATER_STYLE") {
+    const wArr = sourceWater && sourceWater.water ? decodeBlockMap(sourceWater.water) : null;
+    const wGrid = sourceWater && sourceWater.grid ? Number(sourceWater.grid) : 0;
+    const q = wArr && wGrid ? quadrantMeans(wArr, wGrid, (v) => v >= 128) : null;
+    const region = q ? formatQuadrantRegion(q.ul, q.ur, q.ll, q.lr, 0.30) : "";
+    if (!region) return "";
+    return promptClass === "WATER_ONLY"
+      ? ` The ${region} is deep blue open water — keep it 100% calm and empty.`
+      : ` The ${region} is deep blue open water — snap coastal edges cleanly to the red shoreline boundary and keep land strictly on the non-water side.`;
+  }
+  const cArr = sourceCover && sourceCover.kinds ? decodeBlockMap(sourceCover.kinds) : null;
+  const cGrid = sourceCover && sourceCover.grid ? Number(sourceCover.grid) : 0;
+  const q = cArr && cGrid ? quadrantMeans(cArr, cGrid, (v) => v === 2) : null;
+  const region = q ? formatQuadrantRegion(q.ul, q.ur, q.ll, q.lr, 0.35) : "";
+  if (!region) return "";
+  return promptClass === "FOREST"
+    ? ` The ${region} green region is an unbroken, dense wild forest canopy with zero structures.`
+    : ` The ${region} green region is an unbroken, dense wild forest canopy with zero roads and zero buildings; keep urban footprints strictly outside the red forest boundary.`;
+}
 
 export const WATER_STYLE_PROMPTS = {
   isometric:
-    "Transform input_image_0 (aerial satellite map tile) into the exact Isometric / SimCity 3D pixel-art style of input_image_1: crisp dark outlines, sunlit pixel-art building blocks, clean street grids, compact towers and houses matching the satellite layout, calm sandy-beige roads, green parks, and calm uniform teal-blue open water.",
+    `${NADIR_PREFIX} Match the SimCity pixel-art palette and crisp dark ink outlines of input_image_1: sunlit flat rooftops, clean street grids matching input_image_0, sandy-beige roads, green parks, and calm uniform teal-blue open water.`,
   studioghibli:
-    "Transform input_image_0 (aerial satellite map tile) into the exact hand-drawn Studio Ghibli pixel-art and cel-shaded architectural style of input_image_1: dark slate-teal outlines (#1e313d), sunlit cream-white stucco walls (#f5f2e1), mossy meadow-green and mint-teal rooftops, occasional terracotta roofs (#cc6b47), calm sandy-beige roads (#d6b68b), and calm uniform mint-teal water (#4db3a2).",
+    `${NADIR_PREFIX} Match the hand-drawn Studio Ghibli cel-shaded palette of input_image_1: dark slate-teal outlines (#1e313d), cream-white stucco (#f5f2e1), mossy meadow-green and terracotta rooftops (#cc6b47), sandy-beige roads (#d6b68b), and calm mint-teal open water (#4db3a2).`,
   cyberpunk:
-    "Transform input_image_0 (aerial satellite map tile) into the exact Cyberpunk Night City 3D pixel-art style of input_image_1 under even, glare-free overcast twilight: slate-blue and gunmetal megabuildings (#3b4c5e, #54687a), crisp dark outlines (#18212b), vibrant neon cyan (#00e5ff), hot magenta (#ff3385) and warm amber (#ffaa2b) signs and lit windows, dark asphalt roads (#2f3844), and calm deep steel-teal open water (#2b5769). NO sun glare, NO bloom.",
+    `${NADIR_PREFIX} Match the glare-free twilight Cyberpunk pixel-art palette of input_image_1: slate-blue and gunmetal rooftops (#3b4c5e, #54687a), dark outlines (#18212b), subtle cyan (#00e5ff), magenta (#ff3385), and amber (#ffaa2b) accents, dark asphalt roads (#2f3844), and calm deep steel-teal open water (#2b5769).`,
   sinosphere:
-    "Transform input_image_0 (aerial satellite map tile) into the exact East Asian Sinosphere 3D pixel-art style of input_image_1 in bright warm golden-hour sunlight: sweeping upturned dark-slate tiled eaves, lapis-teal and imperial-gold glazed pagoda roofs, sunlit cedar timber shopfronts, vermilion columns, warm amber and crimson lanterns, coastal pines, pink sakura trees, and clear jade-teal open water (#327e7c).",
+    `${NADIR_PREFIX} Match the bright daylight East Asian Sinosphere cel-shaded palette of input_image_1: crisp dark-slate tiled roofs, lapis-teal and imperial-gold glazed roofs, warm stone streets, coastal pines, small sakura accents, and clear jade-teal open water (#327e7c).`,
   rainforest:
-    "Transform input_image_0 (aerial satellite map tile) into the exact overgrown rainforest solarpunk anime 3D pixel-art style of input_image_1: warm cedar and teak timber buildings, terracotta gabled roofs, lush cascading emerald vines, dense tropical canopy with coral-red blossoms, warm stone alleys, and calm uniform turquoise-jade open water.",
+    `${NADIR_PREFIX} Match the tropical solarpunk cel-shaded palette of input_image_1: warm timber and terracotta roofs, lush emerald vines, dense tropical canopy with coral-red blossoms, warm stone paths, and calm uniform turquoise-jade open water.`,
 };
 
 // Pure open-sea / >=70% water prompts: ZERO urban/building/tower/house/street-grid
 // words so FLUX never invents an island on open harbour (section 15 rule 13).
 export const WATER_ONLY_PROMPTS = {
   isometric:
-    "Transform input_image_0 (aerial satellite map tile of calm open sea and coastline) into the exact Isometric / SimCity cel-shaded pixel-art style of input_image_1: crisp dark ink outlines, calm uniform teal-blue open water, and stylized coastal land/shorelines matching ONLY the real land visible in input_image_0.",
+    `${NADIR_PREFIX} Match the cel-shaded pixel-art palette of input_image_1: crisp dark ink outlines, calm uniform teal-blue open water, and stylized coastal shorelines matching ONLY the real land visible in input_image_0.`,
   studioghibli:
-    "Transform input_image_0 (aerial satellite map tile of calm open sea and coastline) into the exact hand-drawn Studio Ghibli cel-shaded pixel-art style of input_image_1: dark slate-teal outlines (#1e313d), calm uniform mint-teal water (#4db3a2), and stylized coastal shorelines matching ONLY the real land visible in input_image_0.",
+    `${NADIR_PREFIX} Match the hand-drawn Studio Ghibli cel-shaded palette of input_image_1: dark slate-teal outlines (#1e313d), calm uniform mint-teal water (#4db3a2), and stylized coastal shorelines matching ONLY the real land visible in input_image_0.`,
   cyberpunk:
-    "Transform input_image_0 (aerial satellite map tile of calm open sea and coastline) into the exact bright-twilight Cyberpunk cel-shaded style of input_image_1: crisp dark outlines (#18212b), calm deep steel-teal open water (#2b5769), and stylized coastal shorelines matching ONLY the real land visible in input_image_0.",
+    `${NADIR_PREFIX} Match the twilight Cyberpunk cel-shaded palette of input_image_1: crisp dark outlines (#18212b), calm deep steel-teal open water (#2b5769), and stylized coastal shorelines matching ONLY the real land visible in input_image_0.`,
   sinosphere:
-    "Transform input_image_0 (aerial satellite map tile of calm open sea and coastline) into the exact golden-hour East Asian Sinosphere cel-shaded style of input_image_1: crisp dark outlines, clear jade-teal open water (#327e7c), and stylized coastal shorelines matching ONLY the real land visible in input_image_0.",
+    `${NADIR_PREFIX} Match the bright daylight East Asian Sinosphere cel-shaded palette of input_image_1: crisp dark outlines, clear jade-teal open water (#327e7c), and stylized coastal shorelines matching ONLY the real land visible in input_image_0.`,
   rainforest:
-    "Transform input_image_0 (aerial satellite map tile of calm open sea and coastline) into the exact tropical anime cel-shaded style of input_image_1: crisp dark outlines, calm uniform turquoise-jade open water, and stylized coastal shorelines matching ONLY the real land visible in input_image_0.",
+    `${NADIR_PREFIX} Match the tropical cel-shaded palette of input_image_1: crisp dark outlines, calm uniform turquoise-jade open water, and stylized coastal shorelines matching ONLY the real land visible in input_image_0.`,
 };
 
 // Pure inland urban/land prompts: ZERO water/ocean/sea/reservoir words so FLUX
 // never paints teal patches onto dark mountain shadows (section 15 rule 6).
 export const LAND_STYLE_PROMPTS = {
   isometric:
-    "Transform input_image_0 (aerial satellite map tile) into the exact Isometric / SimCity 3D pixel-art style of input_image_1: crisp dark ink outlines, sunlit pixel-art building blocks, clean street grids, compact towers and houses matching the satellite layout, calm sandy-beige roads, lush green parks, and dense layered emerald forested hills.",
+    `${NADIR_PREFIX} Match the SimCity pixel-art palette and crisp dark ink outlines of input_image_1: sunlit flat rooftops, clean street grids matching input_image_0, sandy-beige roads, green parks, and dense emerald forested hills.`,
   studioghibli:
-    "Transform input_image_0 (aerial satellite map tile) into the exact hand-drawn Studio Ghibli pixel-art and cel-shaded architectural style of input_image_1: dark slate-teal outlines (#1e313d), sunlit cream-white stucco walls (#f5f2e1), mossy meadow-green and mint-teal rooftops, terracotta roofs (#cc6b47), calm sandy-beige roads (#d6b68b), and lush green forested hills.",
+    `${NADIR_PREFIX} Match the hand-drawn Studio Ghibli cel-shaded palette of input_image_1: dark slate-teal outlines (#1e313d), cream-white stucco (#f5f2e1), mossy meadow-green and terracotta rooftops (#cc6b47), sandy-beige roads (#d6b68b), and lush green forested hills.`,
   cyberpunk:
-    "Transform input_image_0 (aerial satellite map tile) into the exact bright-twilight Cyberpunk 3D pixel-art style of input_image_1: slate-blue and gunmetal megabuildings (#3b4c5e, #54687a), crisp dark outlines (#18212b), subtle neon cyan (#00e5ff), magenta (#ff3385) and amber (#ffaa2b) signs and lit windows, dark asphalt roads (#2f3844), and cool slate-teal forested hills (#2a4c54, #34585c).",
+    `${NADIR_PREFIX} Match the bright-twilight Cyberpunk pixel-art palette of input_image_1: slate-blue and gunmetal rooftops (#3b4c5e, #54687a), crisp dark outlines (#18212b), subtle cyan (#00e5ff), magenta (#ff3385), and amber (#ffaa2b) accents, dark asphalt roads (#2f3844), and cool slate-teal forested hills (#2a4c54, #34585c).`,
   sinosphere:
-    "Transform input_image_0 (aerial satellite map tile) into the exact East Asian Sinosphere 3D pixel-art style of input_image_1 in even bright daylight: upturned dark-slate tiled eaves, jade-teal and imperial-gold glazed roofs, sunlit cedar timber walls, light stone avenues, sculpted pines, pink sakura trees, and lush jade-green forested slopes.",
+    `${NADIR_PREFIX} Match the bright daylight East Asian Sinosphere cel-shaded palette of input_image_1: dark-slate tiled roofs, jade-teal and imperial-gold glazed roofs, warm stone avenues, sculpted pines, small sakura accents, and lush jade-green forested slopes.`,
   rainforest:
-    "Transform input_image_0 (aerial satellite map tile) into the exact overgrown rainforest solarpunk anime 3D pixel-art style of input_image_1: warm cedar timber buildings, terracotta gabled roofs, cascading emerald vines, dense tropical canopy with coral-red blossoms, and warm stone alleys.",
+    `${NADIR_PREFIX} Match the overgrown tropical solarpunk cel-shaded palette of input_image_1: warm timber and terracotta roofs, cascading emerald vines, dense tropical canopy with coral-red blossoms, and warm stone alleys.`,
 };
 
 // Pure forest/mountain prompts: ZERO building words AND ZERO water words.
 export const FOREST_STYLE_PROMPTS = {
   isometric:
-    "Transform input_image_0 (aerial satellite map tile of natural forested hills and mountains) into the exact cel-shaded isometric pixel-art foliage style of input_image_1: crisp dark ink outlines, dense layered dark-green and emerald tree canopies, contoured ridges, shaded wooded valleys, natural rock outcrops, and thin mountain trails.",
+    `${NADIR_PREFIX} Match the cel-shaded foliage palette of input_image_1: crisp dark ink outlines, dense layered dark-green and emerald tree canopies, contoured ridges, shaded wooded valleys, natural rock outcrops, and thin mountain trails.`,
   studioghibli:
-    "Transform input_image_0 (aerial satellite map tile of natural forested hills and mountains) into the exact hand-drawn Studio Ghibli foliage style of input_image_1: crisp slate-teal outlines, lush sunlit meadow-green and deep-pine tree canopies, grassy clearings, wooded ridges, and winding mountain paths.",
+    `${NADIR_PREFIX} Match the hand-drawn Studio Ghibli foliage palette of input_image_1: crisp slate-teal outlines, lush sunlit meadow-green and deep-pine tree canopies, grassy clearings, wooded ridges, and winding mountain paths.`,
   cyberpunk:
-    "Transform input_image_0 (aerial satellite map tile of natural forested hills and mountains) into the exact bright-twilight cel-shaded foliage style of input_image_1: crisp dark outlines (#18212b), layered cool slate-teal and muted pine-teal tree canopies (#2a4c54, #34585c), contoured ridges, and wooded valleys.",
+    `${NADIR_PREFIX} Match the twilight cel-shaded foliage palette of input_image_1: crisp dark outlines (#18212b), layered cool slate-teal and muted pine-teal tree canopies (#2a4c54, #34585c), contoured ridges, and wooded valleys.`,
   sinosphere:
-    "Transform input_image_0 (aerial satellite map tile of natural forested hills and mountains) into the exact even-daylight East Asian cel-shaded foliage style of input_image_1: crisp dark outlines, layered lush jade-green and pine tree canopies, shaded green valleys, and occasional pink sakura trees.",
+    `${NADIR_PREFIX} Match the bright daylight East Asian cel-shaded foliage palette of input_image_1: crisp dark outlines, layered lush jade-green and pine tree canopies, shaded green valleys, and occasional small sakura accents.`,
   rainforest:
-    "Transform input_image_0 (aerial satellite map tile of natural forested hills and mountains) into the exact even-daylight tropical anime cel-shaded jungle canopy style of input_image_1: crisp dark outlines, dense layered sunlit emerald-green tree canopies with tiny coral-red blossoms, mossy ridges, and wooded valleys.",
+    `${NADIR_PREFIX} Match the bright daylight tropical jungle canopy palette of input_image_1: crisp dark outlines, dense layered sunlit emerald-green tree canopies with tiny coral-red blossoms, mossy ridges, and wooded valleys.`,
 };
 
 export const PROMPTS_BY_CLASS = {
@@ -89,7 +157,7 @@ export const PROMPTS_BY_CLASS = {
  * promptClass comes from preflight (lib/preflight.mjs promptClassFor), never
  * from the job file, so the routing and the wording cannot disagree.
  */
-export function buildCellPrompt({ style, promptClass, mode, waterPctLabel, bridgesLabel = "no", hasVerifiedWater = false, hasMudflatWater = false, mudflatPctLabel = "" }) {
+export function buildCellPrompt({ style, promptClass, mode, waterPctLabel, bridgesLabel = "no", hasVerifiedWater = false, hasMudflatWater = false, mudflatPctLabel = "", spatialAnchor = "" }) {
   const table = PROMPTS_BY_CLASS[promptClass];
   if (!table) throw new Error(`Unknown prompt class: ${promptClass}`);
   const styleBase = table[style];
@@ -100,18 +168,16 @@ export function buildCellPrompt({ style, promptClass, mode, waterPctLabel, bridg
   const mudflatNote = hasMudflatWater
     ? `, including shallow bay water areas (${mudflatPctLabel || "present"}) which must also be painted as calm flat stylized deep-blue open water`
     : "";
+  const anchor = spatialAnchor ? ` ${spatialAnchor.trim()}` : "";
 
   if (promptClass === "FOREST") {
-    // A forest cell with verified water keeps the forest wording - it is what
-    // keeps buildings off the tile - and gains the measured water clause, the
-    // only water wording W5 allows in a FOREST prompt.
     const waterClause = hasVerifiedWater
       ? ` CRITICAL: ${waterPctLabel} of input_image_0 is verified open water, clearly marked in blue inside the red outline — replace it with ONLY calm, empty, flat stylized water${mudflatNote}, erase the red line, and put NO structures on it.${bridgeKeep}`
       : "";
-    return `${styleBase} Follow input_image_0 strictly: keep the terrain inside the forest red outline faithful to input_image_0 — preserve the exact ridges, paths, clearings, shadows, and tree cover in the same positions, erase the red line cleanly into natural greenery, and draw ZERO buildings, courtyards, or roads inside the forest red outline or within 20m. Use input_image_1 ONLY for tree linework and foliage palette.${waterClause} ${NO_RED_LINE_CLAUSE} ${FULL_BLEED_CLAUSE}`;
+    return `${styleBase}${anchor} Follow input_image_0 strictly: keep the terrain inside the forest red outline faithful to input_image_0 — preserve the exact ridges, paths, clearings, shadows, and tree cover in the same positions, erase the red line cleanly into natural greenery, and draw ZERO buildings, courtyards, or roads inside the forest red outline or within 20m. Use input_image_1 ONLY for tree linework and foliage palette.${waterClause} ${NADIR_SUFFIX} ${NO_RED_LINE_CLAUSE} ${FULL_BLEED_CLAUSE}`;
   }
   if (promptClass === "LAND") {
-    return `${styleBase} Follow input_image_0 strictly for geography: keep every road, intersection, park, hillside ridge, and city block in the exact same position and orientation. Keep the terrain inside the forest red outline faithful to input_image_0 — preserve the exact ridges, paths, clearings, shadows, and tree cover in the same positions, erase the red line cleanly into natural greenery, and draw ZERO buildings, courtyards, or roads inside the forest red outline or within 20m. Use input_image_1 ONLY for art style, linework, and palette; NEVER copy its layout or landmarks. ${NO_RED_LINE_CLAUSE} ${FULL_BLEED_CLAUSE}`;
+    return `${styleBase}${anchor} The red boundary line marks the exact edge where the wild forest meets the town: keep the terrain inside the green forest region unbroken and faithful to input_image_0 (exact ridges, paths, clearings, and tree cover; ZERO roads, ZERO buildings inside or within 20m). Outside the forest boundary, match every road, intersection, park, and building footprint of input_image_0. Use input_image_1 ONLY for art style and palette. ${NADIR_SUFFIX} ${NO_RED_LINE_CLAUSE} ${FULL_BLEED_CLAUSE}`;
   }
   if (promptClass === "WATER_ONLY") {
     const bridgeRule =
@@ -121,14 +187,14 @@ export function buildCellPrompt({ style, promptClass, mode, waterPctLabel, bridg
     const mudflatSentence = hasMudflatWater
       ? ` Shallow bay water areas (${mudflatPctLabel || "present"}) are calm open water — render them as flat empty stylized water with zero structures.`
       : "";
-    return `${styleBase} CRITICAL: ${waterPctLabel} of input_image_0 is verified open water marked in blue inside the red outline — keep all water areas 100% calm, empty, flat stylized water with zero structures inside or within 20m, and erase the red line cleanly into natural shoreline.${mudflatSentence} ${bridgeRule} Use input_image_1 ONLY for palette and ink style; NEVER copy its layout or geometry. ${NO_RED_LINE_CLAUSE} ${FULL_BLEED_CLAUSE}`;
+    return `${styleBase}${anchor} CRITICAL: ${waterPctLabel} of input_image_0 is verified open water marked in blue inside the red shoreline boundary — keep all water areas 100% calm, empty, flat stylized water with zero structures inside or within 20m, and erase the red line cleanly into natural shoreline.${mudflatSentence} ${bridgeRule} Use input_image_1 ONLY for palette and ink style; NEVER copy its layout or geometry. ${NADIR_SUFFIX} ${NO_RED_LINE_CLAUSE} ${FULL_BLEED_CLAUSE}`;
   }
   // WATER_STYLE - coastal / mixed, water present but land dominates.
   const bridgeRule = bridgesLabel === "yes"
     ? " Preserve ONLY the real bridges, piers, or causeways explicitly visible in input_image_0."
     : "";
-  const waterClause = ` CRITICAL: ${waterPctLabel} of input_image_0 is verified open water marked in blue inside the red outline — keep all blue water areas 100% calm, empty, flat stylized water${mudflatNote} with ZERO structures inside or within 20m.${bridgeRule}`;
-  return `${styleBase}${waterClause} Keep the terrain inside any forest red outline faithful to input_image_0 (exact ridges, paths, clearings, and tree cover; ZERO structures inside or within 20m). Follow input_image_0 strictly for every coastline, road, and block position; erase all red lines cleanly. Use input_image_1 ONLY for style and palette. ${NO_RED_LINE_CLAUSE} ${FULL_BLEED_CLAUSE}`;
+  const waterClause = ` CRITICAL: ${waterPctLabel} of input_image_0 is verified open water marked in blue inside the red shoreline boundary — keep all blue water areas 100% calm, empty, flat stylized water${mudflatNote} with ZERO structures inside or within 20m.${bridgeRule}`;
+  return `${styleBase}${anchor}${waterClause} The red shoreline boundary marks the exact coastal edge separating open water from land. Keep any green forest region faithful to input_image_0 (exact ridges, paths, clearings, and tree cover; ZERO structures inside or within 20m). Match the exact coastline, road grid, and building footprints of input_image_0. Use input_image_1 ONLY for style and palette. ${NADIR_SUFFIX} ${NO_RED_LINE_CLAUSE} ${FULL_BLEED_CLAUSE}`;
 }
 
 // Retry prefixes. Only the failing constraint is restated, never softened
@@ -178,8 +244,11 @@ export function buildAuditedCellPrompt({
   hasVerifiedWater = false,
   hasMudflatWater = false,
   mudflatPctLabel = "",
+  sourceCover = null,
+  sourceWater = null,
 }) {
-  const base = buildCellPrompt({ style, promptClass, mode, waterPctLabel, bridgesLabel, hasVerifiedWater, hasMudflatWater, mudflatPctLabel });
+  const spatialAnchor = describeSpatialAnchors({ sourceCover, sourceWater, promptClass });
+  const base = buildCellPrompt({ style, promptClass, mode, waterPctLabel, bridgesLabel, hasVerifiedWater, hasMudflatWater, mudflatPctLabel, spatialAnchor });
   const detail = themePrompt ? classSafeThemeDetail({ themePrompt, promptClass }) : "";
   const prompt = detail ? base + " Style detail: " + detail : base;
   const audit = auditPrompt({ promptClass, prompt, bridgesOverWaterVerified });

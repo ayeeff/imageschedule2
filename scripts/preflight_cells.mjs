@@ -368,6 +368,8 @@ for (const job of jobs) {
     hasVerifiedWater: waterFractionVerified === true && waterFraction > 0,
     hasMudflatWater,
     mudflatPctLabel,
+    sourceCover,
+    sourceWater,
   });
   const prompt = builtPrompt.prompt;
 

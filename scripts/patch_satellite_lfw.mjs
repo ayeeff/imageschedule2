@@ -453,10 +453,14 @@ for (const job of jobs) {
       out[p + 2] = clampByte(rgb[p + 2] * (1 - k) + tB * wSc * k);
     } else if (fA > 0.005) {
       const k = 0.62 * fA;
+      const px = i % SIZE, py = (i - px) / SIZE;
+      const gx = (coords.x * SIZE + px) * (1024 / SIZE);
+      const gy = (coords.y * SIZE + py) * (1024 / SIZE);
       const smL = (0.299 * smoothRgb[p] + 0.587 * smoothRgb[p + 1] + 0.114 * smoothRgb[p + 2]) / 255;
       const pxL = (0.299 * rgb[p] + 0.587 * rgb[p + 1] + 0.114 * rgb[p + 2]) / 255;
       const detail = (pxL - smL) * 1.15;
-      const fScale = Math.max(0.75, Math.min(1.25, 0.96 + 0.16 * smL + detail));
+      const leafSpeckle = Math.sin(gx * 0.37 + gy * 0.29) * Math.cos(gx * 0.23 - gy * 0.41) * 0.09;
+      const fScale = Math.max(0.75, Math.min(1.25, 0.96 + 0.16 * smL + detail + leafSpeckle));
       out[p] = clampByte(rgb[p] * (1 - k) + GENERIC_FOREST_RGB[0] * fScale * k);
       out[p + 1] = clampByte(rgb[p + 1] * (1 - k) + GENERIC_FOREST_RGB[1] * fScale * k);
       out[p + 2] = clampByte(rgb[p + 2] * (1 - k) + GENERIC_FOREST_RGB[2] * fScale * k);
