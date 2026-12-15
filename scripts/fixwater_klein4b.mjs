@@ -15,7 +15,7 @@ import {
   measureWaterDisplacement,
   structBlocks,
 } from "./lib/cover_classify.mjs";
-import { GATE_LIMITS, evaluateRenderGates, measureRedGuideResidue } from "./lib/render_gates.mjs";
+import { GATE_LIMITS, evaluateRenderGates, measureRedGuideResidue, rendererFixableFailures } from "./lib/render_gates.mjs";
 import { markVerifiedWater, markVerifiedWaterEnhance } from "./lib/water_mark_input.mjs";
 import { preconditionSatInput } from "./lib/input_precondition.mjs";
 import {
@@ -781,8 +781,17 @@ const allowWater = waterFractionVerified ? waterFraction >= WATER_FRACTION_MODE_
         // Carried into the next attempt's prefix so the retry restates the
         // failure it is being paid to fix.
         lastFailures = [...gates.failures, ...(waterPolicy.failures || [])];
-        if (!ok && gTry < MAX_GATE_ATTEMPTS) {
-          console.log(`  [retry] ${job.saveAs} attempt ${gTry} failed (${lastFailures.join(",")}) - the next attempt restates that constraint`);
+        // A water cell cannot be gate-clean in-process: visual inspection is a
+        // human sign-off, and it also holds rendererGateOk false. Stop sampling
+        // as soon as nothing else is outstanding; gateOk stays false, so the
+        // tile is not promoted until a person has looked at it.
+        const outstanding = rendererFixableFailures(lastFailures);
+        if (!ok && gTry < MAX_GATE_ATTEMPTS && outstanding.length > 0) {
+          console.log(`  [retry] ${job.saveAs} attempt ${gTry} failed (${outstanding.join(",")}) - the next attempt restates that constraint`);
+        }
+        if (outstanding.length === 0) {
+          gateOk = ok;
+          break;
         }
         const score = cSat - Math.max(0, cRef)
           - ((isForest || isHeavyWater) ? Math.max(0, genCover.builtFrac - satCover.builtFrac) * 2 : 0)

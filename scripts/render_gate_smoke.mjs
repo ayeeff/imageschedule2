@@ -15,7 +15,7 @@ import {
   KIND_WATER,
   measureWaterDisplacement,
 } from "./lib/cover_classify.mjs";
-import { GATE_LIMITS, evaluateRenderGates } from "./lib/render_gates.mjs";
+import { GATE_LIMITS, evaluateRenderGates, rendererFixableFailures } from "./lib/render_gates.mjs";
 import { retryPrefix } from "./lib/prompts.mjs";
 
 const GRID = 64;
@@ -201,6 +201,30 @@ function gateCase(compare, over = {}) {
   // G18 outranks the others when both fire, so the water loss is named.
   const both = retryPrefix({ promptClass: "COASTAL", failures: ["G11-built-on-water:0.3>0.25", "G18-deep-dropped-water:0.2>0.1"] });
   ok("retry: G18 outranks G11 when both fire", both === g18, both);
+}
+
+// ---------------------------------------------------------------------------
+// 4. Human-only failures do not consume paid retries
+// ---------------------------------------------------------------------------
+
+{
+  eq("retry-budget: a clean cell has nothing left", rendererFixableFailures([]).length, 0);
+  eq("retry-budget: visual-inspection alone is human-only", rendererFixableFailures(["visual-inspection"]).length, 0);
+  eq(
+    "retry-budget: rendererGateOk caused by it is human-only too",
+    rendererFixableFailures(["visual-inspection", "rendererGateOk"]).length,
+    0,
+  );
+  const real = rendererFixableFailures(["visual-inspection", "G18-deep-dropped-water:0.204>0.1"]);
+  eq("retry-budget: a real failure still buys a retry", real.length, 1);
+  ok("retry-budget: the real failure is named", real[0].startsWith("G18"), JSON.stringify(real));
+  // The water policy reports rendererGateOk because of the human flag; that must
+  // not read as a render defect either.
+  eq(
+    "retry-budget: water-policy aggregate is human-only",
+    rendererFixableFailures(["rendererGateOk", "visual-inspection"]).length,
+    0,
+  );
 }
 
 console.log(`render-gate-smoke: ${pass} passed, ${fail} failed`);

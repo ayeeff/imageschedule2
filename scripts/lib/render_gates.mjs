@@ -72,6 +72,19 @@ export const GATE_LIMITS = Object.freeze({
   maxRedGuideFrac: 0.004,
 });
 
+// Failures no render can clear on its own: human visual sign-off, and the
+// rendererGateOk flag that is false only because of it. A retry loop must not
+// spend paid calls trying to satisfy them (measured: 23 calls for 9 cells, with
+// every water cell burning its full attempt budget on this).
+export const HUMAN_ONLY_FAILURES = Object.freeze(["visual-inspection", "rendererGateOk"]);
+
+/** The failures a renderer can still fix by sampling again. */
+export function rendererFixableFailures(failures = []) {
+  return (Array.isArray(failures) ? failures : []).filter(
+    (f) => !HUMAN_ONLY_FAILURES.includes(String(f)),
+  );
+}
+
 /**
  * Fraction of unmistakable bright-red guide pixels (#e52521 family) surviving
  * in a raw RGB buffer { data, width, height }.
