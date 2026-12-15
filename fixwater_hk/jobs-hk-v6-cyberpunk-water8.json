@@ -1,0 +1,66 @@
+[
+  {
+    "city": "hongkong",
+    "style": "cyberpunk",
+    "ref": "cyber_ref_16x9.jpg",
+    "satFile": "hongkong-z14-13370-7132-satellite-ref.jpg",
+    "tileId": "z14/13370/7132",
+    "saveAs": "hongkong-z14-13370-7132-cyberpunk.jpg"
+  },
+  {
+    "city": "hongkong",
+    "style": "cyberpunk",
+    "ref": "cyber_ref_16x9.jpg",
+    "satFile": "hongkong-z14-13375-7141-satellite-ref.jpg",
+    "tileId": "z14/13375/7141",
+    "saveAs": "hongkong-z14-13375-7141-cyberpunk.jpg"
+  },
+  {
+    "city": "hongkong",
+    "style": "cyberpunk",
+    "ref": "cyber_ref_16x9.jpg",
+    "satFile": "hongkong-z14-13387-7150-satellite-ref.jpg",
+    "tileId": "z14/13387/7150",
+    "saveAs": "hongkong-z14-13387-7150-cyberpunk.jpg"
+  },
+  {
+    "city": "hongkong",
+    "style": "cyberpunk",
+    "ref": "cyber_ref_16x9.jpg",
+    "satFile": "hongkong-z14-13388-7142-satellite-ref.jpg",
+    "tileId": "z14/13388/7142",
+    "saveAs": "hongkong-z14-13388-7142-cyberpunk.jpg"
+  },
+  {
+    "city": "hongkong",
+    "style": "cyberpunk",
+    "ref": "cyber_ref_16x9.jpg",
+    "satFile": "hongkong-z14-13389-7145-satellite-ref.jpg",
+    "tileId": "z14/13389/7145",
+    "saveAs": "hongkong-z14-13389-7145-cyberpunk.jpg"
+  },
+  {
+    "city": "hongkong",
+    "style": "cyberpunk",
+    "ref": "cyber_ref_16x9.jpg",
+    "satFile": "hongkong-z14-13389-7146-satellite-ref.jpg",
+    "tileId": "z14/13389/7146",
+    "saveAs": "hongkong-z14-13389-7146-cyberpunk.jpg"
+  },
+  {
+    "city": "hongkong",
+    "style": "cyberpunk",
+    "ref": "cyber_ref_16x9.jpg",
+    "satFile": "hongkong-z14-13390-7145-satellite-ref.jpg",
+    "tileId": "z14/13390/7145",
+    "saveAs": "hongkong-z14-13390-7145-cyberpunk.jpg"
+  },
+  {
+    "city": "hongkong",
+    "style": "cyberpunk",
+    "ref": "cyber_ref_16x9.jpg",
+    "satFile": "hongkong-z14-13390-7149-satellite-ref.jpg",
+    "tileId": "z14/13390/7149",
+    "saveAs": "hongkong-z14-13390-7149-cyberpunk.jpg"
+  }
+]
