@@ -19,10 +19,19 @@ import { decodeBlockMap } from "./cover_classify.mjs";
 export { FULL_BLEED_CLAUSE };
 
 const NADIR_PREFIX =
-  "Strict 90-degree top-down nadir orthographic game map illustration, directly preserving the exact layout, footprints, and boundaries of input_image_0.";
+  "Strict 90-degree vertical nadir satellite map illustration, flat top-down orthographic plan view looking straight down at the ground, zero 3D tilt, zero isometric projection. Exactly preserve the spatial layout, boundaries, and color regions of input_image_0.";
 
 const NADIR_SUFFIX =
-  "Clean 2D hand-drawn line art, flat cel-shaded colors, no tilt, no isometric perspective.";
+  "Clean 2D vector cartography style, flat cel-shaded colors, overhead nadir perspective.";
+
+const UNIFIED_WATER_RULE =
+  "Render all blue regions strictly as flat open bay or reservoir water with grey concrete seawalls only where grey borders exist, and never invent ponds or water inside green terrain.";
+
+const UNIFIED_URBAN_FOREST_RULES =
+  "Render all grey and white linear roads, multi-lane highways, overpasses, and bridges continuously on top of the terrain without interruption, bordered by compact flat-roofed urban buildings and courtyards matching the exact urban footprint. Render all green regions strictly as a dense, unbroken mountain forest made exclusively of flat, round top-down circular leaf canopies and dark green forest valleys, with zero roads, zero buildings, zero tree trunks, and zero pointed pine cones.";
+
+const UNIFIED_COASTAL_URBAN_FOREST_RULES =
+  "Render all grey and white linear roads, multi-lane highways, overpasses, and bridges continuously on top of the terrain and water without interruption, bordered by compact flat-roofed urban buildings and courtyards matching the exact urban footprint. Render all green regions strictly as a dense, unbroken mountain forest made exclusively of flat, round top-down circular leaf canopies and dark green forest valleys, with zero roads, zero buildings, zero tree trunks, and zero pointed pine cones.";
 
 function formatQuadrantRegion(ul, ur, ll, lr, minFrac = 0.35) {
   const hasUL = ul >= minFrac, hasUR = ur >= minFrac, hasLL = ll >= minFrac, hasLR = lr >= minFrac;
@@ -93,7 +102,7 @@ export const WATER_STYLE_PROMPTS = {
   cyberpunk:
     `${NADIR_PREFIX} Match the glare-free twilight Cyberpunk pixel-art palette of input_image_1: slate-blue and gunmetal rooftops (#3b4c5e, #54687a), dark outlines (#18212b), subtle cyan (#00e5ff), magenta (#ff3385), and amber (#ffaa2b) accents, dark asphalt roads (#2f3844), and calm deep steel-teal open water (#2b5769).`,
   sinosphere:
-    `${NADIR_PREFIX} Match the bright daylight East Asian Sinosphere cel-shaded palette of input_image_1: crisp dark-slate tiled roofs, lapis-teal and imperial-gold glazed roofs, warm stone streets, coastal pines, small sakura accents, and clear jade-teal open water (#327e7c).`,
+    `${NADIR_PREFIX} Match the bright daylight East Asian Sinosphere cel-shaded palette of input_image_1: crisp dark-slate tiled roofs, lapis-teal and imperial-gold glazed roofs, warm stone streets, grey asphalt highways, flat round top-down circular green tree canopies, and clear jade-teal open water (#327e7c).`,
   rainforest:
     `${NADIR_PREFIX} Match the tropical solarpunk cel-shaded palette of input_image_1: warm timber and terracotta roofs, lush emerald vines, dense tropical canopy with coral-red blossoms, warm stone paths, and calm uniform turquoise-jade open water.`,
 };
@@ -123,7 +132,7 @@ export const LAND_STYLE_PROMPTS = {
   cyberpunk:
     `${NADIR_PREFIX} Match the bright-twilight Cyberpunk pixel-art palette of input_image_1: slate-blue and gunmetal rooftops (#3b4c5e, #54687a), crisp dark outlines (#18212b), subtle cyan (#00e5ff), magenta (#ff3385), and amber (#ffaa2b) accents, dark asphalt roads (#2f3844), and cool slate-teal forested hills (#2a4c54, #34585c).`,
   sinosphere:
-    `${NADIR_PREFIX} Match the bright daylight East Asian Sinosphere cel-shaded palette of input_image_1: dark-slate tiled roofs, jade-teal and imperial-gold glazed roofs, warm stone avenues, sculpted pines, small sakura accents, and lush jade-green forested slopes.`,
+    `${NADIR_PREFIX} Match the bright daylight East Asian Sinosphere cel-shaded palette of input_image_1: dark-slate tiled roofs, jade-teal and imperial-gold glazed roofs, warm stone avenues, grey asphalt highways, and dense forested slopes made strictly of flat round top-down circular broadleaf canopies with zero side-view tree trunks.`,
   rainforest:
     `${NADIR_PREFIX} Match the overgrown tropical solarpunk cel-shaded palette of input_image_1: warm timber and terracotta roofs, cascading emerald vines, dense tropical canopy with coral-red blossoms, and warm stone alleys.`,
 };
@@ -133,11 +142,11 @@ export const FOREST_STYLE_PROMPTS = {
   isometric:
     `${NADIR_PREFIX} Match the cel-shaded foliage palette of input_image_1: crisp dark ink outlines, dense layered dark-green and emerald tree canopies, contoured ridges, shaded wooded valleys, natural rock outcrops, and thin mountain trails.`,
   studioghibli:
-    `${NADIR_PREFIX} Match the hand-drawn Studio Ghibli foliage palette of input_image_1: crisp slate-teal outlines, lush sunlit meadow-green and deep-pine tree canopies, grassy clearings, wooded ridges, and winding mountain paths.`,
+    `${NADIR_PREFIX} Match the hand-drawn Studio Ghibli foliage palette of input_image_1: crisp slate-teal outlines, lush sunlit meadow-green and deep-emerald flat round top-down circular leaf canopies with zero side-view tree trunks, grassy clearings, wooded ridges, and winding mountain paths.`,
   cyberpunk:
-    `${NADIR_PREFIX} Match the twilight cel-shaded foliage palette of input_image_1: crisp dark outlines (#18212b), layered cool slate-teal and muted pine-teal tree canopies (#2a4c54, #34585c), contoured ridges, and wooded valleys.`,
+    `${NADIR_PREFIX} Match the twilight cel-shaded foliage palette of input_image_1: crisp dark outlines (#18212b), layered cool slate-teal and muted emerald-teal flat round top-down circular tree canopies (#2a4c54, #34585c) with zero side-view trunks, contoured ridges, and wooded valleys.`,
   sinosphere:
-    `${NADIR_PREFIX} Match the bright daylight East Asian cel-shaded foliage palette of input_image_1: crisp dark outlines, layered lush jade-green and pine tree canopies, shaded green valleys, and occasional small sakura accents.`,
+    `${NADIR_PREFIX} Match the bright daylight East Asian cel-shaded foliage palette of input_image_1: crisp dark outlines, layered lush jade-green and emerald flat round top-down circular broadleaf canopies with zero side-view tree trunks or conifer cones, shaded green valleys, and winding mountain trails.`,
   rainforest:
     `${NADIR_PREFIX} Match the bright daylight tropical jungle canopy palette of input_image_1: crisp dark outlines, dense layered sunlit emerald-green tree canopies with tiny coral-red blossoms, mossy ridges, and wooded valleys.`,
 };
@@ -171,10 +180,13 @@ export function buildCellPrompt({ style, promptClass, mode, waterPctLabel, bridg
     const waterClause = hasVerifiedWater
       ? ` CRITICAL: ${waterPctLabel} of input_image_0 is verified open water, clearly marked as blue rippled water bordered by a grey concrete seawall — keep it ONLY calm, empty, flat stylized water${mudflatNote} with NO structures on it.${bridgeKeep}`
       : "";
-    return `${styleBase}${anchor} Follow input_image_0 strictly: keep the textured green forest canopy faithful to input_image_0 — preserve the exact ridges, paths, clearings, shadows, and dense tree crowns in the same positions, and draw ZERO buildings, courtyards, or roads inside the forest canopy. Use input_image_1 ONLY for tree linework and foliage palette.${waterClause} ${NADIR_SUFFIX} ${FULL_BLEED_CLAUSE}`;
+    return `${styleBase}${anchor} Render all green regions strictly as a dense, unbroken mountain forest made exclusively of flat, round top-down circular leaf canopies and dark green forest valleys, preserving exact ridges, winding trails, clearings, and shadows in the same positions, with zero tree trunks and zero pointed pine cones.${waterClause} Use input_image_1 ONLY for tree linework and foliage palette. ${NADIR_SUFFIX} ${FULL_BLEED_CLAUSE}`;
   }
   if (promptClass === "LAND") {
-    return `${styleBase}${anchor} Keep the textured green forest canopy unbroken and faithful to input_image_0 (exact ridges, paths, clearings, and dense top-down tree crowns; ZERO roads, ZERO buildings inside the green canopy). Outside the forest canopy, match every road, intersection, park, and building footprint of input_image_0 strictly from 90-degree top-down. Use input_image_1 ONLY for art style and palette. ${NADIR_SUFFIX} ${FULL_BLEED_CLAUSE}`;
+    const body = hasVerifiedWater
+      ? `${UNIFIED_WATER_RULE} ${UNIFIED_COASTAL_URBAN_FOREST_RULES}`
+      : UNIFIED_URBAN_FOREST_RULES;
+    return `${styleBase}${anchor} ${body} Use input_image_1 ONLY for art style and palette. ${NADIR_SUFFIX} ${FULL_BLEED_CLAUSE}`;
   }
   if (promptClass === "WATER_ONLY") {
     const bridgeRule =
@@ -190,8 +202,8 @@ export function buildCellPrompt({ style, promptClass, mode, waterPctLabel, bridg
   const bridgeRule = bridgesLabel === "yes"
     ? " Preserve ONLY the real bridges, piers, or causeways explicitly visible in input_image_0."
     : "";
-  const waterClause = ` CRITICAL: ${waterPctLabel} of input_image_0 is verified open water marked as blue rippled water bordered by a concrete seawall — keep all blue water areas 100% calm, empty, flat stylized water${mudflatNote} with ZERO structures inside.${bridgeRule}`;
-  return `${styleBase}${anchor}${waterClause} Keep any textured green forest region faithful to input_image_0 (exact ridges, paths, clearings, and dense top-down tree crowns; ZERO structures inside). Match the exact seawall coastline, road grid, and building footprints of input_image_0. Use input_image_1 ONLY for style and palette. ${NADIR_SUFFIX} ${FULL_BLEED_CLAUSE}`;
+  const waterClause = ` CRITICAL: ${waterPctLabel} of input_image_0 is verified open water marked as blue rippled water bordered by a grey concrete seawall — keep all blue water areas 100% calm, empty, flat stylized water${mudflatNote} with ZERO structures inside.${bridgeRule}`;
+  return `${styleBase}${anchor}${waterClause} ${UNIFIED_WATER_RULE} ${UNIFIED_COASTAL_URBAN_FOREST_RULES} Use input_image_1 ONLY for style and palette. ${NADIR_SUFFIX} ${FULL_BLEED_CLAUSE}`;
 }
 
 // Retry prefixes. Only the failing constraint is restated, never softened
