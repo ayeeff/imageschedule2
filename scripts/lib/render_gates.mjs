@@ -51,6 +51,17 @@ export const GATE_LIMITS = Object.freeze({
   maxFlattenedFrac: 0.60,    // source terrain replaced by a flat plate (reported)
   maxInventedSeaFrac: 0.20,  // ... and the plate reads as teal water
   maxDroppedWaterFrac: 0.45, // visible water painted over
+  // G18 - water displaced inland. Shoreline smoothing trims a block or two;
+  // inventing land on open water leaves verified water far from any rendered
+  // water. Measured 15 Dec 2026 on the Hong Kong sinosphere 9-cell set, as a
+  // share of each cell's verified claim: the cells the owner called good
+  // measure 0.000-0.026, and the two showing invented land on open water
+  // measure 0.204 and 0.217.
+  maxDeepDroppedWaterFrac: 0.10,
+  deepDroppedWaterDistanceBlocks: 4, // 64px of a 1024 render
+  // Below this many verified water blocks (1.6% of the 64x64 grid) the claim
+  // is a speck, and the measure is reported without blocking.
+  deepDroppedWaterMinClaimBlocks: 64,
   maxBuiltOnWaterFrac: 0.25, // structures on verified open water (legacy measure)
   builtFracOnWaterMin: 0.08, // per-block built detection threshold, legacy measure
   // The warm measure: the two clean cells it still flagged measured 0.151 and
@@ -285,6 +296,27 @@ export function evaluateRenderGates({
   // verified open water.
   if (positional && waterFractionVerified && wf > 0 && dropped > L.maxDroppedWaterFrac) {
     failures.push(`G12-dropped-water:${dropped.toFixed(3)}>${L.maxDroppedWaterFrac}`);
+  }
+
+  // G18 - water displaced inland. G12 counts every water block the render
+  // stops showing, so a faithful render that smooths its shoreline and an
+  // invented landmass score alike. This measures the part that matters: water
+  // that is gone AND far from any water the render still draws. A cell that
+  // paints a forest, temple or town over open sea fails here even when its
+  // total water fraction looks right, because the water moved.
+  const deepDropped = Number(compare.deepDroppedWaterFrac) || 0;
+  const deepClaim = Number(compare.sourceWaterBlocks) || 0;
+  checks.deepDroppedWaterFrac = deepDropped;
+  checks.deepDroppedWaterClaimBlocks = deepClaim;
+  checks.deepDroppedWaterDistanceBlocks = L.deepDroppedWaterDistanceBlocks;
+  if (
+    positional &&
+    waterFractionVerified &&
+    wf > 0 &&
+    deepClaim >= L.deepDroppedWaterMinClaimBlocks &&
+    deepDropped > L.maxDeepDroppedWaterFrac
+  ) {
+    failures.push(`G18-deep-dropped-water:${deepDropped.toFixed(3)}>${L.maxDeepDroppedWaterFrac}`);
   }
 
   // G15 - the cell must still be renderable in the mode it was routed to.

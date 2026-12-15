@@ -3,7 +3,7 @@
 //
 // For every rendered tile this writes, under POST_ROOT:
 //
-//   pairs/<style>/<z>-<x>-<y>-pair.jpg     satellite | render, labelled
+//   pairs/<style>/<z>-<x>-<y>-pair.jpg     original satellite | patched satellite (water+forest+red) | AI render, labelled
 //   pairs/<style>/<z>-<x>-<y>-field.jpg    render after the global fields
 //   sheets/<style>-contact.jpg             every pair stacked, the example format
 //   <city>-<style>-post-report.json/.md     per-tile verdicts (one file per run)
@@ -49,6 +49,7 @@ import {
   compareStructures,
   coverBlocks,
   decodeBlockMap,
+  measureWaterDisplacement,
   structBlocks,
 } from "./lib/cover_classify.mjs";
 import { GATE_LIMITS, evaluateRenderGates, measureRedGuideResidue } from "./lib/render_gates.mjs";
@@ -75,6 +76,7 @@ const RENDER_DIR = path.resolve(process.env.RENDER_DIR || ".");
 const CITY = (process.env.CITY || "hongkong").toLowerCase();
 const STYLE = (process.env.STYLE || "isometric").toLowerCase();
 const SAT_ROOT = process.env.SAT_ROOT || "";
+const PATCHED_SAT_ROOT = process.env.PATCHED_SAT_ROOT || process.env.RENDER_SAT_ROOT || "";
 // Default destination is the v6 post-render ledger: every pair sheet, contact
 // sheet and report lands in one place that is not the tile tree.
 const POST_ROOT = path.resolve(process.env.POST_ROOT || "D:/github/artwork/versions/v6/post");
@@ -147,6 +149,10 @@ const satPmPath = process.env.SAT_PMTILES || "";
 const satPm = satPmPath && fs.existsSync(satPmPath) ? new PMTiles(new Fd(satPmPath)) : null;
 if (satPm) await satPm.getHeader();
 
+const patchedSatPmPath = process.env.PATCHED_SAT_PMTILES || process.env.SAT_PATCHED_PMTILES || "";
+const patchedSatPm = patchedSatPmPath && fs.existsSync(patchedSatPmPath) ? new PMTiles(new Fd(patchedSatPmPath)) : null;
+if (patchedSatPm) await patchedSatPm.getHeader();
+
 const refPath = process.env.REF && fs.existsSync(process.env.REF) ? process.env.REF : null;
 const refBuf = refPath ? fs.readFileSync(refPath) : null;
 
@@ -167,12 +173,17 @@ async function encodeRgb(rgb) {
     .toBuffer();
 }
 
-function labelSvg(label, width = 1024, height = 30) {
+function labelSvg(label, width = 1024, height = 30, threePanel = false) {
   const safe = String(label).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+  const cols = threePanel
+    ? `<text x="522" y="21" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="15" fill="#9fd3ff">PATCHED SAT (WATER + FOREST + RED)</text>` +
+      `<text x="1034" y="21" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="15" fill="#b8f5c8">AI RENDER</text>`
+    : "";
   return Buffer.from(
     `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}">` +
     `<rect width="${width}" height="${height}" fill="#000"/>` +
     `<text x="10" y="21" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="17" fill="#ffffff">${safe}</text>` +
+    cols +
     `</svg>`
   );
 }
@@ -180,15 +191,22 @@ function labelSvg(label, width = 1024, height = 30) {
 async function buildPairSheet(entries) {
   const rowH = 512;
   const labelH = 30;
-  const width = 1024;
-  const height = entries.length * (labelH + rowH);
+  const hasPatched = entries.some((e) => Boolean(e.patchedSatellite));
+  const width = hasPatched ? 1536 : 1024;
+  const height = Math.max(1, entries.length * (labelH + rowH));
   const composites = [];
   for (let i = 0; i < entries.length; i++) {
     const e = entries[i];
     const top = i * (labelH + rowH);
-    composites.push({ input: labelSvg(e.label, width, labelH), top, left: 0 });
+    composites.push({ input: labelSvg(e.label, width, labelH, hasPatched), top, left: 0 });
     composites.push({ input: await sharp(e.satellite).resize(512, 512, { fit: "fill" }).jpeg({ quality: 90 }).toBuffer(), top: top + labelH, left: 0 });
-    composites.push({ input: await sharp(e.render).resize(512, 512, { fit: "fill" }).jpeg({ quality: 90 }).toBuffer(), top: top + labelH, left: 512 });
+    if (hasPatched) {
+      const midSrc = e.patchedSatellite || e.satellite;
+      composites.push({ input: await sharp(midSrc).resize(512, 512, { fit: "fill" }).jpeg({ quality: 90 }).toBuffer(), top: top + labelH, left: 512 });
+      composites.push({ input: await sharp(e.render).resize(512, 512, { fit: "fill" }).jpeg({ quality: 90 }).toBuffer(), top: top + labelH, left: 1024 });
+    } else {
+      composites.push({ input: await sharp(e.render).resize(512, 512, { fit: "fill" }).jpeg({ quality: 90 }).toBuffer(), top: top + labelH, left: 512 });
+    }
   }
   return sharp({ create: { width, height, channels: 3, background: { r: 0, g: 0, b: 0 } } })
     .composite(composites)
@@ -254,6 +272,22 @@ for (const file of files) {
     continue;
   }
 
+  let patchedSatelliteBuf = null;
+  if (PATCHED_SAT_ROOT) {
+    for (const name of [
+      `${CITY}-z${t.z}-${t.x}-${t.y}-satellite-ref.jpg`,
+      `${CITY}-z${t.z}-${t.x}-${t.y}-patched-satellite.jpg`,
+      `z${t.z}-${t.x}-${t.y}.jpg`,
+    ]) {
+      const pCand = path.join(PATCHED_SAT_ROOT, name);
+      if (fs.existsSync(pCand)) { patchedSatelliteBuf = fs.readFileSync(pCand); break; }
+    }
+  }
+  if (!patchedSatelliteBuf && patchedSatPm) {
+    const pt = await patchedSatPm.getZxy(t.z, t.x, t.y).catch(() => null);
+    if (pt && pt.data) patchedSatelliteBuf = Buffer.from(pt.data);
+  }
+
   // Not a render: skip and record. A satellite copy is never gated, never
   // paired and never re-graded - the gates exist to judge generated art.
   if (aiTiles && !aiTiles.has(t.tileId)) {
@@ -290,6 +324,9 @@ for (const file of files) {
   const renderRgb = await rawRgb(renderBuf);
   const renderCover = coverBlocks(renderRgb, { grid: COVER_GRID });
   const renderKinds = classifyRenderCover(renderCover);
+  // The verified water map and the built-on-water measure live on the 64-block
+  // grid, so the displacement measure is taken there too.
+  const renderKinds64 = classifyRenderCover(coverBlocks(renderRgb, { grid: STRUCT_GRID }));
   const renderStructs = structBlocks(renderRgb, { grid: STRUCT_GRID });
   const renderWarmStructs = structBlocks(renderRgb, { grid: STRUCT_GRID, rule: "warm" });
   let forestPx = 0, waterPx = 0, builtPx = 0;
@@ -313,8 +350,14 @@ for (const file of files) {
         ...compareCovers(srcKinds, renderKinds, null, renderCover),
         ...compareStructures(renderStructs, srcWater, { builtFracMin: GATE_LIMITS.builtFracOnWaterMin }),
         builtOnWaterWarmFrac: compareStructures(renderWarmStructs, srcWater, { builtFracMin: GATE_LIMITS.builtFracOnWaterWarmMin }).builtOnWaterFrac,
+        ...(srcWater
+          ? measureWaterDisplacement(srcWater, renderKinds64, {
+              grid: STRUCT_GRID,
+              distanceBlocks: GATE_LIMITS.deepDroppedWaterDistanceBlocks,
+            })
+          : {}),
       }
-    : { flattenedFrac: 0, inventedSeaFrac: 0, droppedWaterFrac: 0, builtOnWaterFrac: 0, builtOnWaterWarmFrac: 0 };
+    : { flattenedFrac: 0, inventedSeaFrac: 0, droppedWaterFrac: 0, builtOnWaterFrac: 0, builtOnWaterWarmFrac: 0, deepDroppedWaterFrac: 0 };
   const rgb = await rawRgb(renderBuf);
   const redGuideFrac = measureRedGuideResidue(rgb);
   const g1Min = isForest ? G1_MIN_FOREST : G1_MIN_URBAN;
@@ -374,6 +417,7 @@ for (const file of files) {
     waterFraction,
     waterFractionVerified,
     satelliteBuf,
+    patchedSatelliteBuf,
     renderBuf: rgb,
     masks,
     measure: { water: waterMeasure, forest: forestMeasure, cover, cSat, cRef, screen, brown: null },
@@ -509,11 +553,12 @@ for (const e of entries) {
 
 for (const e of entries) {
   const stem = `${e.tileId.replace(/\//g, "-")}`;
-  // Canonical per-cell artifact: ORIGINAL satellite | ORIGINAL AI render.
+  // Canonical per-cell artifact: ORIGINAL satellite | PATCHED satellite (water+forest+red) | ORIGINAL AI render.
   // `-field.jpg`, when the global field pass ran, holds satellite | field output.
   const pair = await buildPairSheet([{
     label: e.label,
     satellite: e.satelliteBuf,
+    patchedSatellite: e.patchedSatelliteBuf,
     render: await encodeRgb(e.renderBuf),
   }]);
   fs.writeFileSync(path.join(pairsDir, `${stem}-pair.jpg`), pair);
@@ -534,6 +579,7 @@ if (entries.length === 0) {
   const sheet = await buildPairSheet(await Promise.all(entries.map(async (e) => ({
     label: e.label,
     satellite: e.satelliteBuf,
+    patchedSatellite: e.patchedSatelliteBuf,
     render: e.fieldBuf || await encodeRgb(e.renderBuf),
   }))));
   const sheetPath = path.join(sheetsDir, `${CITY}-${STYLE}-contact.jpg`);
@@ -545,6 +591,7 @@ if (entries.length === 0) {
     const sheet = await buildPairSheet(await Promise.all(part.map(async (e) => ({
       label: e.label,
       satellite: e.satelliteBuf,
+      patchedSatellite: e.patchedSatelliteBuf,
       render: e.fieldBuf || await encodeRgb(e.renderBuf),
     }))));
     const sheetPath = path.join(sheetsDir, `${CITY}-${STYLE}-contact-${String(n).padStart(3, "0")}.jpg`);
@@ -591,6 +638,9 @@ const report = {
     flattenedFrac: e.compare ? +e.compare.flattenedFrac.toFixed(4) : null,
     inventedSeaFrac: e.compare ? +e.compare.inventedSeaFrac.toFixed(4) : null,
     droppedWaterFrac: e.compare ? +e.compare.droppedWaterFrac.toFixed(4) : null,
+    deepDroppedWaterFrac: e.compare ? +(e.compare.deepDroppedWaterFrac || 0).toFixed(4) : null,
+    maxDroppedWaterDistance: e.compare ? e.compare.maxDistanceBlocks ?? null : null,
+    largestDroppedWaterComponent: e.compare ? +(e.compare.largestDroppedComponentFrac || 0).toFixed(4) : null,
     builtOnWaterFrac: e.compare ? +e.compare.builtOnWaterFrac.toFixed(4) : null,
     waterClaimOffClass: e.gates.checks && e.gates.checks.waterClaimOffClass !== undefined && e.gates.checks.waterClaimOffClass !== null
       ? +e.gates.checks.waterClaimOffClass.toFixed(4)
@@ -664,15 +714,16 @@ if (failed.length) {
 }
 md.push("## Tiles");
 md.push("");
-md.push("| cell | class | wf | claim off-class | sat | ref | screen | built | ring | water hue/contrast | forest hue/contrast | ok |");
-md.push("|---|---|---:|---:|---:|---:|---:|---:|---:|---|---|---|");
+md.push("| cell | class | wf | claim off-class | sat | ref | screen | built | deep drop | ring | water hue/contrast | forest hue/contrast | ok |");
+md.push("|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|---|---|");
 for (const e of entries) {
   const w = e.verdict.field.water;
   const f = e.verdict.field.forest;
   const off = e.gates.checks && e.gates.checks.waterClaimOffClass !== undefined && e.gates.checks.waterClaimOffClass !== null
     ? e.gates.checks.waterClaimOffClass.toFixed(3)
     : "-";
-  md.push(`| ${e.tileId} | ${e.tileClass} | ${e.waterFraction.toFixed(2)} | ${off} | ${e.measure.cSat.toFixed(3)} | ${e.measure.cRef.toFixed(3)} | ${e.measure.screen === null ? "-" : e.measure.screen.toFixed(2)} | ${(e.measure.cover.builtFrac * 100).toFixed(0)}% | ${Number.isFinite(e.fullBleed.ratio) ? e.fullBleed.ratio.toFixed(2) : "-"} | ${w ? `${w.maxHueDeviation}/${w.maxContrastDeviation}` : "-"} | ${f ? `${f.maxHueDeviation}/${f.maxContrastDeviation}` : "-"} | ${e.verdict.ok ? "PASS" : "FAIL"} |`);
+  const deep = e.compare ? (e.compare.deepDroppedWaterFrac || 0).toFixed(3) : "-";
+  md.push(`| ${e.tileId} | ${e.tileClass} | ${e.waterFraction.toFixed(2)} | ${off} | ${e.measure.cSat.toFixed(3)} | ${e.measure.cRef.toFixed(3)} | ${e.measure.screen === null ? "-" : e.measure.screen.toFixed(2)} | ${(e.measure.cover.builtFrac * 100).toFixed(0)}% | ${deep} | ${Number.isFinite(e.fullBleed.ratio) ? e.fullBleed.ratio.toFixed(2) : "-"} | ${w ? `${w.maxHueDeviation}/${w.maxContrastDeviation}` : "-"} | ${f ? `${f.maxHueDeviation}/${f.maxContrastDeviation}` : "-"} | ${e.verdict.ok ? "PASS" : "FAIL"} |`);
 }
 
 const ledgerRows = Object.values(ledger.tiles).sort((a, b) => a.tileId.localeCompare(b.tileId));

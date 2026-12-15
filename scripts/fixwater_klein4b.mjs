@@ -12,6 +12,7 @@ import {
   compareStructures,
   coverBlocks,
   decodeBlockMap,
+  measureWaterDisplacement,
   structBlocks,
 } from "./lib/cover_classify.mjs";
 import { GATE_LIMITS, evaluateRenderGates, measureRedGuideResidue } from "./lib/render_gates.mjs";
@@ -138,6 +139,9 @@ async function measureRender(buf, pf) {
   const img = { data, width: info.width, height: info.height };
   const cover = coverBlocks(img, { grid: COVER_GRID });
   const kinds = classifyRenderCover(cover);
+  // The verified water map and the built-on-water measure live on the 64-block
+  // grid, so the displacement measure is taken there too.
+  const kinds64 = classifyRenderCover(coverBlocks(img, { grid: STRUCT_GRID }));
   const structs = structBlocks(img, { grid: STRUCT_GRID });
   const warmStructs = structBlocks(img, { grid: STRUCT_GRID, rule: "warm" });
   let forest = 0, water = 0, built = 0;
@@ -155,6 +159,7 @@ async function measureRender(buf, pf) {
   let compare = {
     flattenedFrac: 0, inventedSeaFrac: 0, droppedWaterFrac: 0,
     builtOnWaterFrac: 0, sourceWaterFrac: 0, sourceTexturedFrac: 0,
+    deepDroppedWaterFrac: 0, maxDistanceBlocks: 0, largestDroppedComponentFrac: 0,
   };
   if (srcKinds && srcWater) {
     const legacyStruct = compareStructures(structs, srcWater, { builtFracMin: GATE_LIMITS.builtFracOnWaterMin });
@@ -163,6 +168,10 @@ async function measureRender(buf, pf) {
       ...compareCovers(srcKinds, kinds, null, cover),
       builtOnWaterFrac: legacyStruct.builtOnWaterFrac,
       builtOnWaterWarmFrac: warmStruct.builtOnWaterFrac,
+      ...measureWaterDisplacement(srcWater, kinds64, {
+        grid: STRUCT_GRID,
+        distanceBlocks: GATE_LIMITS.deepDroppedWaterDistanceBlocks,
+      }),
     };
   }
   const redGuideFrac = measureRedGuideResidue(img);
@@ -811,6 +820,9 @@ const allowWater = waterFractionVerified ? waterFraction >= WATER_FRACTION_MODE_
         flattenedFrac: best.compare ? +best.compare.flattenedFrac.toFixed(4) : null,
         inventedSeaFrac: best.compare ? +best.compare.inventedSeaFrac.toFixed(4) : null,
         droppedWaterFrac: best.compare ? +best.compare.droppedWaterFrac.toFixed(4) : null,
+        deepDroppedWaterFrac: best.compare ? +(best.compare.deepDroppedWaterFrac || 0).toFixed(4) : null,
+        maxDroppedWaterDistance: best.compare ? best.compare.maxDistanceBlocks ?? null : null,
+        largestDroppedWaterComponent: best.compare ? +(best.compare.largestDroppedComponentFrac || 0).toFixed(4) : null,
         builtOnWaterFrac: best.compare ? +best.compare.builtOnWaterFrac.toFixed(4) : null,
         gateFailures: best.gateFailures || [],
         waterPolicy: best.waterPolicy,

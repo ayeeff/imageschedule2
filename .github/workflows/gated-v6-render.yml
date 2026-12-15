@@ -48,6 +48,8 @@ jobs:
         run: npm install --no-audit --no-fund
       - name: Verify preflight invariant suite
         run: node scripts/preflight_smoke.mjs
+      - name: Verify render gate invariant suite
+        run: node scripts/render_gate_smoke.mjs
       - name: Download R2 PMTiles and extract 1024x1024 satellite tiles
         env:
           R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}

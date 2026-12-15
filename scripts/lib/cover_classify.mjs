@@ -308,6 +308,103 @@ export function compareStructures(renderStruct, sourceWater, { builtFracMin = 0.
 }
 
 /**
+ * Water displaced away from where it belongs.
+ *
+ * `sourceWater` is the verified satellite water mask on the block grid (one
+ * byte per block, 0..255 share - see `downsampleWaterMask`). `renderKinds` is
+ * the render classified on the SAME grid.
+ *
+ * A render legitimately trims water at a shoreline: smoothing the coast moves
+ * the edge by a block or two. A landmass, forest or building painted over open
+ * water does something different - it leaves a region of verified water that
+ * ends up far from any water the render still shows. This measures that
+ * region: the share of the tile whose verified water is rendered non-water and
+ * sits more than `distanceBlocks` blocks from the nearest rendered-water block.
+ *
+ * Distance is a 4-neighbour BFS in blocks, so a 64-grid block is 16px of a
+ * 1024 render (8px of a 512 archive tile). Calibrated 15 Dec 2026 on the Hong
+ * Kong sinosphere 9-cell set: the cells the owner marked good measure 0.000,
+ * 0.000, 0.001, 0.013 and 0.014 of the tile; the two cells showing invented
+ * land on open water measure 0.134 and 0.204.
+ */
+export function measureWaterDisplacement(srcWater, renderKinds, { grid = STRUCT_GRID, distanceBlocks = 4 } = {}) {
+  if (!srcWater || !renderKinds) return null;
+  const n = grid * grid;
+  const m = Math.min(n, srcWater.length, renderKinds.length);
+  const renderWater = new Uint8Array(n);
+  for (let i = 0; i < m; i++) renderWater[i] = renderKinds[i] === KIND_WATER ? 1 : 0;
+
+  // BFS distance (in blocks, 4-neighbour) from every rendered-water block.
+  const dist = new Int16Array(n).fill(32767);
+  const queue = new Int32Array(n);
+  let head = 0, tail = 0;
+  for (let i = 0; i < n; i++) if (renderWater[i]) { dist[i] = 0; queue[tail++] = i; }
+  while (head < tail) {
+    const i = queue[head++];
+    const x = i % grid, y = (i / grid) | 0;
+    const d = dist[i] + 1;
+    for (let k = 0; k < 4; k++) {
+      const nx = x + (k === 0 ? 1 : k === 1 ? -1 : 0);
+      const ny = y + (k === 2 ? 1 : k === 3 ? -1 : 0);
+      if (nx < 0 || ny < 0 || nx >= grid || ny >= grid) continue;
+      const j = ny * grid + nx;
+      if (dist[j] > d) { dist[j] = d; queue[tail++] = j; }
+    }
+  }
+
+  let sourceWaterBlocks = 0, droppedBlocks = 0, deepBlocks = 0, maxDistanceBlocks = 0;
+  const droppedMask = new Uint8Array(n);
+  for (let i = 0; i < n; i++) {
+    if (srcWater[i] === 0) continue;
+    sourceWaterBlocks++;
+    if (renderWater[i]) continue;
+    droppedBlocks++;
+    droppedMask[i] = 1;
+    const d = dist[i];
+    if (d > maxDistanceBlocks) maxDistanceBlocks = d;
+    if (d > distanceBlocks) deepBlocks++;
+  }
+
+  // Largest contiguous dropped region, for the report: one invented landmass
+  // is a different defect from many small trims along a coast.
+  let largestComponentBlocks = 0;
+  const seen = new Uint8Array(n);
+  const stack = new Int32Array(n);
+  for (let i = 0; i < n; i++) {
+    if (!droppedMask[i] || seen[i]) continue;
+    let sp = 0, size = 0;
+    stack[sp++] = i; seen[i] = 1;
+    while (sp > 0) {
+      const k = stack[--sp]; size++;
+      const x = k % grid, y = (k / grid) | 0;
+      for (let q = 0; q < 4; q++) {
+        const nx = x + (q === 0 ? 1 : q === 1 ? -1 : 0);
+        const ny = y + (q === 2 ? 1 : q === 3 ? -1 : 0);
+        if (nx < 0 || ny < 0 || nx >= grid || ny >= grid) continue;
+        const j = ny * grid + nx;
+        if (droppedMask[j] && !seen[j]) { seen[j] = 1; stack[sp++] = j; }
+      }
+    }
+    if (size > largestComponentBlocks) largestComponentBlocks = size;
+  }
+
+  return {
+    sourceWaterBlocks,
+    droppedWaterBlocks: droppedBlocks,
+    deepDroppedWaterBlocks: deepBlocks,
+    droppedWaterFrac: sourceWaterBlocks ? droppedBlocks / sourceWaterBlocks : 0,
+    // Share of the verified claim, not of the tile. A cell that verifies 20.6%
+    // open water and loses a whole quadrant is 0.20 of its claim; dividing by
+    // the tile hides that behind the water fraction. The gate applies a
+    // minimum claim size so one stray verified block cannot fail a cell.
+    deepDroppedWaterFrac: sourceWaterBlocks ? deepBlocks / sourceWaterBlocks : 0,
+    deepDroppedWaterTileFrac: n ? deepBlocks / n : 0,
+    maxDistanceBlocks,
+    largestDroppedComponentFrac: n ? largestComponentBlocks / n : 0,
+  };
+}
+
+/**
  * Downsample a full-resolution water mask to the structure grid, one byte
  * per block (0..255 = share of the block that is water).
  */
