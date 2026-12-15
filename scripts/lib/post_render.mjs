@@ -2,8 +2,10 @@
 // satellite baseline of the same cell, gated against the v1-v5 defect classes,
 // and checked for global water/forest field uniformity.
 //
-// The paired sheet format is fixed: satellite on the left, render on the right,
-// one row per cell, each row labelled
+// The paired sheet format is fixed (3-panel triptych when patched satellite is
+// available): original satellite on the left, patched satellite (water + forest
+// + 20m red outline) in the middle, AI render on the right, one row per cell,
+// each row labelled
 //
 //     14/13384/7150 PURE_SEA wf=1.00
 //
