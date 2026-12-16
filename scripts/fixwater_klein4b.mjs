@@ -384,13 +384,17 @@ for (const ref of new Set(jobs.map((j) => j.ref))) {
 }
 
 // Route all cells (LAND, FOREST, WATER_STYLE, WATER_ONLY) through one composite
-// master reference (<style>_ref_master.jpg) so every tile shares a single harmonized palette.
+// high-angle (65-75 deg) 2.5D master reference (<alias>_ref_65_75.jpg or <style>_ref_master.jpg)
+// so every tile shares a single harmonized palette and extrusion scale.
 function resolveStyleRef(job) {
   if (!job.style) return job.ref;
-  const masterName = `${job.style}_ref_master.jpg`;
-  const resolved = path.resolve(path.dirname(path.resolve(job.ref)), masterName);
-  if (fs.existsSync(resolved)) return resolved;
-  if (fs.existsSync(path.resolve(masterName))) return path.resolve(masterName);
+  const alias = job.style === "studioghibli" ? "ghibli" : job.style === "cyberpunk" ? "cyber" : job.style;
+  const refDir = path.dirname(path.resolve(job.ref));
+  for (const name of [`${alias}_ref_65_75.jpg`, `${job.style}_ref_65_75.jpg`, `${job.style}_ref_master.jpg`]) {
+    const resolved = path.resolve(refDir, name);
+    if (fs.existsSync(resolved)) return resolved;
+    if (fs.existsSync(path.resolve(name))) return path.resolve(name);
+  }
   return job.ref;
 }
 
