@@ -225,3 +225,109 @@ export async function applyRefLabGrade(tileBuf, refStats, { tileSize = 512, stre
     .jpeg({ quality, mozjpeg: true })
     .toBuffer();
 }
+
+const REGION_FILL_PALETTE = {
+  studioghibli: { water: [77, 179, 162], forest: [86, 134, 74] },
+  isometric: { water: [64, 132, 168], forest: [72, 122, 68] },
+  cyberpunk: { water: [43, 87, 105], forest: [42, 76, 84] },
+  sinosphere: { water: [50, 126, 124], forest: [68, 118, 76] },
+  rainforest: { water: [56, 152, 138], forest: [58, 124, 68] },
+};
+
+function buildFeatheredRegionMask(blockValues, grid, predicate, size, featherPx = 12) {
+  const rawGrid = Buffer.alloc(grid * grid);
+  let hits = 0;
+  for (let i = 0; i < grid * grid; i++) {
+    if (predicate(blockValues[i])) {
+      rawGrid[i] = 255;
+      hits++;
+    }
+  }
+  if (!hits) return null;
+  const sigma = Math.max(1.5, featherPx / 3);
+  return sharp(rawGrid, { raw: { width: grid, height: grid, channels: 1 } })
+    .resize(size, size, { kernel: sharp.kernel.nearest })
+    .blur(sigma)
+    .raw()
+    .toBuffer();
+}
+
+/**
+ * Before inference: replace raw satellite turbidity/canopy noise on verified
+ * water and dense forest zones with clean uniform fills while keeping land/urban
+ * blocks and roads intact.
+ */
+export async function maskNonUrbanZonesInCondBuf({
+  condBuf,
+  waterBlocks,
+  waterGrid = 32,
+  coverBlocks,
+  coverGrid = 32,
+  styleKey = "studioghibli",
+  size = 1024,
+}) {
+  const pal = REGION_FILL_PALETTE[styleKey] || REGION_FILL_PALETTE.studioghibli;
+  const wMask = waterBlocks && waterBlocks.length === waterGrid * waterGrid
+    ? await buildFeatheredRegionMask(waterBlocks, waterGrid, (v) => v >= 128, size, 12)
+    : null;
+  const fMask = coverBlocks && coverBlocks.length === coverGrid * coverGrid
+    ? await buildFeatheredRegionMask(coverBlocks, coverGrid, (v) => v === 2, size, 12)
+    : null;
+  if (!wMask && !fMask) return condBuf;
+
+  const { data } = await sharp(condBuf).resize(size, size, { fit: "fill" }).removeAlpha().raw().toBuffer({ resolveWithObject: true });
+  const out = Buffer.from(data);
+  const n = size * size;
+  for (let p = 0; p < n; p++) {
+    const i = p * 3;
+    const wa = wMask ? (wMask[p] / 255) * 0.85 : 0;
+    const fa = fMask ? (fMask[p] / 255) * 0.72 : 0;
+    if (wa > 0.02) {
+      for (let c = 0; c < 3; c++) out[i + c] = clamp255(out[i + c] * (1 - wa) + pal.water[c] * wa);
+    } else if (fa > 0.02) {
+      for (let c = 0; c < 3; c++) out[i + c] = clamp255(out[i + c] * (1 - fa) + pal.forest[c] * fa);
+    }
+  }
+  return sharp(out, { raw: { width: size, height: size, channels: 3 } }).jpeg({ quality: 92 }).toBuffer();
+}
+
+/**
+ * After inference: composite clean flat water/forest over verified non-land
+ * zones using an 8-16px feathered mask so 2.5D waterfront roofs stay intact
+ * while zero buildings appear inside open water or deep forest.
+ */
+export async function compositeCleanWaterForestAfterInference({
+  renderBuf,
+  waterBlocks,
+  waterGrid = 32,
+  coverBlocks,
+  coverGrid = 32,
+  styleKey = "studioghibli",
+  size = 1024,
+  featherPx = 12,
+  quality = 92,
+}) {
+  const pal = REGION_FILL_PALETTE[styleKey] || REGION_FILL_PALETTE.studioghibli;
+  const wMask = waterBlocks && waterBlocks.length === waterGrid * waterGrid
+    ? await buildFeatheredRegionMask(waterBlocks, waterGrid, (v) => v >= 128, size, featherPx)
+    : null;
+  const fMask = coverBlocks && coverBlocks.length === coverGrid * coverGrid
+    ? await buildFeatheredRegionMask(coverBlocks, coverGrid, (v) => v === 2, size, featherPx)
+    : null;
+  if (!wMask && !fMask) return renderBuf;
+
+  const { data } = await sharp(renderBuf).resize(size, size, { fit: "fill" }).removeAlpha().raw().toBuffer({ resolveWithObject: true });
+  const out = Buffer.from(data);
+  const n = size * size;
+  for (let p = 0; p < n; p++) {
+    const i = p * 3;
+    const wa = wMask ? wMask[p] / 255 : 0;
+    const fa = fMask ? (fMask[p] / 255) * 0.45 : 0;
+    if (wa > 0.02) {
+      for (let c = 0; c < 3; c++) out[i + c] = clamp255(out[i + c] * (1 - wa) + pal.water[c] * wa);
+    } else if (fa > 0.02) {
+      for (let c = 0; c < 3; c++) out[i + c] = clamp255(out[i + c] * (1 - fa) + pal.forest[c] * fa);
+    }
+  }
+  return sharp(out, { raw: { width: size, height: size, channels: 3 } }).jpeg({ quality, mozjpeg: true }).toBuffer();
+}

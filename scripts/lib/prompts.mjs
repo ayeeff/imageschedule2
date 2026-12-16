@@ -25,6 +25,12 @@ const NADIR_PREFIX =
 const NADIR_SUFFIX =
   "Clean 2D vector cartography style, flat cel-shaded colors, overhead nadir perspective.";
 
+const AXONOMETRIC_25D_PREFIX =
+  "High-angle 65-to-75-degree 2.5D axonometric top-down city map illustration preserving exact ground-plan footprint alignment, street grid coordinates, and color regions of input_image_0. Extrude ONLY urban buildings on land parcels with crisp rooftop detail and short shaded side facades scaled proportionally to footprint area and block density without vertical stretching or perspective vanishing points.";
+
+const AXONOMETRIC_25D_SUFFIX =
+  "Crisp 2.5D axonometric city illustration, high-angle rooftop and short side-facade extrusion confined strictly to urban parcels, continuous edge-to-edge street alignment.";
+
 const UNIFIED_WATER_RULE =
   "Render ONLY the blue-masked regions as flat open sea and bay water; solid dry hillside ground everywhere outside the blue mask.";
 
@@ -228,15 +234,15 @@ export const WATER_ONLY_PROMPTS = {
 // never paints teal patches onto dark mountain shadows (section 15 rule 6).
 export const LAND_STYLE_PROMPTS = {
   isometric:
-    `${NADIR_PREFIX} Match input_image_1 (${GLOBAL_STYLE_TOKENS.isometric}): sunlit flat rooftops, clean street grids matching input_image_0, sandy-beige roads, green parks, and dense emerald forested hills.`,
+    `${AXONOMETRIC_25D_PREFIX} Match input_image_1 (${GLOBAL_STYLE_TOKENS.isometric}): crisp sunlit 2.5D rooftops with short shaded side facades, clean street grids matching input_image_0, sandy-beige roads, green parks, and dense emerald forested hills.`,
   studioghibli:
-    `${NADIR_PREFIX} Match input_image_1 (${GLOBAL_STYLE_TOKENS.studioghibli}): crisp sunlit rooftops, clean street grids matching input_image_0, sandy-beige roads, and lush green forested hills.`,
+    `${AXONOMETRIC_25D_PREFIX} Match input_image_1 (${GLOBAL_STYLE_TOKENS.studioghibli}): crisp sunlit 2.5D rooftops with short shaded side facades, clean street grids matching input_image_0, sandy-beige roads, and lush green forested hills.`,
   cyberpunk:
-    `${NADIR_PREFIX} Match input_image_1 (${GLOBAL_STYLE_TOKENS.cyberpunk}): crisp rooftops, dark asphalt roads (#2f3844) matching input_image_0, and cool slate-teal forested hills (#2a4c54, #34585c).`,
+    `${AXONOMETRIC_25D_PREFIX} Match input_image_1 (${GLOBAL_STYLE_TOKENS.cyberpunk}): crisp 2.5D rooftops with short lit side facades, dark asphalt roads (#2f3844) matching input_image_0, and cool slate-teal forested hills (#2a4c54, #34585c).`,
   sinosphere:
-    `${NADIR_PREFIX} Match input_image_1 (${GLOBAL_STYLE_TOKENS.sinosphere}): dark-slate and glazed rooftops, warm stone avenues, grey asphalt highways matching input_image_0, and dense forested slopes made strictly of flat round top-down circular broadleaf canopies with zero side-view tree trunks.`,
+    `${AXONOMETRIC_25D_PREFIX} Match input_image_1 (${GLOBAL_STYLE_TOKENS.sinosphere}): dark-slate and glazed 2.5D rooftops with short timber/stone facades, warm stone avenues, grey asphalt highways matching input_image_0, and dense forested slopes made strictly of flat round top-down circular broadleaf canopies with zero side-view tree trunks.`,
   rainforest:
-    `${NADIR_PREFIX} Match input_image_1 (${GLOBAL_STYLE_TOKENS.rainforest}): warm timber and terracotta roofs, cascading emerald vines, dense tropical canopy with coral-red blossoms, and warm stone alleys matching input_image_0.`,
+    `${AXONOMETRIC_25D_PREFIX} Match input_image_1 (${GLOBAL_STYLE_TOKENS.rainforest}): warm timber and terracotta 2.5D rooftops with short shaded facades, cascading emerald vines, dense tropical canopy with coral-red blossoms, and warm stone alleys matching input_image_0.`,
 };
 
 // Pure forest/mountain prompts: ZERO building words AND ZERO water words.
@@ -288,9 +294,9 @@ export function buildCellPrompt({ style, promptClass, mode, waterPctLabel, bridg
   }
   if (promptClass === "LAND") {
     const body = hasVerifiedWater
-      ? `${UNIFIED_WATER_RULE} ${UNIFIED_COASTAL_URBAN_FOREST_RULES}`
-      : UNIFIED_URBAN_FOREST_RULES;
-    return `${styleBase}${anchor} ${body}${regionalSuffix} Use input_image_1 ONLY for art style and palette. ${NADIR_SUFFIX} ${FULL_BLEED_CLAUSE}`;
+      ? `${UNIFIED_WATER_RULE} ${UNIFIED_COASTAL_URBAN_FOREST_RULES} Scope 2.5D building extrusion strictly to land/urban parcels only; keep water flat and forest/parks as tree canopies.`
+      : `${UNIFIED_URBAN_FOREST_RULES} Scope 2.5D building extrusion strictly to urban parcels only; keep parks and forest areas as flat tree canopies and clearings.`;
+    return `${styleBase}${anchor} ${body}${regionalSuffix} Use input_image_1 ONLY for art style, roof extrusion scale, and palette. ${AXONOMETRIC_25D_SUFFIX} ${FULL_BLEED_CLAUSE}`;
   }
   if (promptClass === "WATER_ONLY") {
     const bridgeRule =

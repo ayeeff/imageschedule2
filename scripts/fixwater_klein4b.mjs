@@ -55,6 +55,8 @@ import {
   computeCitySatTarget,
   buildFeatheredInpaintMask,
   buildNeighborStripRef,
+  maskNonUrbanZonesInCondBuf,
+  compositeCleanWaterForestAfterInference,
 } from "./lib/macro_inpaint.mjs";
 
 const ACCOUNT_ID = process.env.CLOUDFLARE_ACCOUNT_ID;
@@ -86,6 +88,8 @@ const VECTOR_ROAD_GUIDE = process.env.VECTOR_ROAD_GUIDE !== "0";
 const INPAINT_PASS2 = process.env.INPAINT_PASS2 !== "0";
 const INPAINT_BORDER_PX = Number(process.env.INPAINT_BORDER_PX ?? 128);
 const INPAINT_FEATHER_PX = Number(process.env.INPAINT_FEATHER_PX ?? 24);
+const MASK_NON_URBAN_INPUT = process.env.MASK_NON_URBAN_INPUT !== "0";
+const POST_MASK_FEATHER_PX = Number(process.env.POST_MASK_FEATHER_PX ?? 12);
 let citySatTarget = null;
 let pass2MaskPng = null;
 // Post-render water cutout composite (lib/water_composite.mjs). Opt-in only
@@ -726,6 +730,19 @@ const allowWater = waterFractionVerified ? waterFraction >= WATER_FRACTION_MODE_
         if (GLOBAL_SAT_NORM && !precondBuf) {
           condBuf = await normalizeSatHistogram(condBuf, citySatTarget || undefined);
         }
+        const srcWaterArr = decodeBlockMap(pf.measured && pf.measured.sourceWater && pf.measured.sourceWater.water);
+        const srcCoverArr = decodeBlockMap(pf.measured && pf.measured.sourceCover && pf.measured.sourceCover.kinds);
+        if (MASK_NON_URBAN_INPUT && !precondBuf && (srcWaterArr || srcCoverArr)) {
+          condBuf = await maskNonUrbanZonesInCondBuf({
+            condBuf,
+            waterBlocks: srcWaterArr,
+            waterGrid: Number((pf.measured && pf.measured.sourceWater && pf.measured.sourceWater.grid) || 32),
+            coverBlocks: srcCoverArr,
+            coverGrid: Number((pf.measured && pf.measured.sourceCover && pf.measured.sourceCover.grid) || 32),
+            styleKey: job.style,
+            size: 1024,
+          });
+        }
         if (VECTOR_ROAD_GUIDE && vectorPm && coords) {
           condBuf = await burnVectorRoadGuides({
             condBuf,
@@ -829,6 +846,18 @@ const allowWater = waterFractionVerified ? waterFraction >= WATER_FRACTION_MODE_
         // because a tile repaired after scoring has never actually been scored
         // (section 5 G1: the v5 batch spliced outputs the gate never saw).
         let outBuf = outBufRaw;
+        if (POST_MASK_FEATHER_PX > 0 && (srcWaterArr || srcCoverArr)) {
+          outBuf = await compositeCleanWaterForestAfterInference({
+            renderBuf: outBuf,
+            waterBlocks: srcWaterArr,
+            waterGrid: Number((pf.measured && pf.measured.sourceWater && pf.measured.sourceWater.grid) || 32),
+            coverBlocks: srcCoverArr,
+            coverGrid: Number((pf.measured && pf.measured.sourceCover && pf.measured.sourceCover.grid) || 32),
+            styleKey: job.style,
+            size: 1024,
+            featherPx: POST_MASK_FEATHER_PX,
+          });
+        }
         let composite = null;
         if (WATER_COMPOSITE && waterFractionVerified && waterFraction > 0 && coords) {
           try {
