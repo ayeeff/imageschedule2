@@ -72,9 +72,8 @@ export async function buildSuperTileContext({ x, y, loadSatTile, coreSize = 512,
       let tileBuf = center512;
       if (dx !== 0 || dy !== 0) {
         const nb = await loadSatTile(x + dx, y + dy);
-        tileBuf = nb
-          ? await sharp(nb).resize(coreSize, coreSize, { fit: "fill" }).removeAlpha().toBuffer()
-          : await sharp(center512).flop(dx !== 0).flip(dy !== 0).toBuffer();
+        if (!nb) return null; // Never mirror-flip missing neighbors (prevents kaleidoscope artifacts)
+        tileBuf = await sharp(nb).resize(coreSize, coreSize, { fit: "fill" }).removeAlpha().toBuffer();
       }
       composites.push({ input: tileBuf, left: (dx + 1) * coreSize, top: (dy + 1) * coreSize });
     }
