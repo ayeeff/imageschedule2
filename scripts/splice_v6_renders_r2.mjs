@@ -303,8 +303,8 @@ async function main() {
   const refAlias = STYLE === "studioghibli" ? "ghibli" : STYLE === "cyberpunk" ? "cyber" : STYLE;
   const autoRef = [
     REF_GRADE_PATH,
-    `${refAlias}_ref_65_75.jpg`,
     `${STYLE}_ref_65_75.jpg`,
+    `${refAlias}_ref_65_75.jpg`,
     `edited_refs_v24/${refAlias}_ref_16x9.jpg`,
     `${refAlias}_ref_16x9.jpg`,
     `${STYLE}_ref_master.jpg`,

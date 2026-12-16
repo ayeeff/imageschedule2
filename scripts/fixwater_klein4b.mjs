@@ -390,7 +390,7 @@ function resolveStyleRef(job) {
   if (!job.style) return job.ref;
   const alias = job.style === "studioghibli" ? "ghibli" : job.style === "cyberpunk" ? "cyber" : job.style;
   const refDir = path.dirname(path.resolve(job.ref));
-  for (const name of [`${alias}_ref_65_75.jpg`, `${job.style}_ref_65_75.jpg`, `${job.style}_ref_master.jpg`]) {
+  for (const name of [`${job.style}_ref_65_75.jpg`, `${alias}_ref_65_75.jpg`, `${job.style}_ref_master.jpg`]) {
     const resolved = path.resolve(refDir, name);
     if (fs.existsSync(resolved)) return resolved;
     if (fs.existsSync(path.resolve(name))) return path.resolve(name);
