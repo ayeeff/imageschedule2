@@ -1,0 +1,470 @@
+// scripts/lib/flat2d_gate.mjs
+//
+// Stage 1 2D gate for the 2D-first workflow: judges a styled FLAT top-down tile
+// against its source tile and class masks BEFORE the 3D render step, so a
+// hallucinated lake or a tower block on empty ground is caught while it is
+// still a flat, pixel-aligned mask violation (no oblique parallax, no occlusion).
+//
+// Reused contracts:
+//  - water_composite.mjs: evaluateCompositeGuard + WATER_COMPOSITE_MASK_DELTA
+//    (the verified-water claim must agree with the rendered water by the same
+//    delta the Stage 2 composite guard uses);
+//  - render_gates.mjs GATE_LIMITS (forest built cap);
+//  - cover_classify.mjs coverBlocks / classifyRenderCover / RENDER_FOREST_CV_MIN
+//    for block texture statistics;
+//  - post_render.mjs pixelIsStylizedWater / pixelIsForest for pixel classes.
+//
+// The gate REJECTS, it never repairs: a failing tile is reported for retry or
+// withheld, matching render_gates.mjs ("Rejection, never repair").
+
+import sharp from "sharp";
+import {
+  evaluateCompositeGuard,
+  WATER_COMPOSITE_MASK_DELTA,
+} from "./water_composite.mjs";
+import { GATE_LIMITS } from "./render_gates.mjs";
+import {
+  COASTAL_PROMPT_MIN_WATER,
+  FOREST_MIN_COVER,
+} from "./preflight.mjs";
+import { PURE_WATER_MAX_GEN_BUILT } from "./water_policy_gate.mjs";
+import { pixelIsStylizedWater, pixelIsForest } from "./post_render.mjs";
+import {
+  COVER_GRID,
+  COVER_FLOATS,
+  KIND_WATER,
+  RENDER_FOREST_CV_MIN,
+  classifyRenderCover,
+  coverBlocks,
+} from "./cover_classify.mjs";
+
+export const FLAT2D_GATE_LIMITS = Object.freeze({
+  // Hallucinated water: water pixels the source tile has no water for. 0.03 is
+  // the calibrated flag from the 350-render ai-out5 comparison; stricter than
+  // the 3D inland cap (0.05) because Stage 1 is flat and fully mask-aligned.
+  maxHallucinatedWaterFrac: 0.03,
+  // Rendered water may differ from a verified water claim by the same delta
+  // compositeVerifiedOpenSea enforces.
+  waterAgreementDelta: WATER_COMPOSITE_MASK_DELTA,
+  // Built structure on a tile with no building footprints: same cap the render
+  // gate applies to structures on pure open water.
+  maxBuiltOnEmptyLandFrac: PURE_WATER_MAX_GEN_BUILT,
+  // Tiles with buildings may restyle / redraw within this margin over source.
+  maxBuiltMargin: 0.15,
+  // Forest tiles use the existing 3D forest built cap.
+  forestMaxBuiltFrac: GATE_LIMITS.forestMaxGenBuilt,
+  // Below this source building fraction the tile counts as having no buildings.
+  builtEmptyMaxSourceFrac: 0.02,
+  // Positional masks are dilated by this many block rings before the
+  // outside-mask counts: a generative restyle drifts shorelines and footprints
+  // by up to one block. Measured on the 15-tile FLAT2D batch, every structure
+  // block outside the source built mask sat within one block of it.
+  waterMaskTolerance: 1,
+  builtMaskTolerance: 1,
+  // A block with this water share counts as a clear water block for the
+  // positional water check, and the share of clear water blocks allowed
+  // outside the source footprint (S1-water-outside-mask).
+  waterBodyBlockShare: 0.5,
+  maxHallucinatedWaterBlocksFrac: 0.03,
+});
+
+/**
+ * Grow a block mask by `radius` blocks (square structuring element). Used to
+ * give the positional checks a one-block restyle tolerance.
+ */
+export function dilateBlockMask(mask, grid, radius = 1) {
+  if (!mask || !mask.data || radius <= 0) return mask;
+  const G = mask.grid || grid;
+  const out = new Uint8Array(G * G);
+  for (let y = 0; y < G; y++) {
+    for (let x = 0; x < G; x++) {
+      if (!mask.data[y * G + x]) continue;
+      for (let dy = -radius; dy <= radius; dy++) {
+        for (let dx = -radius; dx <= radius; dx++) {
+          const yy = y + dy, xx = x + dx;
+          if (yy >= 0 && yy < G && xx >= 0 && xx < G) out[yy * G + xx] = 255;
+        }
+      }
+    }
+  }
+  return { grid: G, data: out };
+}
+
+function rgbToHsl(r, g, b) {
+  const l = 0.299 * r + 0.587 * g + 0.114 * b;
+  const mx = Math.max(r, g, b), mn = Math.min(r, g, b), d = mx - mn;
+  let h = 0;
+  if (d) {
+    if (mx === r) h = ((g - b) / d) % 6;
+    else if (mx === g) h = (b - r) / d + 2;
+    else h = (r - g) / d + 4;
+    h *= 60;
+    if (h < 0) h += 360;
+  }
+  return { h, s: mx ? d / mx : 0, v: mx / 255, l };
+}
+
+/**
+ * Flat-map stylized water, shared classifier: pixelIsStylizedWater OR the
+ * wider hue band calibrated on the five style palettes. This is the classifier
+ * of the NATURAL source tile (it defines source waterTruth and the block
+ * masks). Styled renders are measured with their own palette envelope below.
+ */
+export function pixelIsFlat2dWater(r, g, b) {
+  if (pixelIsStylizedWater(r, g, b)) return true;
+  const { h, s, v, l } = rgbToHsl(r, g, b);
+  // Dark outline inks are teal-ish too (ghibli/sinosphere #1e313d l=48.7,
+  // cyberpunk #18212b l=32.7) and must not read as water; stylized water in
+  // the tested palettes sits at l >= 60 (mint 215, cyan 155, steel-teal 76).
+  if (l <= 60 || l >= 250) return false;
+  // hue 140-208 excludes dark navy cyberpunk ground (hue 213-222); b >= r + 10
+  // keeps green vegetation (blue << green) out; g - b <= 55 keeps yellow-green
+  // grass out while admitting mint/turquoise water.
+  return h >= 140 && h <= 208 && s >= 0.15 && v >= 0.15 && b >= r + 10 && (g - b) <= 55;
+}
+
+// Palette-aware water envelopes, one per style. Calibrated on the 15-tile
+// FLAT2D batch (3 nadir z14 cells x 5 styles) by splitting style-water pixels
+// inside the source water mask from palette noise outside it:
+//   studioghibli  water #a8d5c4 (h157 s0.21 l198) / #c3e9d1 (h142 s0.16 l219);
+//                 slate roofs #739a94 (h171 l142) / #405858 (l81)
+//   sinosphere    water #7eb39c (h154 s0.30 l160) / #82baa9 (h162 s0.30 l167);
+//                 blue-grey roofs #43535c (h202 l79) / #54666f (h201 l98),
+//                 green roofs #4a775c (h144 l102)
+//   isometric     water #6ba5a5 (h179 s0.36 l148) / #6f9e9b (h176 l144);
+//                 blue-grey roofs #829ba2 (h193) / #6f858c (h194) / #819098
+//   rainforest    water #66b09b (h163 s0.42 l152) / #89cbc3 (h172 s0.32 l185);
+//                 foliage #608d71 (h143 l124)
+// cyberpunk is null: its water #193c4f (l52) and its roofs #154158 (l54) /
+// #29526f (l73) share hue and saturation, so no colour envelope separates
+// them; cyberpunk keeps the shared classifier and the gate warns
+// S1-water-palette-ambiguous instead of presenting the reading as verified.
+export const FLAT2D_WATER_ENVELOPES = Object.freeze({
+  studioghibli: Object.freeze({ hue: [134, 174], sat: [0.10, 0.60], luma: [150, 240], minBlueOverRed: 10, minGreenOverRed: 8 }),
+  sinosphere: Object.freeze({ hue: [140, 180], sat: [0.15, 1], luma: [110, 205] }),
+  isometric: Object.freeze({ hue: [158, 192], sat: [0.18, 1], luma: [110, 218] }),
+  rainforest: Object.freeze({ hue: [148, 188], sat: [0.20, 1], luma: [105, 228] }),
+  cyberpunk: null,
+});
+
+/**
+ * Palette-aware water test for a styled render. Unknown styles and the
+ * palette-ambiguous cyberpunk fall back to the shared classifier.
+ */
+export function pixelIsStyleWater(style, r, g, b) {
+  const env = style && FLAT2D_WATER_ENVELOPES[style];
+  if (!env) return pixelIsFlat2dWater(r, g, b);
+  const { h, s, l } = rgbToHsl(r, g, b);
+  if (h < env.hue[0] || h > env.hue[1]) return false;
+  if (s < env.sat[0] || s > env.sat[1]) return false;
+  if (l < env.luma[0] || l > env.luma[1]) return false;
+  if (env.minBlueOverRed !== undefined && b < r + env.minBlueOverRed) return false;
+  if (env.minGreenOverRed !== undefined && g < r + env.minGreenOverRed) return false;
+  return true;
+}
+
+/** Decode an image buffer to a square raw RGB buffer { data, width, height }. */
+export async function loadFlat2dRgb(buf, size = 256) {
+  const { data, info } = await sharp(buf)
+    .resize(size, size, { fit: "fill" })
+    .removeAlpha()
+    .raw()
+    .toBuffer({ resolveWithObject: true });
+  if (info.channels !== 3) throw new Error(`flat2d: expected 3 channels, got ${info.channels}`);
+  return { data, width: info.width, height: info.height };
+}
+
+function maskMean(mask) {
+  if (!mask || !mask.data || !mask.data.length) return null;
+  let s = 0;
+  for (let i = 0; i < mask.data.length; i++) s += mask.data[i];
+  return s / (mask.data.length * 255);
+}
+
+/**
+ * Measure a flat RGB tile ({ data, width, height }, 3 channels).
+ * Optional block masks are byte maps { grid, data } with one 0..255 share per
+ * block (same convention as downsampleWaterMask in cover_classify.mjs).
+ */
+export function analyzeFlat2dRgb(rgb, {
+  waterMask = null,
+  builtMask = null,
+  grid = null,
+  style = null,
+  waterBodyBlockShare = FLAT2D_GATE_LIMITS.waterBodyBlockShare,
+} = {}) {
+  const { data, width, height } = rgb;
+  const G = grid || builtMask?.grid || waterMask?.grid || COVER_GRID;
+  const totalPx = width * height;
+  const waterByBlock = new Uint32Array(G * G);
+  const pxByBlock = new Uint32Array(G * G);
+  // A styled render is measured with its own palette envelope; the natural
+  // source tile (style = null) keeps the shared classifier.
+  const isWater = style ? (r, g, b) => pixelIsStyleWater(style, r, g, b) : pixelIsFlat2dWater;
+  let waterPx = 0, forestPx = 0;
+  for (let y = 0; y < height; y++) {
+    const by = Math.min(G - 1, Math.floor((y * G) / height));
+    for (let x = 0; x < width; x++) {
+      const i = (y * width + x) * 3;
+      const r = data[i], g = data[i + 1], b = data[i + 2];
+      const bx = Math.min(G - 1, Math.floor((x * G) / width));
+      const bi = by * G + bx;
+      pxByBlock[bi]++;
+      if (isWater(r, g, b)) {
+        waterPx++;
+        waterByBlock[bi]++;
+      } else if (pixelIsForest(r, g, b)) {
+        forestPx++;
+      }
+    }
+  }
+
+  const blocks = coverBlocks(rgb, { grid: G });
+  const kinds = classifyRenderCover(blocks);
+  const structureFlags = new Uint8Array(G * G);
+  let structureBlocks = 0;
+  for (let i = 0; i < G * G; i++) {
+    const o = i * COVER_FLOATS;
+    const mr = blocks.data[o], mg = blocks.data[o + 1], mb = blocks.data[o + 2];
+    const cv = blocks.data[o + 4];
+    // A textured water pattern still reads as water pixel-by-pixel, so a block
+    // whose pixels are mostly flat water is never a structure block. Without
+    // this, a pure-water flat source tile measured structureFrac 0.73.
+    const waterShare = pxByBlock[i] ? waterByBlock[i] / pxByBlock[i] : 0;
+    const blockWater = kinds[i] === KIND_WATER || waterShare >= 0.30;
+    const blockGreen = !blockWater && mg >= mr + 5 && mg >= mb + 3;
+    if (!blockWater && !blockGreen && cv >= RENDER_FOREST_CV_MIN) {
+      structureFlags[i] = 1;
+      structureBlocks++;
+    }
+  }
+
+  let hallucinatedWaterFrac = null;
+  let hallucinatedWaterBlocksFrac = null;
+  if (waterMask && waterMask.data && waterMask.grid === G) {
+    let outside = 0;
+    let outsideBlocks = 0;
+    for (let i = 0; i < G * G; i++) {
+      if (waterMask.data[i] !== 0) continue;
+      outside += waterByBlock[i];
+      if (pxByBlock[i] && waterByBlock[i] / pxByBlock[i] >= waterBodyBlockShare) outsideBlocks++;
+    }
+    hallucinatedWaterFrac = outside / totalPx;
+    hallucinatedWaterBlocksFrac = outsideBlocks / (G * G);
+  }
+  let hallucinatedBuiltFrac = null;
+  if (builtMask && builtMask.data && builtMask.grid === G) {
+    let outside = 0;
+    for (let i = 0; i < G * G; i++) if (builtMask.data[i] === 0 && structureFlags[i]) outside++;
+    hallucinatedBuiltFrac = outside / (G * G);
+  }
+
+  return {
+    blockGrid: G,
+    waterFrac: waterPx / totalPx,
+    forestFrac: forestPx / totalPx,
+    structureFrac: structureBlocks / (G * G),
+    hallucinatedWaterFrac,
+    hallucinatedWaterBlocksFrac,
+    hallucinatedBuiltFrac,
+    maskWaterFrac: maskMean(waterMask),
+    maskBuiltFrac: maskMean(builtMask),
+  };
+}
+
+/**
+ * Evaluate the Stage 1 2D gate.
+ *
+ * renderRgb            styled flat 2D tile, raw RGB { data, width, height }
+ * sourceRgb            optional source flat 2D tile (fallback for class fractions)
+ * sourceWaterFrac      verified water fraction of the source cell (0..1)
+ * sourceWaterVerified  true when sourceWaterFrac comes from the verified mask
+ * sourceBuiltFrac      building footprint share of the source cell (0..1)
+ * waterMask / builtMask  optional block byte maps { grid, data } (0..255); the
+ *                        render comparison dilates them by the limit tolerance
+ * style                style key: selects the palette water envelope for the
+ *                      render (SOURCE is always measured with the shared one)
+ * forestFrac           optional source forest share (else measured from sourceRgb/render)
+ * limits               overrides for FLAT2D_GATE_LIMITS
+ */
+export function evaluateFlat2dGate({
+  renderRgb,
+  sourceRgb = null,
+  sourceWaterFrac = null,
+  sourceWaterVerified = false,
+  sourceBuiltFrac = null,
+  waterMask = null,
+  builtMask = null,
+  forestFrac = null,
+  style = null,
+  grid = null,
+  limits = {},
+} = {}) {
+  const L = { ...FLAT2D_GATE_LIMITS, ...limits };
+  const failures = [];
+  const warnings = [];
+  if (!renderRgb || !renderRgb.data) {
+    return { ok: false, style, failures: ["S1-missing-render-rgb"], warnings, metrics: null, guard: null };
+  }
+  const G = grid || builtMask?.grid || waterMask?.grid || COVER_GRID;
+  if (style && style in FLAT2D_WATER_ENVELOPES && !FLAT2D_WATER_ENVELOPES[style]) {
+    warnings.push(`S1-water-palette-ambiguous:${style}`);
+  }
+  const renderWaterMask = waterMask && waterMask.data
+    ? dilateBlockMask(waterMask, G, L.waterMaskTolerance)
+    : waterMask;
+  const renderBuiltMask = builtMask && builtMask.data
+    ? dilateBlockMask(builtMask, G, L.builtMaskTolerance)
+    : builtMask;
+  const render = analyzeFlat2dRgb(renderRgb, {
+    waterMask: renderWaterMask,
+    builtMask: renderBuiltMask,
+    grid: G,
+    style,
+    waterBodyBlockShare: L.waterBodyBlockShare,
+  });
+  const source = sourceRgb ? analyzeFlat2dRgb(sourceRgb, { grid: G }) : null;
+
+  let srcWater = sourceWaterFrac;
+  if (srcWater === null || srcWater === undefined) srcWater = render.maskWaterFrac;
+  if (srcWater === null || srcWater === undefined) srcWater = source ? source.waterFrac : null;
+  if (srcWater === null) {
+    srcWater = 0;
+    warnings.push("S1-source-water-missing-assumed-dry");
+  }
+  srcWater = Math.max(0, Number(srcWater) || 0);
+
+  let srcBuilt = sourceBuiltFrac;
+  if (srcBuilt === null || srcBuilt === undefined) srcBuilt = render.maskBuiltFrac;
+  if (srcBuilt !== null && srcBuilt !== undefined) srcBuilt = Math.max(0, Number(srcBuilt) || 0);
+  const forestCover = forestFrac !== null && forestFrac !== undefined
+    ? Math.max(0, Number(forestFrac) || 0)
+    : (source ? source.forestFrac : render.forestFrac);
+
+  // ---- water ----
+  let guard = null;
+  const hasSourceWater = srcWater >= COASTAL_PROMPT_MIN_WATER;
+  if (hasSourceWater) {
+    if (sourceWaterVerified) {
+      guard = evaluateCompositeGuard({
+        maskWaterFraction: render.waterFrac,
+        verifiedWaterFraction: srcWater,
+        verified: true,
+        limit: L.waterAgreementDelta,
+      });
+      if (!guard.apply) {
+        if (render.waterFrac > srcWater) failures.push(`S1-hallucinated-water:${render.waterFrac.toFixed(3)}>${srcWater.toFixed(3)}`);
+        else failures.push(`S1-dropped-water:${render.waterFrac.toFixed(3)}<${srcWater.toFixed(3)}`);
+        failures.push(`S1-water-mask-mismatch:${guard.status}:delta=${guard.delta.toFixed(3)}`);
+      }
+    } else {
+      const delta = render.waterFrac - srcWater;
+      if (Math.abs(delta) > L.waterAgreementDelta) {
+        failures.push(delta > 0
+          ? `S1-hallucinated-water:${render.waterFrac.toFixed(3)}>${srcWater.toFixed(3)}`
+          : `S1-dropped-water:${render.waterFrac.toFixed(3)}<${srcWater.toFixed(3)}`);
+      }
+    }
+    // Positional water check on whole blocks: a restyle leaves scattered pale
+    // edge pixels on roofs and shorelines, but an invented lake is made of
+    // clear water blocks outside the (dilated) source footprint.
+    if (render.hallucinatedWaterBlocksFrac !== null && render.hallucinatedWaterBlocksFrac > L.maxHallucinatedWaterBlocksFrac) {
+      failures.push(`S1-water-outside-mask:${render.hallucinatedWaterBlocksFrac.toFixed(3)}>${L.maxHallucinatedWaterBlocksFrac}`);
+    }
+  } else {
+    const water = render.hallucinatedWaterFrac !== null ? render.hallucinatedWaterFrac : render.waterFrac;
+    if (water > L.maxHallucinatedWaterFrac) {
+      failures.push(`S1-hallucinated-water:${water.toFixed(3)}>${L.maxHallucinatedWaterFrac}`);
+    }
+  }
+
+  // ---- built ----
+  const noBuiltTruth = (srcBuilt === null || srcBuilt === undefined) && !(builtMask && builtMask.data);
+  if (noBuiltTruth) {
+    if (forestCover >= FOREST_MIN_COVER) {
+      if (render.structureFrac > L.forestMaxBuiltFrac) {
+        failures.push(`S1-forest-built:${render.structureFrac.toFixed(3)}>${L.forestMaxBuiltFrac}`);
+      }
+    } else {
+      failures.push("S1-built-truth-missing");
+    }
+  } else if (srcBuilt !== null && srcBuilt !== undefined) {
+    if (forestCover >= FOREST_MIN_COVER) {
+      if (render.structureFrac > L.forestMaxBuiltFrac) {
+        failures.push(`S1-forest-built:${render.structureFrac.toFixed(3)}>${L.forestMaxBuiltFrac}`);
+      }
+    } else if (srcBuilt < L.builtEmptyMaxSourceFrac) {
+      if (render.structureFrac > L.maxBuiltOnEmptyLandFrac) {
+        failures.push(`S1-hallucinated-built:${render.structureFrac.toFixed(3)}>${L.maxBuiltOnEmptyLandFrac}`);
+      }
+    } else if (render.structureFrac > srcBuilt + L.maxBuiltMargin) {
+      failures.push(`S1-built-growth:${render.structureFrac.toFixed(3)}>${(srcBuilt + L.maxBuiltMargin).toFixed(3)}`);
+    }
+  }
+  if (render.hallucinatedBuiltFrac !== null && render.hallucinatedBuiltFrac > L.maxBuiltOnEmptyLandFrac) {
+    failures.push(`S1-hallucinated-built-pos:${render.hallucinatedBuiltFrac.toFixed(3)}>${L.maxBuiltOnEmptyLandFrac}`);
+  }
+
+  const uniq = [...new Set(failures)];
+  return {
+    ok: uniq.length === 0,
+    style,
+    failures: uniq,
+    warnings,
+    guard,
+    metrics: {
+      renderWaterFrac: +render.waterFrac.toFixed(4),
+      sourceWaterFrac: +srcWater.toFixed(4),
+      waterDelta: +(render.waterFrac - srcWater).toFixed(4),
+      hallucinatedWaterFrac: render.hallucinatedWaterFrac === null ? null : +render.hallucinatedWaterFrac.toFixed(4),
+      hallucinatedWaterBlocksFrac: render.hallucinatedWaterBlocksFrac === null ? null : +render.hallucinatedWaterBlocksFrac.toFixed(4),
+      renderStructureFrac: +render.structureFrac.toFixed(4),
+      sourceBuiltFrac: srcBuilt === null || srcBuilt === undefined ? null : +srcBuilt.toFixed(4),
+      hallucinatedBuiltFrac: render.hallucinatedBuiltFrac === null ? null : +render.hallucinatedBuiltFrac.toFixed(4),
+      forestFrac: +forestCover.toFixed(4),
+      blockGrid: G,
+    },
+  };
+}
+
+/**
+ * Positional block masks from a flat 2D SOURCE tile, same block rule as
+ * analyzeFlat2dRgb: a block is water when >= 30% of its pixels are flat water;
+ * a block is built when it is textured, not water, not green (structure flag).
+ * Shared by the batch runner and the re-score script so both build identical
+ * masks straight from the saved source tile.
+ */
+export function buildFlat2dSourceMasks(rgb, G = 16) {
+  const { data, width, height } = rgb;
+  const waterPx = new Uint32Array(G * G);
+  const total = new Uint32Array(G * G);
+  for (let y = 0; y < height; y++) {
+    const by = Math.min(G - 1, Math.floor((y * G) / height));
+    for (let x = 0; x < width; x++) {
+      const bx = Math.min(G - 1, Math.floor((x * G) / width));
+      const bi = by * G + bx;
+      const i = (y * width + x) * 3;
+      total[bi]++;
+      if (pixelIsFlat2dWater(data[i], data[i + 1], data[i + 2])) waterPx[bi]++;
+    }
+  }
+  const waterData = new Uint8Array(G * G);
+  const builtData = new Uint8Array(G * G);
+  for (let i = 0; i < G * G; i++) {
+    if (total[i] && waterPx[i] / total[i] >= 0.30) waterData[i] = 255;
+  }
+  const blocks = coverBlocks(rgb, { grid: G });
+  const kinds = classifyRenderCover(blocks);
+  for (let i = 0; i < G * G; i++) {
+    const o = i * COVER_FLOATS;
+    const mr = blocks.data[o], mg = blocks.data[o + 1], mb = blocks.data[o + 2];
+    const cv = blocks.data[o + 4];
+    const blockWater = kinds[i] === KIND_WATER;
+    const blockGreen = !blockWater && mg >= mr + 5 && mg >= mb + 3;
+    if (!blockWater && !blockGreen && cv >= RENDER_FOREST_CV_MIN) builtData[i] = 255;
+  }
+  return {
+    waterMask: { grid: G, data: waterData },
+    builtMask: { grid: G, data: builtData },
+  };
+}

@@ -1,0 +1,290 @@
+#!/usr/bin/env node
+// Stage 1 batch runner for the 2D-first workflow.
+//
+// For every flat 2D source tile x style:
+//   1. measure the source tile's water / forest / structure fractions
+//      (lib/flat2d_gate.mjs analyzeFlat2dRgb, same block grid the gate uses);
+//   2. route the prompt class (lib/flat2d_prompts.mjs routeFlat2dClass) and
+//      build the audited strictly-nadir prompt (buildFlat2dPrompt, strict);
+//   3. call FLUX.2 Klein 4B once with the flat source tile + style reference;
+//   4. gate the styled tile with evaluateFlat2dGate against the source tile and
+//      its positional water / built block masks;
+//   5. write the styled tile to <out>/styled/<style>/z<z>/<x>_<y>.png - the
+//      layout build-styled-ground-pmtiles.mjs packs into a styled-ground raster.
+//
+// Report: <out>/report.json (checkpointed after every call).
+//
+//   node scripts/flat2d_batch.mjs --tiles z14/4824_6157.png,... --out scratch/flat2d-e2e
+//     [--styles all|studioghibli,cyberpunk] [--input-size 1024] [--out-size 1024]
+//     [--dry-run] [--max-calls 25]
+//
+// Credentials come from D:/github/imageschedule2/.env (workers_ai) and are
+// never printed.
+import fs from "node:fs";
+import path from "node:path";
+import { createRequire } from "node:module";
+const require = createRequire(import.meta.url);
+const sharp = require("sharp");
+
+import { THEMES } from "./lib/themes.mjs";
+import {
+  FLAT2D_STYLES,
+  FLAT2D_CLASSES,
+  routeFlat2dClass,
+  buildFlat2dPrompt,
+} from "./lib/flat2d_prompts.mjs";
+import {
+  loadFlat2dRgb,
+  analyzeFlat2dRgb,
+  evaluateFlat2dGate,
+  buildFlat2dSourceMasks,
+} from "./lib/flat2d_gate.mjs";
+
+const IMG_DIR = "D:/github/imageschedule2";
+const MODEL = "@cf/black-forest-labs/flux-2-klein-4b";
+const GRID = 16;
+
+function loadEnv(file) {
+  if (!fs.existsSync(file)) return;
+  for (const line of fs.readFileSync(file, "utf8").split(/\r?\n/)) {
+    const m = line.match(/^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)\s*$/);
+    if (!m) continue;
+    const val = m[2].replace(/^['"]|['"]$/g, "");
+    if (!process.env[m[1]]) process.env[m[1]] = val;
+  }
+}
+loadEnv("D:/github/imageschedule2/.env");
+loadEnv("D:/github/geo/site/.env");
+
+const API_TOKEN = process.env.workers_ai || process.env.CLOUDFLARE_API_TOKEN || "";
+const ACCOUNT_ID = process.env.workers_ai
+  ? "7890a61c85556347873cab7406eecbf7"
+  : (process.env.CLOUDFLARE_ACCOUNT_ID || "");
+
+const argv = process.argv.slice(2);
+const arg = (n, d) => {
+  const i = argv.indexOf("--" + n);
+  return i >= 0 && argv[i + 1] ? argv[i + 1] : d;
+};
+const DRY_RUN = argv.includes("--dry-run");
+const TILES = (arg("tiles", "") || "").split(",").map((s) => s.trim()).filter(Boolean);
+const OUT = path.resolve(arg("out", "scratch/flat2d-e2e"));
+const STYLES_ARG = (arg("styles", "all") || "all").toLowerCase();
+const STYLES = STYLES_ARG === "all"
+  ? [...FLAT2D_STYLES]
+  : STYLES_ARG.split(",").map((s) => s.trim()).filter(Boolean);
+const INPUT_SIZE = parseInt(arg("input-size", "1024"), 10);
+const OUT_SIZE = parseInt(arg("out-size", "1024"), 10);
+const MAX_CALLS = parseInt(arg("max-calls", "25"), 10);
+
+if (!TILES.length) {
+  console.error("usage: node scripts/flat2d_batch.mjs --tiles <z14/x_y.png,...> --out <dir> [--styles all] [--dry-run]");
+  process.exit(2);
+}
+for (const s of STYLES) {
+  if (!FLAT2D_STYLES.includes(s)) { console.error("unknown style: " + s); process.exit(2); }
+  if (!THEMES[s]) { console.error("no THEMES entry/styleRef for: " + s); process.exit(2); }
+}
+
+const refCache = new Map();
+async function styleRefBuf(style) {
+  if (refCache.has(style)) return refCache.get(style);
+  const refPath = path.join(IMG_DIR, THEMES[style].styleRef);
+  const buf = await sharp(refPath).resize(512, 512, { fit: "inside" }).jpeg({ quality: 92 }).toBuffer();
+  refCache.set(style, { buf, name: THEMES[style].styleRef });
+  return refCache.get(style);
+}
+
+async function callFlux({ prompt, inputBuf, inputName, refBuf, refName }) {
+  let lastErr = "";
+  for (let attempt = 1; attempt <= 6; attempt++) {
+    const form = new FormData();
+    form.append("prompt", prompt);
+    form.append("input_image_0", new Blob([inputBuf], { type: "image/jpeg" }), inputName);
+    form.append("input_image_1", new Blob([refBuf], { type: "image/jpeg" }), refName);
+    form.append("width", String(OUT_SIZE));
+    form.append("height", String(OUT_SIZE));
+    form.append("guidance", "1.0");
+    form.append("steps", "4");
+    form.append("seed", "42");
+    let res;
+    try {
+      res = await fetch(
+        `https://api.cloudflare.com/client/v4/accounts/${ACCOUNT_ID}/ai/run/${MODEL}`,
+        { method: "POST", headers: { Authorization: `Bearer ${API_TOKEN}` }, body: form }
+      );
+    } catch (e) {
+      lastErr = "fetch " + e.message;
+      await new Promise((r) => setTimeout(r, 2500 * attempt));
+      continue;
+    }
+    if (res.ok) {
+      const ct = res.headers.get("content-type") || "";
+      if (ct.includes("application/json")) {
+        const j = await res.json();
+        if (!j?.result?.image) throw new Error("No image in CF AI JSON");
+        return Buffer.from(j.result.image, "base64");
+      }
+      return Buffer.from(await res.arrayBuffer());
+    }
+    const text = await res.text();
+    lastErr = `HTTP ${res.status}: ${text.slice(0, 200)}`;
+    const retryable = res.status === 429 || res.status === 408 || res.status >= 500 || text.includes("3040") || text.includes("3046");
+    if (retryable && attempt < 6) {
+      await new Promise((r) => setTimeout(r, 2500 * attempt));
+      continue;
+    }
+    throw new Error(lastErr);
+  }
+  throw new Error(lastErr || "exhausted retries");
+}
+
+const tasks = [];
+for (const entry of TILES) {
+  // "path/to/z14/x_y.png" or "path/to/z14/x_y.png::LAND" to override the routed
+  // class (a production batch feeds verified classes from Stage 0 masks).
+  const [tf, forcedRaw] = entry.split("::");
+  const forcedClass = forcedRaw ? forcedRaw.trim().toUpperCase() : "";
+  if (forcedClass && !FLAT2D_CLASSES.includes(forcedClass)) {
+    console.error("unknown forced class: " + forcedClass);
+    process.exit(2);
+  }
+  const m = /z(\d+)[/\\](\d+)_(\d+)\.(png|jpe?g|webp)$/i.exec(tf);
+  if (!m) { console.error("tile path must end in z<z>/<x>_<y>.png : " + tf); process.exit(2); }
+  const srcPath = path.resolve(tf);
+  if (!fs.existsSync(srcPath)) { console.error("tile not found: " + srcPath); process.exit(2); }
+  const tile = { z: Number(m[1]), x: Number(m[2]), y: Number(m[3]), srcPath, forcedClass: forcedClass || null, label: `z${m[1]}/${m[2]}_${m[3]}` };
+  for (const style of STYLES) tasks.push({ tile, style });
+}
+if (!DRY_RUN && tasks.length > MAX_CALLS) {
+  console.error(`refusing ${tasks.length} paid calls (cap ${MAX_CALLS}); raise --max-calls to proceed`);
+  process.exit(2);
+}
+if (!DRY_RUN && (!ACCOUNT_ID || !API_TOKEN)) {
+  console.error("missing Cloudflare credentials (workers_ai in .env)");
+  process.exit(2);
+}
+
+fs.mkdirSync(OUT, { recursive: true });
+const REPORT = path.join(OUT, "report.json");
+let report = { startedAt: new Date().toISOString(), model: MODEL, inputSize: INPUT_SIZE, outSize: OUT_SIZE, results: [] };
+if (fs.existsSync(REPORT)) {
+  try {
+    const prev = JSON.parse(fs.readFileSync(REPORT, "utf8"));
+    report = { ...report, ...prev, results: prev.results || [] };
+  } catch {}
+}
+const saveReport = () => {
+  report.updatedAt = new Date().toISOString();
+  fs.writeFileSync(REPORT, JSON.stringify(report, null, 1));
+};
+
+// Source measurements are cached per tile, independent of style.
+const sourceCache = new Map();
+async function sourceInfo(t) {
+  if (sourceCache.has(t.srcPath)) return sourceCache.get(t.srcPath);
+  const srcBuf = fs.readFileSync(t.srcPath);
+  const rgb = await loadFlat2dRgb(srcBuf, 256);
+  const a = analyzeFlat2dRgb(rgb, { grid: GRID });
+  const masks = buildFlat2dSourceMasks(rgb, GRID);
+  const routedClass = routeFlat2dClass({ waterFrac: a.waterFrac, forestFrac: a.forestFrac, builtFrac: a.structureFrac });
+  const cls = t.forcedClass || routedClass;
+  // Water truth for the prompt/gate. A forced dry class (LAND/FOREST) declares
+  // zero source water, mirroring a verified mask of 0; otherwise the measured
+  // flat-water share stands in for the verified mask.
+  const dryClass = cls === "LAND" || cls === "FOREST";
+  const waterTruth = dryClass ? 0 : a.waterFrac;
+  const waterVerified = !dryClass;
+  const waterMask = dryClass ? { grid: GRID, data: new Uint8Array(GRID * GRID) } : masks.waterMask;
+  const inputJpeg = await sharp(srcBuf)
+    .resize(INPUT_SIZE, INPUT_SIZE, { fit: "fill", kernel: sharp.kernel.lanczos3 })
+    .jpeg({ quality: 95, chromaSubsampling: "4:4:4" })
+    .toBuffer();
+  const info = { srcBuf, rgb, a, masks: { ...masks, waterMask }, cls, routedClass, waterTruth, waterVerified, inputJpeg };
+  sourceCache.set(t.srcPath, info);
+  return info;
+}
+
+let calls = 0;
+for (const task of tasks) {
+  const { tile, style } = task;
+  const si = await sourceInfo(tile);
+  const pct = Math.round(si.waterTruth * 100);
+  const built = buildFlat2dPrompt({
+    style,
+    promptClass: si.cls,
+    waterFrac: si.waterTruth,
+    forestFrac: si.a.forestFrac,
+    builtFrac: si.a.structureFrac,
+    waterPctLabel: pct > 0 ? pct + "%" : "",
+    bridgesLabel: "no",
+    strict: true,
+  });
+  const baseRec = {
+    tile: tile.label, z: tile.z, x: tile.x, y: tile.y, srcPath: tile.srcPath, style,
+    promptClass: si.cls, routedClass: si.routedClass, forcedClass: tile.forcedClass,
+    hasBuilt: built.hasBuilt, hasWater: built.hasWater, waterTruth: +si.waterTruth.toFixed(4),
+    source: {
+      waterFrac: +si.a.waterFrac.toFixed(4),
+      forestFrac: +si.a.forestFrac.toFixed(4),
+      structureFrac: +si.a.structureFrac.toFixed(4),
+      blockGrid: GRID,
+    },
+    prompt: built.prompt,
+  };
+  if (DRY_RUN) {
+    console.log(`[dry] ${tile.label} ${style} class=${si.cls}${tile.forcedClass ? '(forced)' : ''} built=${built.hasBuilt} waterTruth=${si.waterTruth.toFixed(3)} forest=${si.a.forestFrac.toFixed(3)} struct=${si.a.structureFrac.toFixed(3)}`);
+    report.results.push({ ...baseRec, dryRun: true });
+    continue;
+  }
+  const ref = await styleRefBuf(style);
+  const t0 = Date.now();
+  try {
+    const outBuf = await callFlux({
+      prompt: built.prompt,
+      inputBuf: si.inputJpeg,
+      inputName: tile.label.replace(/\//g, "-") + "-flat2d.jpg",
+      refBuf: ref.buf,
+      refName: ref.name,
+    });
+    calls++;
+    const meta = await sharp(outBuf).metadata();
+    const outDir = path.join(OUT, "styled", style, "z" + tile.z);
+    fs.mkdirSync(outDir, { recursive: true });
+    const outPath = path.join(outDir, `${tile.x}_${tile.y}.png`);
+    await sharp(outBuf).png().toFile(outPath);
+
+    const renderRgb = await loadFlat2dRgb(outBuf, 256);
+    const gate = evaluateFlat2dGate({
+      renderRgb,
+      sourceRgb: si.rgb,
+      sourceWaterFrac: si.waterTruth,
+      sourceWaterVerified: si.waterVerified,
+      sourceBuiltFrac: si.a.structureFrac,
+      waterMask: si.masks.waterMask,
+      builtMask: si.masks.builtMask,
+      forestFrac: si.a.forestFrac,
+      style,
+      grid: GRID,
+    });
+    const rec = {
+      ...baseRec,
+      ok: true,
+      outPath,
+      outDims: `${meta.width}x${meta.height}`,
+      gate,
+      ms: Date.now() - t0,
+    };
+    report.results.push(rec);
+    saveReport();
+    console.log(
+      `[${report.results.filter((r) => r.ok).length}] ${tile.label} ${style} class=${si.cls} gate=${gate.ok ? "PASS" : "FAIL"} ${gate.failures.join(";")}`
+    );
+  } catch (e) {
+    report.results.push({ ...baseRec, ok: false, error: String(e.message).slice(0, 300), ms: Date.now() - t0 });
+    saveReport();
+    console.log(`FAIL ${tile.label} ${style}: ${String(e.message).slice(0, 160)}`);
+  }
+}
+saveReport();
+console.log(`flat2d-batch: tasks=${tasks.length} calls=${calls} dryRun=${DRY_RUN} report=${REPORT}`);

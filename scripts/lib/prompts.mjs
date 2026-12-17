@@ -19,10 +19,10 @@ import { regionalUrbanBlock, regionForCity, REGIONAL_PRESETS } from "./regional_
 
 export { FULL_BLEED_CLAUSE, regionalUrbanBlock, regionForCity, REGIONAL_PRESETS };
 
-const NADIR_PREFIX =
+export const NADIR_PREFIX =
   "Strict 90-degree vertical nadir satellite map illustration, flat top-down orthographic plan view looking straight down at the ground, zero 3D tilt, zero isometric projection. Exactly preserve the spatial layout, boundaries, and color regions of input_image_0.";
 
-const NADIR_SUFFIX =
+export const NADIR_SUFFIX =
   "Clean 2D vector cartography style, flat cel-shaded colors, overhead nadir perspective.";
 
 const AXONOMETRIC_25D_PREFIX =
@@ -31,7 +31,7 @@ const AXONOMETRIC_25D_PREFIX =
 const AXONOMETRIC_25D_SUFFIX =
   "Crisp 2.5D axonometric city illustration, high-angle rooftop and short side-facade extrusion confined strictly to urban parcels, continuous edge-to-edge street alignment.";
 
-const UNIFIED_WATER_RULE =
+export const UNIFIED_WATER_RULE =
   "Render ONLY the blue-masked regions as flat open sea and bay water; solid dry hillside ground everywhere outside the blue mask.";
 
 const UNIFIED_URBAN_FOREST_RULES =
