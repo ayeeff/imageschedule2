@@ -51,6 +51,17 @@ export const ISO3D_BUILT_MIN_FRAC = 0.02;
 // sparse-ground clause (only ~X% built, no invented city on the open rest).
 export const SPARSE_BUILT_MAX_FRAC = 0.3;
 
+// Built share at/above which a built tile is "dense": its prompt carries the
+// dense built-fabric clause. The 50-cell both-bench run left the upper-left
+// quadrant as a bare street grid on 5655_13120 (source 99% built; render
+// structure 0.887 studioghibli, 0.742 isometric), so dense tiles state that
+// every block in every quadrant must carry extruded buildings.
+export const DENSE_BUILT_MIN_FRAC = 0.75;
+
+export function denseBuiltClause(builtPct) {
+  return `DENSE BUILT FABRIC: about ${builtPct}% of input_image_0 is built-up blocks \u2014 extrude 2.5D buildings on every block across the ENTIRE frame including the top-left, top-right, bottom-left and bottom-right corners; every block shown built in input_image_0 must carry its own extruded buildings, with no empty quadrant, no blank grid area, and no bare street left without buildings.`;
+}
+
 // 2.5D prefixes/suffixes without any building noun, used on tiles with no
 // building footprint (sparse LAND, FOREST) and on open water. Keeping them
 // noun-free is what makes S3-built-noun-without-footprint enforceable.
@@ -275,6 +286,9 @@ export function buildIso3dPrompt({
     ? ` IMPORTANT: built structures occupy only about ${builtPct}% of input_image_0 and the rest is ${cls === "WATER_STYLE" ? "open ground or water" : "open ground"}. Do NOT add or invent buildings, blocks, houses, towers or streets outside those existing footprints; keep at least ${100 - builtPct}% of the frame as ${cls === "WATER_STYLE" ? "open ground, fields, desert, scrub, vegetation or water" : "open ground, fields, desert, scrub and vegetation"} exactly where input_image_0 shows them.`
     : "";
 
+  const denseClause = hasBuilt && built >= DENSE_BUILT_MIN_FRAC
+    ? " " + denseBuiltClause(builtPct)
+    : "";
   let prompt;
   if (cls === "LAND") {
     prompt = [
@@ -283,6 +297,7 @@ export function buildIso3dPrompt({
       `2.5D axonometric surface styling: ${surface}.`,
       builtClause.trim(),
       sparseClause.trim(),
+      denseClause.trim(),
       "The entire tile is dry solid ground.",
       PRESERVE_ONLY_CLAUSE,
       anchor.trim(),
@@ -338,6 +353,7 @@ export function buildIso3dPrompt({
       `2.5D axonometric surface styling: ${surface}, and ${waterSurface} where input_image_0 shows water.`,
       builtClause.trim(),
       sparseClause.trim(),
+      denseClause.trim(),
       `CRITICAL: ${pct} of input_image_0 is verified open water marked as blue rippled water — keep all blue water areas 100% calm, empty, flat stylized water with ZERO structures inside. Keep water covering that same ${pct} share in the same location: never shrink, widen, or add water.`,
       bridgeRule.trim(),
       UNIFIED_WATER_RULE,

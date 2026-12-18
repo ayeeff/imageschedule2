@@ -8,6 +8,8 @@ import {
   ISO3D_CLASSES,
   ISO3D_BUILT_MIN_FRAC,
   SPARSE_BUILT_MAX_FRAC,
+  DENSE_BUILT_MIN_FRAC,
+  denseBuiltClause,
   PRESERVE_ONLY_CLAUSE,
   DRY_LAND_CLAUSE,
   BUILT_OBJECT_WORDS,
@@ -764,6 +766,20 @@ check("lightnorm: benchmark threshold is 10%", ISO3D_LIGHT_MAX_DEVIATION === 0.1
   check("pairs: labels fall back to tile id when style is absent", txNoStyle.leftText === "z15/1_2 | ORIGINAL SAT" && txNoStyle.rightText === "z15/1_2 | AI RENDER");
   const txNone = iso3dPairLabelTexts({});
   check("pairs: labels default to panel names without id", txNone.leftText === "ORIGINAL SAT" && txNone.rightText === "AI RENDER");
+}
+
+// ---------------------------------------------------------------------------
+// Dense built-fabric clause for near-saturated built tiles
+// ---------------------------------------------------------------------------
+check("dense clause: threshold is 0.75", DENSE_BUILT_MIN_FRAC === 0.75);
+check("dense clause: text names all four corners", denseBuiltClause(99).includes("top-left, top-right, bottom-left and bottom-right corners") && denseBuiltClause(99).includes("DENSE BUILT FABRIC"));
+for (const style of ISO3D_STYLES) {
+  const dense = buildIso3dPrompt({ style, promptClass: "LAND", waterFrac: 0, forestFrac: 0.016, builtFrac: 0.992, strict: true });
+  check("dense clause: " + style + " 99% built LAND prompt carries DENSE BUILT FABRIC", dense.ok === true && dense.prompt.includes("DENSE BUILT FABRIC") && dense.prompt.includes("top-left") && dense.prompt.includes("bottom-right corners"), dense.audit && dense.audit.failures.join(","));
+  const mid = buildIso3dPrompt({ style, promptClass: "LAND", waterFrac: 0, forestFrac: 0.3, builtFrac: 0.5, strict: true });
+  check("dense clause: " + style + " 50% built LAND prompt has no dense clause", mid.ok === true && !mid.prompt.includes("DENSE BUILT FABRIC"), mid.audit && mid.audit.failures.join(","));
+  const coastal = buildIso3dPrompt({ style, promptClass: "WATER_STYLE", waterFrac: 0.1, forestFrac: 0.1, builtFrac: 0.85, strict: true });
+  check("dense clause: " + style + " dense WATER_STYLE prompt carries it and audits ok", coastal.ok === true && coastal.prompt.includes("DENSE BUILT FABRIC"), coastal.audit && coastal.audit.failures.join(","));
 }
 
 console.log(fails.length
