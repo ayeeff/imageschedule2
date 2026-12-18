@@ -260,14 +260,19 @@ export function buildIso3dPrompt({
   const surface = hasBuilt ? ISO3D_SURFACES[style].built : ISO3D_SURFACES[style].empty;
   const waterSurface = ISO3D_WATER_SURFACES[style];
   const builtPct = Math.max(0, Math.min(100, Math.round(built * 100)));
+  // Coastal prompts keep an explicit share for water in both coverage sentences
+  // so "the rest" never tells the model to turn a small bay into dry land.
+  const restLand = cls === "WATER_STYLE"
+    ? "open ground, water, roads, parks and vegetation"
+    : "open ground, roads, parks and vegetation";
   const builtClause = hasBuilt
-    ? ` ${EXTRUSION_CLAUSE} Built structures cover about ${builtPct}% of input_image_0; leave the remaining ${100 - builtPct}% as open ground, roads, parks and vegetation with no added structures.`
+    ? ` ${EXTRUSION_CLAUSE} Built structures cover about ${builtPct}% of input_image_0; leave the remaining ${100 - builtPct}% as ${restLand} with no added structures.`
     : " Leave every parcel without existing structures as plain open ground.";
   // Sparse built tile: the model still filled open ground with new city blocks
   // on the 50-call v2 batch (19234_13526 desert, 7353_14597 scrub, 9657_12334
   // field) in the more illustrative styles, so the share is stated again.
   const sparseClause = hasBuilt && built < SPARSE_BUILT_MAX_FRAC
-    ? ` IMPORTANT: built structures occupy only about ${builtPct}% of input_image_0 and the rest is open ground. Do NOT add or invent buildings, blocks, houses, towers or streets outside those existing footprints; keep at least ${100 - builtPct}% of the frame as open ground, fields, desert, scrub and vegetation exactly where input_image_0 shows them.`
+    ? ` IMPORTANT: built structures occupy only about ${builtPct}% of input_image_0 and the rest is ${cls === "WATER_STYLE" ? "open ground or water" : "open ground"}. Do NOT add or invent buildings, blocks, houses, towers or streets outside those existing footprints; keep at least ${100 - builtPct}% of the frame as ${cls === "WATER_STYLE" ? "open ground, fields, desert, scrub, vegetation or water" : "open ground, fields, desert, scrub and vegetation"} exactly where input_image_0 shows them.`
     : "";
 
   let prompt;
