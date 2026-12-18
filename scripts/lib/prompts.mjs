@@ -25,10 +25,10 @@ export const NADIR_PREFIX =
 export const NADIR_SUFFIX =
   "Clean 2D vector cartography style, flat cel-shaded colors, overhead nadir perspective.";
 
-const AXONOMETRIC_25D_PREFIX =
+export const AXONOMETRIC_25D_PREFIX =
   "High-angle 65-to-75-degree 2.5D axonometric top-down city map illustration preserving exact ground-plan footprint alignment, street grid coordinates, and color regions of input_image_0. Extrude ONLY urban buildings on land parcels with crisp rooftop detail and short shaded side facades scaled proportionally to footprint area and block density without vertical stretching or perspective vanishing points.";
 
-const AXONOMETRIC_25D_SUFFIX =
+export const AXONOMETRIC_25D_SUFFIX =
   "Crisp 2.5D axonometric city illustration, high-angle rooftop and short side-facade extrusion confined strictly to urban parcels, continuous edge-to-edge street alignment.";
 
 export const UNIFIED_WATER_RULE =

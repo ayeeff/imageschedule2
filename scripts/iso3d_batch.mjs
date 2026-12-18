@@ -1,25 +1,25 @@
 #!/usr/bin/env node
-// Stage 1 batch runner for the 2D-first workflow.
+// Stage 1 batch runner for the 3D (2.5D axonometric) Klein workflow.
 //
-// For every flat 2D source tile x style:
+// For every source tile x style:
 //   1. measure the source tile's water / forest / structure fractions
-//      (lib/flat2d_gate.mjs analyzeFlat2dRgb, same block grid the gate uses);
-//   2. route the prompt class (lib/flat2d_prompts.mjs routeFlat2dClass) and
-//      build the audited strictly-nadir prompt (buildFlat2dPrompt, strict);
-//   3. call FLUX.2 Klein 4B once with the flat source tile + style reference;
-//   4. gate the styled tile with evaluateFlat2dGate against the source tile and
-//      its positional water / built block masks;
-//   5. write the styled tile to <out>/styled/<style>/z<z>/<x>_<y>.png - the
-//      layout build-styled-ground-pmtiles.mjs packs into a styled-ground raster.
+//      (lib/iso3d_gate.mjs analyzeIso3dRgb, same block grid the gate uses);
+//   2. route the prompt class (lib/iso3d_prompts.mjs routeIso3dClass) and
+//      build the audited 2.5D axonometric prompt (buildIso3dPrompt, strict);
+//   3. call FLUX.2 Klein 4B once with the source tile + class style reference;
+//   4. gate the styled tile with evaluateIso3dGate against the source tile and
+//      its positional water / built block masks (built allows the 2-block
+//      side-facade ring, rejects flattened plates via minBuiltRetentionFrac);
+//   5. write the styled 2.5D render to <out>/renders/<style>/z<z>/<x>_<y>.png.
 //
 // Report: <out>/report.json (checkpointed after every call).
 //
-//   node scripts/flat2d_batch.mjs --tiles z14/4824_6157.png,... --out scratch/flat2d-e2e
+//   node scripts/iso3d_batch.mjs --tiles z14/4824_6157.png,... --out scratch/iso3d-e2e
 //     [--styles all|studioghibli,cyberpunk] [--input-size 1024] [--out-size 1024]
 //     [--dry-run] [--max-calls 25]
 //
 // Credentials come from D:/github/imageschedule2/.env (workers_ai) and are
-// never printed.
+// never printed. Paid calls require explicit approval; --help makes no call.
 import fs from "node:fs";
 import path from "node:path";
 import { createRequire } from "node:module";
@@ -28,17 +28,18 @@ const sharp = require("sharp");
 
 import { THEMES } from "./lib/themes.mjs";
 import {
-  FLAT2D_STYLES,
-  FLAT2D_CLASSES,
-  routeFlat2dClass,
-  buildFlat2dPrompt,
-} from "./lib/flat2d_prompts.mjs";
+  ISO3D_STYLES,
+  ISO3D_CLASSES,
+  routeIso3dClass,
+  buildIso3dPrompt,
+} from "./lib/iso3d_prompts.mjs";
 import {
-  loadFlat2dRgb,
-  analyzeFlat2dRgb,
-  evaluateFlat2dGate,
-  buildFlat2dSourceMasks,
-} from "./lib/flat2d_gate.mjs";
+  loadIso3dRgb,
+  analyzeIso3dRgb,
+  evaluateIso3dGate,
+  buildIso3dSourceMasks,
+} from "./lib/iso3d_gate.mjs";
+import { classRefSuffix, resolveClassRef } from "./lib/style_class_refs.mjs";
 
 const IMG_DIR = "D:/github/imageschedule2";
 const MODEL = "@cf/black-forest-labs/flux-2-klein-4b";
@@ -68,31 +69,50 @@ const arg = (n, d) => {
 };
 const DRY_RUN = argv.includes("--dry-run");
 const TILES = (arg("tiles", "") || "").split(",").map((s) => s.trim()).filter(Boolean);
-const OUT = path.resolve(arg("out", "scratch/flat2d-e2e"));
+const OUT = path.resolve(arg("out", "scratch/iso3d-e2e"));
 const STYLES_ARG = (arg("styles", "all") || "all").toLowerCase();
 const STYLES = STYLES_ARG === "all"
-  ? [...FLAT2D_STYLES]
+  ? [...ISO3D_STYLES]
   : STYLES_ARG.split(",").map((s) => s.trim()).filter(Boolean);
 const INPUT_SIZE = parseInt(arg("input-size", "1024"), 10);
 const OUT_SIZE = parseInt(arg("out-size", "1024"), 10);
 const MAX_CALLS = parseInt(arg("max-calls", "25"), 10);
+if (argv.includes("--help") || argv.includes("-h")) {
+  console.log("usage: node scripts/iso3d_batch.mjs --tiles <z<z>/<x>_<y>.png[::CLASS],...> --out <dir> [--styles all|a,b] [--input-size 1024] [--out-size 1024] [--dry-run] [--max-calls 25]");
+  process.exit(0);
+}
 
 if (!TILES.length) {
-  console.error("usage: node scripts/flat2d_batch.mjs --tiles <z14/x_y.png,...> --out <dir> [--styles all] [--dry-run]");
+  console.error("usage: node scripts/iso3d_batch.mjs --tiles <z14/x_y.png,...> --out <dir> [--styles all] [--dry-run]");
   process.exit(2);
 }
 for (const s of STYLES) {
-  if (!FLAT2D_STYLES.includes(s)) { console.error("unknown style: " + s); process.exit(2); }
+  if (!ISO3D_STYLES.includes(s)) { console.error("unknown style: " + s); process.exit(2); }
   if (!THEMES[s]) { console.error("no THEMES entry/styleRef for: " + s); process.exit(2); }
 }
 
 const refCache = new Map();
-async function styleRefBuf(style) {
-  if (refCache.has(style)) return refCache.get(style);
-  const refPath = path.join(IMG_DIR, THEMES[style].styleRef);
+// Resolve the class-specific style ref (<style>_ref_land|coast|forest|water.jpg)
+// and fall back to THEMES[style].styleRef when that file is absent. The chosen
+// ref is recorded in every report entry (refName / refKind / refPath).
+function resolveIso3dRef(style, promptClass) {
+  const cls = resolveClassRef({ style, promptClass, dirs: [IMG_DIR] });
+  if (cls) return cls;
+  const styleRef = THEMES[style].styleRef;
+  return {
+    refPath: path.join(IMG_DIR, styleRef),
+    refName: styleRef,
+    refKind: "default",
+    classSuffix: classRefSuffix(promptClass),
+  };
+}
+
+async function styleRefBuf(refPath) {
+  if (refCache.has(refPath)) return refCache.get(refPath);
   const buf = await sharp(refPath).resize(512, 512, { fit: "inside" }).jpeg({ quality: 92 }).toBuffer();
-  refCache.set(style, { buf, name: THEMES[style].styleRef });
-  return refCache.get(style);
+  const entry = { buf, name: path.basename(refPath), path: refPath };
+  refCache.set(refPath, entry);
+  return entry;
 }
 
 async function callFlux({ prompt, inputBuf, inputName, refBuf, refName }) {
@@ -145,7 +165,7 @@ for (const entry of TILES) {
   // class (a production batch feeds verified classes from Stage 0 masks).
   const [tf, forcedRaw] = entry.split("::");
   const forcedClass = forcedRaw ? forcedRaw.trim().toUpperCase() : "";
-  if (forcedClass && !FLAT2D_CLASSES.includes(forcedClass)) {
+  if (forcedClass && !ISO3D_CLASSES.includes(forcedClass)) {
     console.error("unknown forced class: " + forcedClass);
     process.exit(2);
   }
@@ -184,10 +204,10 @@ const sourceCache = new Map();
 async function sourceInfo(t) {
   if (sourceCache.has(t.srcPath)) return sourceCache.get(t.srcPath);
   const srcBuf = fs.readFileSync(t.srcPath);
-  const rgb = await loadFlat2dRgb(srcBuf, 256);
-  const a = analyzeFlat2dRgb(rgb, { grid: GRID });
-  const masks = buildFlat2dSourceMasks(rgb, GRID);
-  const routedClass = routeFlat2dClass({ waterFrac: a.waterFrac, forestFrac: a.forestFrac, builtFrac: a.structureFrac });
+  const rgb = await loadIso3dRgb(srcBuf, 256);
+  const a = analyzeIso3dRgb(rgb, { grid: GRID });
+  const masks = buildIso3dSourceMasks(rgb, GRID);
+  const routedClass = routeIso3dClass({ waterFrac: a.waterFrac, forestFrac: a.forestFrac, builtFrac: a.structureFrac });
   const cls = t.forcedClass || routedClass;
   // Water truth for the prompt/gate. A forced dry class (LAND/FOREST) declares
   // zero source water, mirroring a verified mask of 0; otherwise the measured
@@ -210,7 +230,7 @@ for (const task of tasks) {
   const { tile, style } = task;
   const si = await sourceInfo(tile);
   const pct = Math.round(si.waterTruth * 100);
-  const built = buildFlat2dPrompt({
+  const built = buildIso3dPrompt({
     style,
     promptClass: si.cls,
     waterFrac: si.waterTruth,
@@ -220,9 +240,11 @@ for (const task of tasks) {
     bridgesLabel: "no",
     strict: true,
   });
+  const refChoice = resolveIso3dRef(style, si.cls);
   const baseRec = {
     tile: tile.label, z: tile.z, x: tile.x, y: tile.y, srcPath: tile.srcPath, style,
     promptClass: si.cls, routedClass: si.routedClass, forcedClass: tile.forcedClass,
+    refName: refChoice.refName, refKind: refChoice.refKind, refPath: refChoice.refPath,
     hasBuilt: built.hasBuilt, hasWater: built.hasWater, waterTruth: +si.waterTruth.toFixed(4),
     source: {
       waterFrac: +si.a.waterFrac.toFixed(4),
@@ -233,29 +255,29 @@ for (const task of tasks) {
     prompt: built.prompt,
   };
   if (DRY_RUN) {
-    console.log(`[dry] ${tile.label} ${style} class=${si.cls}${tile.forcedClass ? '(forced)' : ''} built=${built.hasBuilt} waterTruth=${si.waterTruth.toFixed(3)} forest=${si.a.forestFrac.toFixed(3)} struct=${si.a.structureFrac.toFixed(3)}`);
+    console.log(`[dry] ${tile.label} ${style} class=${si.cls}${tile.forcedClass ? '(forced)' : ''} ref=${refChoice.refName} built=${built.hasBuilt} waterTruth=${si.waterTruth.toFixed(3)} forest=${si.a.forestFrac.toFixed(3)} struct=${si.a.structureFrac.toFixed(3)}`);
     report.results.push({ ...baseRec, dryRun: true });
     continue;
   }
-  const ref = await styleRefBuf(style);
+  const ref = await styleRefBuf(refChoice.refPath);
   const t0 = Date.now();
   try {
     const outBuf = await callFlux({
       prompt: built.prompt,
       inputBuf: si.inputJpeg,
-      inputName: tile.label.replace(/\//g, "-") + "-flat2d.jpg",
+      inputName: tile.label.replace(/\//g, "-") + "-iso3d.jpg",
       refBuf: ref.buf,
       refName: ref.name,
     });
     calls++;
     const meta = await sharp(outBuf).metadata();
-    const outDir = path.join(OUT, "styled", style, "z" + tile.z);
+    const outDir = path.join(OUT, "renders", style, "z" + tile.z);
     fs.mkdirSync(outDir, { recursive: true });
     const outPath = path.join(outDir, `${tile.x}_${tile.y}.png`);
     await sharp(outBuf).png().toFile(outPath);
 
-    const renderRgb = await loadFlat2dRgb(outBuf, 256);
-    const gate = evaluateFlat2dGate({
+    const renderRgb = await loadIso3dRgb(outBuf, 256);
+    const gate = evaluateIso3dGate({
       renderRgb,
       sourceRgb: si.rgb,
       sourceWaterFrac: si.waterTruth,
@@ -287,4 +309,4 @@ for (const task of tasks) {
   }
 }
 saveReport();
-console.log(`flat2d-batch: tasks=${tasks.length} calls=${calls} dryRun=${DRY_RUN} report=${REPORT}`);
+console.log(`iso3d-batch: tasks=${tasks.length} calls=${calls} dryRun=${DRY_RUN} report=${REPORT}`);

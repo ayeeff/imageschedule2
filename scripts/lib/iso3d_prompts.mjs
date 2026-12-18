@@ -1,0 +1,351 @@
+// scripts/lib/iso3d_prompts.mjs
+//
+// Stage 1 of the 3D (2.5D axonometric) Klein workflow: class-conditional
+// AXONOMETRIC 2.5D top-down prompt builder for the five styles, plus the
+// 3D prompt audit. Replaces the flat2d Stage 1 builder: buildings extrude
+// into short shaded side facades (AXONOMETRIC_25D_PREFIX), water stays flat,
+// forest stays flat round canopies, and no prompt may ask for a flat 2D map.
+//
+// The class routing is the same measured ladder as preflight (routeIso3dClass):
+//   FOREST keeps the forest wording while verified water stays below
+//   FOREST_DEMOTE_MIN_WATER; heavy water is WATER_ONLY; any coastal water is
+//   WATER_STYLE; dry land is LAND.
+//
+// Reuses from prompts.mjs: AXONOMETRIC_25D_PREFIX, AXONOMETRIC_25D_SUFFIX,
+// UNIFIED_WATER_RULE, GLOBAL_STYLE_TOKENS. Reuses from preflight.mjs:
+// FULL_BLEED_CLAUSE, auditPrompt, WATER_WORDS, LAND_OBJECT_WORDS and the
+// forest/coastal routing thresholds.
+
+import {
+  AXONOMETRIC_25D_PREFIX,
+  AXONOMETRIC_25D_SUFFIX,
+  UNIFIED_WATER_RULE,
+  GLOBAL_STYLE_TOKENS,
+} from "./prompts.mjs";
+import {
+  FULL_BLEED_CLAUSE,
+  auditPrompt,
+  WATER_WORDS,
+  LAND_OBJECT_WORDS,
+  COASTAL_PROMPT_MIN_WATER,
+  FOREST_MIN_COVER,
+  FOREST_MAX_SOURCE_BUILT,
+  FOREST_DEMOTE_MIN_WATER,
+} from "./preflight.mjs";
+import { WATER_FRACTION_HEAVY_WATER } from "./water_policy_gate.mjs";
+
+export const ISO3D_STYLES = Object.freeze([
+  "studioghibli",
+  "cyberpunk",
+  "sinosphere",
+  "isometric",
+  "rainforest",
+]);
+
+export const ISO3D_CLASSES = Object.freeze(["LAND", "FOREST", "WATER_STYLE", "WATER_ONLY"]);
+
+// Building footprint share below which a tile is treated as having no buildings.
+export const ISO3D_BUILT_MIN_FRAC = 0.02;
+
+// 2.5D prefixes/suffixes without any building noun, used on tiles with no
+// building footprint (sparse LAND, FOREST) and on open water. Keeping them
+// noun-free is what makes S3-built-noun-without-footprint enforceable.
+export const AXONOMETRIC_25D_GROUND_PREFIX =
+  "High-angle 65-to-75-degree 2.5D axonometric top-down map illustration preserving exact ground-plan footprint alignment, street grid coordinates, and color regions of input_image_0. Keep all ground surfaces flat at ground level with zero extruded structures.";
+
+export const AXONOMETRIC_25D_GROUND_SUFFIX =
+  "Crisp 2.5D axonometric map illustration, high-angle plan-aligned ground surfaces, continuous edge-to-edge street alignment.";
+
+export const AXONOMETRIC_25D_WATER_PREFIX =
+  "High-angle 65-to-75-degree 2.5D axonometric top-down map illustration preserving exact ground-plan footprint alignment and color regions of input_image_0. Keep the entire frame at flat water level with zero extruded structures.";
+
+export const AXONOMETRIC_25D_WATER_SUFFIX =
+  "Crisp 2.5D axonometric map illustration, high-angle plan-aligned open water surface, continuous edge-to-edge coverage.";
+
+// Canonical preserve-only sentence. Deliberately noun-neutral: it states the
+// constraint without naming any forbidden object, so it survives every class
+// noun audit (W5/W6) and is required by auditIso3dPrompt.
+export const PRESERVE_ONLY_CLAUSE =
+  "Restyle ONLY the features already visible in input_image_0; do not add, invent, enlarge, or relocate any content.";
+
+// The 3D extrusion clause required for every built 2.5D prompt.
+export const EXTRUSION_CLAUSE =
+  "Extrude ONLY the building footprints already visible in input_image_0 into 2.5D blocks with crisp rooftops and short shaded side facades, scaled proportionally to footprint area and block density; leave every parcel without a building as plain open ground.";
+
+// Audit anchor for EXTRUSION_CLAUSE (S3-missing-3d-extrusion).
+export const EXTRUSION_REQUIRED =
+  /Extrude ONLY the building footprints already visible in input_image_0 into 2\.5D blocks/i;
+
+// LAND dry-negation clause paired with <style>_ref_land.jpg. It names the
+// forbidden water objects in negation, so auditIso3dPrompt strips this exact
+// sentence before the W5 noun scan. Any water noun outside it still fails W5.
+export const DRY_LAND_CLAUSE =
+  "Use input_image_1 ONLY for art style, dry palette, shading and linework; NEVER copy its layout or geometry. Do not paint any water, sea, bay, harbour, river, lake, pond, shoreline, beach, or blue-teal wet patch anywhere on the tile.";
+
+// Building / tower nouns that may not appear when the tile has no building
+// footprint (S3-built-noun-without-footprint). Narrower than LAND_OBJECT_WORDS:
+// roads and parks are legitimate on an empty parcel, buildings are not.
+export const BUILT_OBJECT_WORDS =
+  /\b(building|buildings|tower|towers|skyscraper|skyscrapers|megabuilding|megabuildings|megablock|megablocks|high-rise|high-rises|highrise|highrises|house|houses|rooftop|rooftops|roof|roofs|facade|facades|crane|cranes|city block|city blocks)\b/i;
+
+// 3D extrusion wording that a built 2.5D prompt must carry.
+export const EXTRUSION_WORDS =
+  /\b(2\.5D|3D|isometric|extrud\w*|axonometric|side facade|side facades)\b/i;
+
+// Flat 2D wording that must not leak into a 3D prompt (S3-flat-2d-wording).
+// "top-down" alone is allowed because 2.5D axonometric prompts stay top-down
+// in plan; only explicit flat/nadir/2D phrasing is rejected.
+export const FLAT2D_WORDS =
+  /\b(flat 2D|2D map|flat map|flat top-down|flat nadir|strictly nadir|strict 90-degree|2D surface styling|zero 3D tilt|zero isometric projection)\b/i;
+
+// 2.5D surfaces per style. `built` is used only when the tile has building
+// footprints; `empty` never names a building, tower, roof, or facade.
+export const ISO3D_SURFACES = Object.freeze({
+  isometric: {
+    built: "sunlit 2.5D rooftops with short shaded side facades, clean street grids matching input_image_0, sandy-beige roads, green parks, and flat treetop canopies",
+    empty: "sandy-beige open ground, clean street grids matching input_image_0, gray roads, green parks, and flat treetop canopies",
+  },
+  studioghibli: {
+    built: "crisp sunlit 2.5D rooftops with short shaded side facades, clean street grids matching input_image_0, sandy-beige roads, lush green parks, and hand-painted flat treetops",
+    empty: "sandy-beige open ground, calm sandy-beige roads, lush green parks, and hand-painted flat treetops",
+  },
+  cyberpunk: {
+    built: "2.5D rooftops with short lit side facades, dark asphalt roads (#2f3844) matching input_image_0, muted moss-green parks, and flat treetop clusters",
+    empty: "dark slate-blue open ground, dark asphalt roads (#2f3844) matching input_image_0, muted moss-green parks, and flat treetop clusters",
+  },
+  sinosphere: {
+    built: "dark-slate and glazed 2.5D rooftops with short shaded side facades, warm stone streets, grey asphalt highways matching input_image_0, and flat round top-down circular green tree canopies",
+    empty: "warm stone open ground, warm stone streets, grey asphalt highways matching input_image_0, and flat round top-down circular green tree canopies",
+  },
+  rainforest: {
+    built: "warm timber and terracotta 2.5D rooftops with short shaded side facades, lush emerald vines, dense tropical canopy with coral-red blossoms, and warm stone paths matching input_image_0",
+    empty: "warm stone paths and open ground matching input_image_0, and lush emerald tropical canopy with coral-red blossoms",
+  },
+});
+
+// Target open-water colour per style. Aligned with the generated
+// <style>_ref_water.jpg refs and the gate's per-style water envelopes.
+export const ISO3D_WATER_HEX = Object.freeze({
+  isometric: "#60b3c3",
+  studioghibli: "#9fd3c1",
+  cyberpunk: "#2b5769",
+  sinosphere: "#7faa92",
+  rainforest: "#67a792",
+});
+
+export const ISO3D_WATER_SURFACES = Object.freeze({
+  isometric: `calm uniform teal-blue open water (${ISO3D_WATER_HEX.isometric})`,
+  studioghibli: `calm uniform pale mint-teal open water (${ISO3D_WATER_HEX.studioghibli})`,
+  cyberpunk: `calm deep steel-teal open water (${ISO3D_WATER_HEX.cyberpunk})`,
+  sinosphere: `clear jade-teal open water (${ISO3D_WATER_HEX.sinosphere})`,
+  rainforest: `calm uniform turquoise-jade open water (${ISO3D_WATER_HEX.rainforest})`,
+});
+
+/**
+ * Route a 3D (2.5D axonometric) cell to its prompt class from measured class
+ * fractions. Mirrors the preflight ordering: forest keeps the forest wording
+ * while its verified water stays below FOREST_DEMOTE_MIN_WATER; heavy water
+ * is WATER_ONLY; any coastal water is WATER_STYLE; dry land is LAND.
+ */
+export function routeIso3dClass({ waterFrac = 0, forestFrac = 0, builtFrac = 0 } = {}) {
+  const water = Math.max(0, Number(waterFrac) || 0);
+  const forest = Math.max(0, Number(forestFrac) || 0);
+  const built = Math.max(0, Number(builtFrac) || 0);
+  if (
+    forest >= FOREST_MIN_COVER &&
+    built <= FOREST_MAX_SOURCE_BUILT &&
+    water < FOREST_DEMOTE_MIN_WATER
+  ) {
+    return "FOREST";
+  }
+  if (water >= WATER_FRACTION_HEAVY_WATER) return "WATER_ONLY";
+  if (water >= COASTAL_PROMPT_MIN_WATER) return "WATER_STYLE";
+  return "LAND";
+}
+
+function pctLabel(waterFrac, waterPctLabel) {
+  if (waterPctLabel) return String(waterPctLabel);
+  const pct = Math.round(Math.max(0, Number(waterFrac) || 0) * 100);
+  return pct + "%";
+}
+
+/**
+ * Audit a Stage 1 3D (2.5D axonometric) prompt.
+ *  - runs the shared preflight audit (F2 full-bleed, W5 water nouns on
+ *    LAND/FOREST, W6 land nouns on WATER_ONLY, W7 verified-water clause);
+ *  - S3-flat-2d-wording: no flat 2D / nadir wording may appear;
+ *  - S3-missing-3d-extrusion: a built LAND/WATER_STYLE prompt carries EXTRUSION_CLAUSE;
+ *  - S3-built-noun-without-footprint: no built noun when hasBuilt is false;
+ *  - S3-missing-preserve-clause: the canonical preserve-only sentence is present;
+ *  - S3-water-class-without-water: a water class always has water.
+ */
+export function auditIso3dPrompt({
+  prompt,
+  promptClass,
+  hasBuilt = false,
+  hasWater = true,
+  bridgesOverWaterVerified = false,
+} = {}) {
+  const raw = String(prompt || "");
+  // The LAND dry-negation clause names water only to forbid it; strip the exact
+  // clause before the shared W5 noun scan.
+  const baseScan = promptClass === "LAND" ? raw.replace(DRY_LAND_CLAUSE, " ") : raw;
+  const base = auditPrompt({ promptClass, prompt: baseScan, bridgesOverWaterVerified });
+  const failures = [...base.failures];
+  const warnings = [...base.warnings];
+
+  if (!ISO3D_CLASSES.includes(promptClass)) failures.push("S3-unknown-class");
+
+  const flat = raw.match(FLAT2D_WORDS);
+  if (flat) failures.push(`S3-flat-2d-wording:${flat[1]}`);
+
+  if ((promptClass === "LAND" || promptClass === "WATER_STYLE") && hasBuilt) {
+    if (!EXTRUSION_REQUIRED.test(raw)) failures.push("S3-missing-3d-extrusion");
+  }
+  if (!hasBuilt) {
+    const m = raw.match(BUILT_OBJECT_WORDS);
+    if (m) failures.push(`S3-built-noun-without-footprint:${m[1]}`);
+  }
+  if (!raw.includes(PRESERVE_ONLY_CLAUSE)) failures.push("S3-missing-preserve-clause");
+  if ((promptClass === "WATER_STYLE" || promptClass === "WATER_ONLY") && !hasWater) {
+    failures.push("S3-water-class-without-water");
+  }
+  return { ok: failures.length === 0, failures: [...new Set(failures)], warnings };
+}
+
+/**
+ * Build the 3D (2.5D axonometric) Stage 1 prompt for one tile.
+ * Returns { style, promptClass, hasBuilt, hasWater, prompt, audit, ok }.
+ * With strict=false the caller receives a failing audit instead of a throw;
+ * strict (default) throws before any paid call can use an unaudited prompt.
+ */
+export function buildIso3dPrompt({
+  style,
+  promptClass = null,
+  waterFrac = 0,
+  forestFrac = 0,
+  builtFrac = 0,
+  waterPctLabel = "",
+  bridgesLabel = "no",
+  hasVerifiedWater = null,
+  spatialAnchor = "",
+  strict = true,
+} = {}) {
+  if (!ISO3D_STYLES.includes(style)) throw new Error(`Unknown iso3d style: ${style}`);
+  const cls = promptClass || routeIso3dClass({ waterFrac, forestFrac, builtFrac });
+  if (!ISO3D_CLASSES.includes(cls)) throw new Error(`Unknown prompt class: ${cls}`);
+
+  const water = Math.max(0, Number(waterFrac) || 0);
+  const built = Math.max(0, Number(builtFrac) || 0);
+  const hasWater = hasVerifiedWater !== null ? !!hasVerifiedWater : water >= COASTAL_PROMPT_MIN_WATER;
+  const hasBuilt = built >= ISO3D_BUILT_MIN_FRAC && (cls === "LAND" || cls === "WATER_STYLE");
+  const tokens = `Match input_image_1 (${GLOBAL_STYLE_TOKENS[style]}).`;
+  const anchor = spatialAnchor ? ` ${String(spatialAnchor).trim()}` : "";
+  const pct = pctLabel(water, waterPctLabel);
+  const bridgesOverWaterVerified = bridgesLabel === "yes";
+  const bridgeRule = bridgesOverWaterVerified
+    ? " Preserve ONLY the real bridges, piers, or causeways explicitly visible in input_image_0."
+    : "";
+
+  const prefix = hasBuilt ? AXONOMETRIC_25D_PREFIX : AXONOMETRIC_25D_GROUND_PREFIX;
+  const suffix = hasBuilt ? AXONOMETRIC_25D_SUFFIX : AXONOMETRIC_25D_GROUND_SUFFIX;
+  const surface = hasBuilt ? ISO3D_SURFACES[style].built : ISO3D_SURFACES[style].empty;
+  const waterSurface = ISO3D_WATER_SURFACES[style];
+  const builtClause = hasBuilt
+    ? ` ${EXTRUSION_CLAUSE}`
+    : " Leave every parcel without existing structures as plain open ground.";
+
+  let prompt;
+  if (cls === "LAND") {
+    prompt = [
+      prefix,
+      tokens,
+      `2.5D axonometric surface styling: ${surface}.`,
+      builtClause.trim(),
+      "The entire tile is dry solid ground.",
+      PRESERVE_ONLY_CLAUSE,
+      anchor.trim(),
+      DRY_LAND_CLAUSE,
+      suffix,
+      FULL_BLEED_CLAUSE,
+    ]
+      .filter(Boolean)
+      .join(" ");
+  } else if (cls === "FOREST") {
+    const waterClause = hasWater
+      ? ` CRITICAL: ${pct} of input_image_0 is verified open water — keep it ONLY calm, empty, flat stylized water with NO structures on it.`
+      : "";
+    prompt = [
+      AXONOMETRIC_25D_GROUND_PREFIX,
+      tokens,
+      `2.5D axonometric surface styling: ${surface}.`,
+      "Render all green regions strictly as dense, unbroken, flat round top-down circular tree canopies with natural dirt clearings and rocky ridges; zero structures, zero side-view trunks, zero conifer spires.",
+      waterClause.trim(),
+      "Solid dry ground everywhere outside any marked blue area.",
+      PRESERVE_ONLY_CLAUSE,
+      anchor.trim(),
+      "Use input_image_1 (pure forest-canopy reference) ONLY for tree linework and foliage palette; NEVER copy its layout or geometry.",
+      AXONOMETRIC_25D_GROUND_SUFFIX,
+      FULL_BLEED_CLAUSE,
+    ]
+      .filter(Boolean)
+      .join(" ");
+  } else if (cls === "WATER_ONLY") {
+    const waterClause = hasWater
+      ? ` CRITICAL: ${pct} of input_image_0 is verified open water — keep all blue water areas 100% calm, empty, flat stylized water with ZERO structures inside.`
+      : "";
+    prompt = [
+      AXONOMETRIC_25D_WATER_PREFIX,
+      tokens,
+      `2.5D axonometric surface styling: ${waterSurface} filling the regions marked as water in input_image_0, with clean natural stylized shoreline edges matching input_image_0.`,
+      waterClause.trim(),
+      "Keep all open water completely empty and calm.",
+      bridgeRule.trim(),
+      PRESERVE_ONLY_CLAUSE,
+      anchor.trim(),
+      "Use input_image_1 (pure calm open-water reference) ONLY for water colour, ripple linework, and ink style; NEVER copy its layout or geometry. Do not widen or decorate the shoreline: no beach, no sand, no rocks, no trees, no land strip along the water's edge.",
+      AXONOMETRIC_25D_WATER_SUFFIX,
+      FULL_BLEED_CLAUSE,
+    ]
+      .filter(Boolean)
+      .join(" ");
+  } else {
+    // WATER_STYLE - coastal / mixed, water present, land and water both styled.
+    prompt = [
+      prefix,
+      tokens,
+      `2.5D axonometric surface styling: ${surface}, and ${waterSurface} where input_image_0 shows water.`,
+      builtClause.trim(),
+      `CRITICAL: ${pct} of input_image_0 is verified open water marked as blue rippled water — keep all blue water areas 100% calm, empty, flat stylized water with ZERO structures inside.`,
+      bridgeRule.trim(),
+      UNIFIED_WATER_RULE,
+      "Keep all remaining land dry solid ground.",
+      PRESERVE_ONLY_CLAUSE,
+      anchor.trim(),
+      "Use input_image_1 (coastal beach-and-water reference) ONLY for style, sand palette and water palette; NEVER copy its layout or geometry. Keep the water boundary exactly where input_image_0 shows it: do not widen, shrink, or reshape the water; no rocks or tree fringe along the water's edge.",
+      suffix,
+      FULL_BLEED_CLAUSE,
+    ]
+      .filter(Boolean)
+      .join(" ");
+  }
+
+  const audit = auditIso3dPrompt({
+    prompt,
+    promptClass: cls,
+    hasBuilt,
+    hasWater,
+    bridgesOverWaterVerified,
+  });
+  if (strict && !audit.ok) {
+    throw new Error(`iso3d prompt audit failed for ${style}/${cls}: ${audit.failures.join(", ")}`);
+  }
+  return { style, promptClass: cls, hasBuilt, hasWater, prompt, audit, ok: audit.ok };
+}
+
+export {
+  WATER_WORDS,
+  LAND_OBJECT_WORDS,
+  AXONOMETRIC_25D_PREFIX,
+  AXONOMETRIC_25D_SUFFIX,
+};
