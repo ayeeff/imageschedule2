@@ -12,6 +12,7 @@ import {
   denseBuiltClause,
   PARK_TREE_MIN_COVER,
   PARK_TREE_CLAUSE,
+  RESIDENTIAL_FILL_CLAUSE,
   PRESERVE_ONLY_CLAUSE,
   DRY_LAND_CLAUSE,
   BUILT_OBJECT_WORDS,
@@ -250,6 +251,21 @@ for (const style of ISO3D_STYLES) {
 check("park trees: min cover threshold is 0.05", PARK_TREE_MIN_COVER === 0.05);
 check("park trees: clause avoids forbidden pine/sakura/cherry triggers", !/\b(pine|pines|sakura|cherry)\b/i.test(PARK_TREE_CLAUSE));
 check("park trees: clause requires flat round top-down circular broadleaf canopies", /flat round top-down circular broadleaf canopies/i.test(PARK_TREE_CLAUSE) && /zero side-view tree trunks/i.test(PARK_TREE_CLAUSE));
+
+// Solid urban fabric clause: mid-density built tiles (0.3 <= built < 0.75) enlarge buildings to fill parcel gaps
+for (const style of ISO3D_STYLES) {
+  const mid = buildIso3dPrompt({ style, promptClass: "WATER_STYLE", waterFrac: 0.2375, forestFrac: 0.2475, builtFrac: 0.4297 });
+  check(`urban fill WATER_STYLE ${style}: audited ok`, mid.ok === true, mid.audit.failures.join(","));
+  check(`urban fill WATER_STYLE ${style}: carries solid urban fabric clause`, mid.prompt.includes(RESIDENTIAL_FILL_CLAUSE) && !mid.prompt.includes("DENSE BUILT FABRIC"), "missing fill clause");
+  const midLand = buildIso3dPrompt({ style, promptClass: "LAND", waterFrac: 0, forestFrac: 0, builtFrac: 0.43 });
+  check(`urban fill LAND ${style}: carries clause and audits ok`, midLand.ok === true && midLand.prompt.includes(RESIDENTIAL_FILL_CLAUSE), midLand.audit.failures.join(","));
+  const sparse = buildIso3dPrompt({ style, promptClass: "LAND", waterFrac: 0, forestFrac: 0, builtFrac: 0.1 });
+  check(`urban fill sparse ${style}: omitted below 0.3`, !sparse.prompt.includes(RESIDENTIAL_FILL_CLAUSE));
+  const dense = buildIso3dPrompt({ style, promptClass: "LAND", waterFrac: 0, forestFrac: 0, builtFrac: 0.8 });
+  check(`urban fill dense ${style}: dense clause instead`, dense.prompt.includes("DENSE BUILT FABRIC") && !dense.prompt.includes(RESIDENTIAL_FILL_CLAUSE));
+}
+check("urban fill: clause asks to fill lot frontage and keep tight spacing", /fills its lot frontage/.test(RESIDENTIAL_FILL_CLAUSE) && /tightly spaced/.test(RESIDENTIAL_FILL_CLAUSE) && /tiny isolated boxes/.test(RESIDENTIAL_FILL_CLAUSE));
+check("urban fill: clause avoids forbidden pine/sakura/cherry triggers", !/\b(pine|pines|sakura|cherry)\b/i.test(RESIDENTIAL_FILL_CLAUSE));
 
 // Sparse urban tile no longer gets the "fill the footprint with houses" wording
 const sparseLand = buildIso3dPrompt({ style: "cyberpunk", promptClass: "LAND", builtFrac: 0.01, waterFrac: 0 });
