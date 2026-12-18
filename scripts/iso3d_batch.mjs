@@ -55,6 +55,11 @@ import {
 } from "./lib/iso3d_pairs.mjs";
 import { classRefSuffix } from "./lib/style_class_refs.mjs";
 import { iso3dSwatchName, renderIso3dSwatch } from "./lib/iso3d_swatches.mjs";
+import {
+  stampInfillHouses,
+  isInfillEligible,
+  ISO3D_INFILL_DEFAULTS,
+} from "./lib/iso3d_infill.mjs";
 
 const MODEL = "@cf/black-forest-labs/flux-2-klein-4b";
 const GRID = 16;
@@ -95,11 +100,14 @@ const GUIDANCE = parseFloat(arg("guidance", "1.0"));
 if (!Number.isFinite(GUIDANCE)) { console.error("bad --guidance: " + arg("guidance", "")); process.exit(2); }
 const WATER_COMPOSITE = argv.includes("--water-composite");
 const LIGHT_NORMALIZE = argv.includes("--light-normalize");
+const INFILL_HOUSES = argv.includes("--infill-houses");
+const INFILL_MAX = parseInt(arg("infill-max", String(ISO3D_INFILL_DEFAULTS.maxHouses)), 10);
+if (!Number.isFinite(INFILL_MAX) || INFILL_MAX < 1 || INFILL_MAX > 60) { console.error("bad --infill-max: " + arg("infill-max", "")); process.exit(2); }
 const SEED = parseInt(arg("seed", "42"), 10);
 if (!Number.isFinite(SEED)) { console.error("bad --seed: " + arg("seed", "")); process.exit(2); }
 const RETRY_FROM = arg("retry-from", "");
 if (argv.includes("--help") || argv.includes("-h")) {
-  console.log("usage: node scripts/iso3d_batch.mjs --tiles <z<z>/<x>_<y>.png[::CLASS],...> --out <dir> [--styles all|a,b] [--input-size 1024] [--out-size 1024] [--guidance 1.0] [--seed 42] [--water-composite] [--light-normalize] [--dry-run] [--max-calls 25]");
+  console.log("usage: node scripts/iso3d_batch.mjs --tiles <z<z>/<x>_<y>.png[::CLASS],...> --out <dir> [--styles all|a,b] [--input-size 1024] [--out-size 1024] [--guidance 1.0] [--seed 42] [--water-composite] [--light-normalize] [--infill-houses [--infill-max 24]] [--dry-run] [--max-calls 25]");
   console.log("       node scripts/iso3d_batch.mjs --retry-from <report.json> --out <dir> [--seed 43] [--water-composite] [--light-normalize] [--dry-run]");
   console.log("       every produced render also writes a reference pair <out>/pairs/<style>/z<z>/<x>_<y>.png (ORIGINAL SAT | AI RENDER); --light-normalize adds <out>/pairs-light/.");
   process.exit(0);
@@ -223,7 +231,7 @@ if (!DRY_RUN && (!ACCOUNT_ID || !API_TOKEN)) {
 
 fs.mkdirSync(OUT, { recursive: true });
 const REPORT = path.join(OUT, "report.json");
-let report = { startedAt: new Date().toISOString(), model: MODEL, inputSize: INPUT_SIZE, outSize: OUT_SIZE, guidance: GUIDANCE, seed: SEED, retryFrom: RETRY_FROM ? path.resolve(RETRY_FROM) : null, results: [] };
+let report = { startedAt: new Date().toISOString(), model: MODEL, inputSize: INPUT_SIZE, outSize: OUT_SIZE, guidance: GUIDANCE, seed: SEED, infill: INFILL_HOUSES ? { maxHouses: INFILL_MAX } : null, retryFrom: RETRY_FROM ? path.resolve(RETRY_FROM) : null, results: [] };
 if (fs.existsSync(REPORT)) {
   try {
     const prev = JSON.parse(fs.readFileSync(REPORT, "utf8"));
@@ -252,11 +260,31 @@ async function sourceInfo(t) {
   const waterTruth = dryClass ? 0 : a.waterFrac;
   const waterVerified = !dryClass;
   const waterMask = dryClass ? { grid: GRID, data: new Uint8Array(GRID * GRID) } : masks.waterMask;
-  const inputJpeg = await sharp(srcBuf)
+  // Deterministic candidate-house infill (--infill-houses): stamp same-scale
+  // house symbols into the beige interstitial ground of the bottom-right
+  // quadrant on the image sent to FLUX (masked-edit stand-in; the endpoint
+  // takes no mask/denoise controls). ORIGINAL srcBuf still feeds pairs, water
+  // composite and the gate masks.
+  const infillEligible = isInfillEligible({ cls, builtFrac: a.structureFrac, forestFrac: a.forestFrac });
+  let infill = { applied: false, eligible: infillEligible, maxHouses: INFILL_HOUSES ? INFILL_MAX : 0, houses: 0 };
+  let modelSrcBuf = srcBuf;
+  let infilledPath = null;
+  if (INFILL_HOUSES && infillEligible) {
+    const inf = await stampInfillHouses({ srcBuf, maxHouses: INFILL_MAX });
+    infill = { ...inf.stats, eligible: true };
+    if (inf.stats.applied) {
+      modelSrcBuf = inf.buf;
+      const infDir = path.join(OUT, "infilled", "z" + t.z);
+      fs.mkdirSync(infDir, { recursive: true });
+      infilledPath = path.join(infDir, `${t.x}_${t.y}.png`);
+      fs.writeFileSync(infilledPath, inf.buf);
+    }
+  }
+  const inputJpeg = await sharp(modelSrcBuf)
     .resize(INPUT_SIZE, INPUT_SIZE, { fit: "fill", kernel: sharp.kernel.lanczos3 })
     .jpeg({ quality: 95, chromaSubsampling: "4:4:4" })
     .toBuffer();
-  const info = { srcBuf, rgb, a, masks: { ...masks, waterMask }, cls, routedClass, waterTruth, waterVerified, inputJpeg };
+  const info = { srcBuf, rgb, a, masks: { ...masks, waterMask }, cls, routedClass, waterTruth, waterVerified, infill: { ...infill, inputPath: infilledPath }, inputJpeg };
   sourceCache.set(t.srcPath, info);
   return info;
 }
@@ -293,10 +321,11 @@ for (const task of tasks) {
       structureFrac: +si.a.structureFrac.toFixed(4),
       blockGrid: GRID,
     },
+    infill: si.infill,
     prompt: built.prompt,
   };
   if (DRY_RUN) {
-    console.log(`[dry] ${tile.label} ${style} class=${si.cls}${tile.forcedClass ? '(forced)' : ''} ref=${refChoice.refName} built=${built.hasBuilt} waterTruth=${si.waterTruth.toFixed(3)} forest=${si.a.forestFrac.toFixed(3)} struct=${si.a.structureFrac.toFixed(3)}`);
+    console.log(`[dry] ${tile.label} ${style} class=${si.cls}${tile.forcedClass ? '(forced)' : ''} ref=${refChoice.refName} built=${built.hasBuilt} waterTruth=${si.waterTruth.toFixed(3)} forest=${si.a.forestFrac.toFixed(3)} struct=${si.a.structureFrac.toFixed(3)} infill=${si.infill.applied ? si.infill.houses + "houses" : "off"}`);
     report.results.push({ ...baseRec, dryRun: true });
     continue;
   }

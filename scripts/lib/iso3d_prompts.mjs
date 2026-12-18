@@ -75,6 +75,23 @@ export const PARK_TREE_MIN_COVER = 0.05;
 export const PARK_TREE_CLAUSE =
   "PARK TREES: every green park, lawn, or vegetated parcel visible in input_image_0 must be filled with clusters of flat round top-down circular tree canopies in the style foliage palette; do not leave green parcels as bare flat lawn, empty green fill, or treeless grass; use strictly flat round top-down circular broadleaf canopies with zero side-view tree trunks and zero conifer spires.";
 
+// Explicit inventory-infill clause for mid-density built tiles: names the
+// bottom-right quadrant, the empty beige interstitial lots and the scale /
+// spacing / extrusion anchor (dense upper-half residential clusters) instead
+// of a generic "add houses" instruction. The LAND variant omits water words
+// so the dry-tile W5 noun audit stays clean; WATER_STYLE keeps the full text.
+export const INFILL_HOUSES_REQUIRED = /In the bottom-right quadrant, populate the empty beige ground spaces/i;
+
+export function infillHousesClause(cls) {
+  const keep = cls === "WATER_STYLE"
+    ? "Keep the water, green parkland polygons, road network, camera angle, lighting, and dark-outlined stylized shading unchanged."
+    : "Keep the green parkland polygons, road network, camera angle, lighting, and dark-outlined stylized shading unchanged.";
+  const noOverlap = cls === "WATER_STYLE"
+    ? "do not overlap water or green areas."
+    : "do not overlap green areas.";
+  return `Edit this isometric 3D GIS map render. ${keep} In the bottom-right quadrant, populate the empty beige ground spaces between the existing cream-colored building blocks and along the gray roads with smaller, dark-outlined isometric house footprints matching the scale, spacing, and extrusion height of the dense residential clusters in the upper half. Leave narrow setbacks from the roads and existing blocks; ${noOverlap}`;
+}
+
 // 2.5D prefixes/suffixes without any building noun, used on tiles with no
 // building footprint (sparse LAND, FOREST) and on open water. Keeping them
 // noun-free is what makes S3-built-noun-without-footprint enforceable.
@@ -302,6 +319,9 @@ export function buildIso3dPrompt({
   const denseClause = hasBuilt && built >= DENSE_BUILT_MIN_FRAC
     ? " " + denseBuiltClause(builtPct)
     : "";
+  const infillHouses = hasBuilt && built >= SPARSE_BUILT_MAX_FRAC && built < DENSE_BUILT_MIN_FRAC
+    ? " " + infillHousesClause(cls)
+    : "";
   const greenCover = Math.max(0, Number(forestFrac) || 0);
   const parkTrees = greenCover >= PARK_TREE_MIN_COVER
     ? " " + PARK_TREE_CLAUSE + (cls === "WATER_STYLE" ? " Keep the canopies on the green land parcels, not as a fringe along the water's edge." : "")
@@ -322,6 +342,7 @@ export function buildIso3dPrompt({
       DRY_LAND_CLAUSE,
       suffix,
       FULL_BLEED_CLAUSE,
+      infillHouses.trim(),
     ]
       .filter(Boolean)
       .join(" ");
@@ -382,6 +403,7 @@ export function buildIso3dPrompt({
       "Use input_image_1 (palette and linework swatch card) ONLY for style, sand palette, linework and water palette; it is a colour and ink swatch with no scene, so NEVER copy or invent layout or geometry from it. Keep the water boundary exactly where input_image_0 shows it: do not widen, shrink, or reshape the water; no rocks or tree fringe along the water's edge.",
       suffix,
       FULL_BLEED_CLAUSE,
+      infillHouses.trim(),
     ]
       .filter(Boolean)
       .join(" ");

@@ -12,6 +12,8 @@ import {
   denseBuiltClause,
   PARK_TREE_MIN_COVER,
   PARK_TREE_CLAUSE,
+  INFILL_HOUSES_REQUIRED,
+  infillHousesClause,
   PRESERVE_ONLY_CLAUSE,
   DRY_LAND_CLAUSE,
   BUILT_OBJECT_WORDS,
@@ -56,6 +58,11 @@ import {
   buildIso3dSourceMasks,
 } from "./lib/iso3d_gate.mjs";
 import { compositeIso3dWaterRgb } from "./lib/iso3d_water_composite.mjs";
+import {
+  ISO3D_INFILL_DEFAULTS,
+  isInfillEligible,
+  stampInfillHousesRgb,
+} from "./lib/iso3d_infill.mjs";
 import {
   ISO3D_LIGHT_TARGET_MEAN_L,
   ISO3D_LIGHT_TARGETS,
@@ -843,6 +850,52 @@ for (const style of ISO3D_STYLES) {
   const coastal = buildIso3dPrompt({ style, promptClass: "WATER_STYLE", waterFrac: 0.1, forestFrac: 0.1, builtFrac: 0.85, strict: true });
   check("dense clause: " + style + " dense WATER_STYLE prompt carries it and audits ok", coastal.ok === true && coastal.prompt.includes("DENSE BUILT FABRIC"), coastal.audit && coastal.audit.failures.join(","));
 }
+
+// ---------------------------------------------------------------------------
+// Explicit inventory-infill clause for mid-density built prompts
+// ---------------------------------------------------------------------------
+for (const style of ISO3D_STYLES) {
+  const midW = buildIso3dPrompt({ style, promptClass: "WATER_STYLE", waterFrac: 0.2375, forestFrac: 0.2475, builtFrac: 0.4297 });
+  check(`infill houses WATER_STYLE ${style}: audited ok`, midW.ok === true, midW.audit.failures.join(","));
+  check(`infill houses WATER_STYLE ${style}: carries explicit bottom-right infill clause`, midW.prompt.includes("Edit this isometric 3D GIS map render.") && INFILL_HOUSES_REQUIRED.test(midW.prompt) && midW.prompt.includes("do not overlap water or green areas") && midW.prompt.trimEnd().endsWith("do not overlap water or green areas."), "missing infill clause");
+  const midL = buildIso3dPrompt({ style, promptClass: "LAND", waterFrac: 0, forestFrac: 0, builtFrac: 0.43 });
+  check(`infill houses LAND ${style}: dry wording avoids water words and audits ok`, midL.ok === true && INFILL_HOUSES_REQUIRED.test(midL.prompt) && midL.prompt.includes("do not overlap green areas.") && !midL.prompt.includes("Keep the water") && !WATER_WORDS.test(midL.prompt.replace(DRY_LAND_CLAUSE, " ")), midL.audit.failures.join(","));
+  const sparse = buildIso3dPrompt({ style, promptClass: "LAND", waterFrac: 0, forestFrac: 0, builtFrac: 0.1 });
+  check(`infill houses sparse ${style}: clause omitted`, sparse.ok === true && !INFILL_HOUSES_REQUIRED.test(sparse.prompt) && !sparse.prompt.includes("bottom-right quadrant"), sparse.audit.failures.join(","));
+  const dense = buildIso3dPrompt({ style, promptClass: "LAND", waterFrac: 0, forestFrac: 0, builtFrac: 0.8 });
+  check(`infill houses dense ${style}: clause omitted`, dense.ok === true && !INFILL_HOUSES_REQUIRED.test(dense.prompt) && !dense.prompt.includes("bottom-right quadrant"), dense.audit.failures.join(","));
+}
+check("infill houses: WATER_STYLE clause names water, LAND clause omits it", /\bwater\b/i.test(infillHousesClause("WATER_STYLE")) && !/\bwater\b/i.test(infillHousesClause("LAND")));
+check("infill houses: clause anchors scale on upper-half dense clusters", /matching the scale, spacing, and extrusion height of the dense residential clusters in the upper half/i.test(infillHousesClause("LAND")));
+
+// ---------------------------------------------------------------------------
+// Deterministic candidate-house infill (bottom-right beige interstitial stamps)
+// ---------------------------------------------------------------------------
+check("infill houses: mid-density LAND/WATER_STYLE eligible", isInfillEligible({ cls: "WATER_STYLE", builtFrac: 0.4297, forestFrac: 0.2475 }) === true && isInfillEligible({ cls: "LAND", builtFrac: 0.3 }) === true && isInfillEligible({ cls: "LAND", builtFrac: 0.74 }) === true && isInfillEligible({ cls: "LAND", builtFrac: 0.43, forestFrac: 0.6 }) === true);
+check("infill houses: sparse, dense, FOREST and WATER_ONLY not eligible", isInfillEligible({ cls: "LAND", builtFrac: 0.1 }) === false && isInfillEligible({ cls: "LAND", builtFrac: 0.8 }) === false && isInfillEligible({ cls: "FOREST", builtFrac: 0.4 }) === false && isInfillEligible({ cls: "WATER_ONLY", builtFrac: 0.4 }) === false && isInfillEligible({ cls: "LAND", builtFrac: 0.1, forestFrac: 0.6 }) === false);
+const infW = 80, infH = 64;
+const infBuf = Buffer.alloc(infW * infH * 3);
+const infPx = (x, y, r, g, b) => { const i = (y * infW + x) * 3; infBuf[i] = r; infBuf[i + 1] = g; infBuf[i + 2] = b; };
+for (let y = 0; y < infH; y++) for (let x = 0; x < infW; x++) infPx(x, y, 201, 194, 178);
+for (let y = 0; y < infH; y++) for (let x = 0; x < 30; x++) infPx(x, y, 136, 168, 184);
+for (let y = 0; y < infH; y++) for (let x = 60; x < infW; x++) infPx(x, y, 168, 184, 120);
+for (let y = 32; y < 42; y++) for (let x = 40; x < 44; x++) infPx(x, y, 136, 152, 152);
+for (let y = 40; y < 46; y++) for (let x = 44; x < 52; x++) infPx(x, y, 48, 44, 38);
+for (let y = 42; y < 44; y++) for (let x = 46; x < 50; x++) infPx(x, y, 248, 232, 216);
+const infRes = stampInfillHousesRgb({ data: infBuf, width: infW, height: infH, maxHouses: 3, edgeMargin: 1, searchStep: 2, nearBuiltMaxDist: 200, maxAddedFrac: 0.5 });
+check("infill houses: stamps candidate houses in the bottom-right quadrant", infRes.stats.applied === true && infRes.stats.houses >= 1 && infRes.stats.houses <= 3 && infRes.stats.addedFrac > 0, JSON.stringify(infRes.stats));
+check("infill houses: every stamp sits inside the bottom-right quadrant", infRes.stats.positions.every((p) => p[0] >= infW / 2 && p[1] >= infH / 2));
+const infAt = (x, y) => [infRes.data[(y * infW + x) * 3], infRes.data[(y * infW + x) * 3 + 1], infRes.data[(y * infW + x) * 3 + 2]];
+const infEq = (a, b) => a[0] === b[0] && a[1] === b[1] && a[2] === b[2];
+check("infill houses: water, green and road pixels untouched", infEq(infAt(10, 10), [136, 168, 184]) && infEq(infAt(70, 10), [168, 184, 120]) && infEq(infAt(41, 34), [136, 152, 152]), JSON.stringify([infAt(10, 10), infAt(70, 10), infAt(41, 34)]));
+let infRoof = 0; for (let i = 0; i < infRes.data.length; i += 3) if (infRes.data[i] === ISO3D_INFILL_DEFAULTS.roofRgb[0] && infRes.data[i + 1] === ISO3D_INFILL_DEFAULTS.roofRgb[1] && infRes.data[i + 2] === ISO3D_INFILL_DEFAULTS.roofRgb[2]) infRoof++;
+check("infill houses: stamped roofs painted with roof colour", infRoof >= infRes.stats.houses * 16, String(infRoof));
+const infCap = stampInfillHousesRgb({ data: infBuf, width: infW, height: infH, maxHouses: 5, edgeMargin: 1, searchStep: 2, nearBuiltMaxDist: 200, maxAddedFrac: 0.0001 });
+check("infill houses: maxAddedFrac cap skips stamps", infCap.stats.applied === false && infCap.stats.houses === 0, JSON.stringify(infCap.stats));
+const infEmpty = Buffer.alloc(infW * infH * 3);
+for (let i = 0; i < infEmpty.length; i += 3) { infEmpty[i] = 136; infEmpty[i + 1] = 168; infEmpty[i + 2] = 184; }
+const infEmptyRes = stampInfillHousesRgb({ data: infEmpty, width: infW, height: infH, maxHouses: 3, searchStep: 2 });
+check("infill houses: no beige ground -> no-op", infEmptyRes.stats.applied === false && infEmptyRes.stats.houses === 0 && infEmptyRes.stats.candidates === 0, JSON.stringify(infEmptyRes.stats));
 
 console.log(fails.length
   ? `iso3d-smoke: ${pass} passed, ${fails.length} failed\n  ${fails.join("\n  ")}`
