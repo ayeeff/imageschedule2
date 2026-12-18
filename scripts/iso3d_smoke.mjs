@@ -49,6 +49,7 @@ import {
   dilateBlockMask,
   analyzeIso3dRgb,
   builtGrowthLimitFor,
+  builtHaloLimitFor,
   evaluateIso3dGate,
   buildIso3dSourceMasks,
 } from "./lib/iso3d_gate.mjs";
@@ -453,6 +454,12 @@ rgb = makeRgb(BEIGE); paintChecker(rgb, 0, 0, 16, 15); // 240/256 = 0.9375 <= 1.
 g = evaluateIso3dGate({ renderRgb: rgb, sourceWaterFrac: 0, sourceWaterVerified: false, sourceBuiltFrac: 0.99, style: "cyberpunk", grid: G });
 check("gate: near-full tile passes at the absolute margin", g.ok === true, `${g.failures.join(",")} lim=${g.metrics.builtGrowthLimit}`);
 
+// j1b) one-block halo cap: max(0.03, 0.75 * srcBuilt)
+check("gate: builtHaloLimitFor zero-built tile is 0.03", Math.abs(builtHaloLimitFor(0) - 0.03) < 1e-9, `lim=${builtHaloLimitFor(0)}`);
+check("gate: builtHaloLimitFor sparse 0.0313 tile stays at 0.03", Math.abs(builtHaloLimitFor(0.0313) - 0.03) < 1e-9, `lim=${builtHaloLimitFor(0.0313)}`);
+check("gate: builtHaloLimitFor dense 0.2617 tile is 0.1963", Math.abs(builtHaloLimitFor(0.2617) - 0.196275) < 1e-9, `lim=${builtHaloLimitFor(0.2617)}`);
+check("gate: builtHaloLimitFor 0.5 tile is 0.375", Math.abs(builtHaloLimitFor(0.5) - 0.375) < 1e-9, `lim=${builtHaloLimitFor(0.5)}`);
+
 // j2) flattened render of a built source fails built-dropped
 rgb = makeRgb(BEIGE);
 g = evaluateIso3dGate({ renderRgb: rgb, sourceWaterFrac: 0, sourceWaterVerified: false, sourceBuiltFrac: 0.20, style: "sinosphere", grid: G });
@@ -563,10 +570,25 @@ rgb = makeRgb(BEIGE); paintChecker(rgb, 0, 7, 4, 8); // row 7, one block outside
 g = evaluateIso3dGate({ renderRgb: rgb, sourceWaterFrac: 0, sourceWaterVerified: false, sourceBuiltFrac: 0.02, builtMask: builtMaskRows8, style: "studioghibli", grid: G });
 check("gate: structures one block outside the built mask are tolerated", g.ok === true && g.metrics.hallucinatedBuiltFrac === 0, `${g.failures.join(",")} hbf=${g.metrics.hallucinatedBuiltFrac}`);
 check("gate: dilated ring hides row 7 from the raw mask metric (0.0156)", Math.abs(g.metrics.hallucinatedBuiltFracRaw - 0.0156) < 1e-9, `raw=${g.metrics.hallucinatedBuiltFracRaw}`);
-rgb = makeRgb(BEIGE); paintChecker(rgb, 0, 5, 4, 7); // rows 5..6, outer edge of the 3-block ring
+check("gate: halo does not count the 1-block facade ring", g.metrics.hallucinatedBuiltFracHalo === 0, `halo=${g.metrics.hallucinatedBuiltFracHalo}`);
+rgb = makeRgb(BEIGE); paintChecker(rgb, 0, 6, 4, 8); // rows 6..7: row 7 is the 1-block facade ring, row 6 is outside it (4 blocks = 0.0156)
 g = evaluateIso3dGate({ renderRgb: rgb, sourceWaterFrac: 0, sourceWaterVerified: false, sourceBuiltFrac: 0.02, builtMask: builtMaskRows8, style: "studioghibli", grid: G });
-check("gate: structures three blocks outside the built mask are tolerated", g.ok === true && g.metrics.hallucinatedBuiltFrac === 0, `${g.failures.join(",")} hbf=${g.metrics.hallucinatedBuiltFrac}`);
-check("gate: dilated ring hides rows 5-6 from the raw mask metric (0.0313)", Math.abs(g.metrics.hallucinatedBuiltFracRaw - 0.0313) < 1e-9, `raw=${g.metrics.hallucinatedBuiltFracRaw}`);
+check("gate: structures within the halo allowance are tolerated", g.ok === true && g.metrics.hallucinatedBuiltFrac === 0, `${g.failures.join(",")} hbf=${g.metrics.hallucinatedBuiltFrac}`);
+check("gate: halo counts only row 6 outside the 1-block ring (0.0156)", Math.abs(g.metrics.hallucinatedBuiltFracHalo - 0.0156) < 1e-9, `halo=${g.metrics.hallucinatedBuiltFracHalo}`);
+// rows 5..6 stay inside the 3-block positional ring (pos = 0) but leave 8 blocks (0.0313) outside the 1-block halo > 0.03
+rgb = makeRgb(BEIGE); paintChecker(rgb, 0, 5, 4, 7);
+g = evaluateIso3dGate({ renderRgb: rgb, sourceWaterFrac: 0, sourceWaterVerified: false, sourceBuiltFrac: 0.0313, builtMask: builtMaskRows8, style: "studioghibli", grid: G });
+check("gate: structures beyond the 1-block halo fail built-halo", g.ok === false && g.failures.some((f) => f.startsWith("S3-built-halo:0.031>0.030")) && g.metrics.hallucinatedBuiltFrac === 0, `${g.failures.join(",")} hbf=${g.metrics.hallucinatedBuiltFrac}`);
+check("gate: halo failure also reports the raw outside count (0.0313)", Math.abs(g.metrics.hallucinatedBuiltFracRaw - 0.0313) < 1e-9, `raw=${g.metrics.hallucinatedBuiltFracRaw}`);
+check("gate: gate reports the halo limit", Math.abs(g.metrics.builtHaloLimit - 0.03) < 1e-9, `lim=${g.metrics.builtHaloLimit}`);
+// tile z15/7325_14549 retry-s44: compound 10 blocks (ghibli 0.0391) / 11 blocks (isometric 0.0430) outside the 1-block halo
+check("gate: 7325 tile ghibli halo 0.0391 exceeds the sparse floor 0.03", 10 / 256 > builtHaloLimitFor(0.0313), `lim=${builtHaloLimitFor(0.0313)}`);
+check("gate: 7325 tile isometric halo 0.0430 exceeds the sparse floor 0.03", 11 / 256 > builtHaloLimitFor(0.0313), `lim=${builtHaloLimitFor(0.0313)}`);
+// dense tile keeps headroom: srcBuilt 0.2617 -> halo limit 0.1963, 32 outside blocks (0.125) passes
+rgb = makeRgb(BEIGE); paintChecker(rgb, 0, 5, 16, 8); // rows 5..7 = 48 blocks total, 32 outside the 1-block ring
+g = evaluateIso3dGate({ renderRgb: rgb, sourceWaterFrac: 0, sourceWaterVerified: false, sourceBuiltFrac: 0.2617, builtMask: builtMaskRows8, style: "cyberpunk", grid: G });
+check("gate: dense tile halo within the relative allowance passes", g.ok === true, `${g.failures.join(",")} halo=${g.metrics.hallucinatedBuiltFracHalo}`);
+check("gate: dense halo metric is 0.125 with limit 0.1963", Math.abs(g.metrics.hallucinatedBuiltFracHalo - 0.125) < 1e-9 && Math.abs(g.metrics.builtHaloLimit - 0.1963) < 1e-4, `halo=${g.metrics.hallucinatedBuiltFracHalo} lim=${g.metrics.builtHaloLimit}`);
 rgb = makeRgb(BEIGE); paintChecker(rgb, 0, 3, 4, 5); // rows 3..4, beyond the 3-block ring (row 4 = 16/256 = 0.0625)
 g = evaluateIso3dGate({ renderRgb: rgb, sourceWaterFrac: 0, sourceWaterVerified: false, sourceBuiltFrac: 0.03125, builtMask: builtMaskRows8, style: "studioghibli", grid: G });
 check("gate: structures beyond the three-block ring fail", g.ok === false && g.failures.some((f) => f.startsWith("S3-hallucinated-built-pos")), g.failures.join(","));

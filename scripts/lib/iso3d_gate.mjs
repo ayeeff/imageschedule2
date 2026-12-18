@@ -80,6 +80,17 @@ export const ISO3D_GATE_LIMITS = Object.freeze({
   // keeps every real over-build (0.051-0.16 at radius 3) rejected.
   waterMaskTolerance: 1,
   builtMaskTolerance: 3,
+  // One-block halo rule (S3-built-halo): structure blocks outside the source
+  // built mask dilated by builtHaloTolerance (1 block: side facade / cast
+  // shadow) may not exceed max(builtHaloBaseFrac, builtHaloRatio * srcBuilt).
+  // On sparse tile z15/7325_14549 (8 source blocks, srcBuilt 0.031) the
+  // radius-3 positional ring hid an invented terracotta compound parked 1-3
+  // blocks from the village (10-11 blocks outside the 1-block ring). Dense
+  // tiles keep headroom because the allowance scales with srcBuilt (worst
+  // passing halo ratio across the 3-set and 2 bench runs was 0.37).
+  builtHaloTolerance: 1,
+  builtHaloBaseFrac: 0.03,
+  builtHaloRatio: 0.75,
   // A block with this water share counts as a clear water block for the
   // positional water check, and the share of clear water blocks allowed
   // outside the source footprint (S3-water-outside-mask).
@@ -118,6 +129,18 @@ export function builtGrowthLimitFor(srcBuilt, limits = {}) {
   const L = { ...ISO3D_GATE_LIMITS, ...limits };
   const s = Math.max(0, Number(srcBuilt) || 0);
   return Math.min(s + L.maxBuiltMargin, Math.max(s * L.maxBuiltGrowthRatio, s + L.maxBuiltGrowthBase));
+}
+
+/**
+ * Allowed rendered structure share outside the one-block halo around the
+ * source built mask: max(builtHaloBaseFrac, builtHaloRatio * srcBuilt).
+ * Sparse tiles get the flat 0.03 floor; dense tiles scale with their built
+ * fabric so facade/shadow bleed across many footprints is tolerated.
+ */
+export function builtHaloLimitFor(srcBuilt, limits = {}) {
+  const L = { ...ISO3D_GATE_LIMITS, ...limits };
+  const s = Math.max(0, Number(srcBuilt) || 0);
+  return Math.max(L.builtHaloBaseFrac, s * L.builtHaloRatio);
 }
 
 function rgbToHsl(r, g, b) {
@@ -362,6 +385,18 @@ export function evaluateIso3dGate({
     style,
     waterBodyBlockShare: L.waterBodyBlockShare,
   });
+  // One-block halo count: rendered structure outside the source built mask
+  // dilated by builtHaloTolerance. Enforced as S3-built-halo below.
+  let hallucinatedBuiltFracHalo = null;
+  if (builtMask && builtMask.data) {
+    hallucinatedBuiltFracHalo = analyzeIso3dRgb(renderRgb, {
+      waterMask: renderWaterMask,
+      builtMask: dilateBlockMask(builtMask, G, L.builtHaloTolerance),
+      grid: G,
+      style,
+      waterBodyBlockShare: L.waterBodyBlockShare,
+    }).hallucinatedBuiltFrac;
+  }
   const source = sourceRgb ? analyzeIso3dRgb(sourceRgb, { grid: G }) : null;
 
   let srcWater = sourceWaterFrac;
@@ -377,6 +412,7 @@ export function evaluateIso3dGate({
   if (srcBuilt === null || srcBuilt === undefined) srcBuilt = render.maskBuiltFrac;
   if (srcBuilt !== null && srcBuilt !== undefined) srcBuilt = Math.max(0, Number(srcBuilt) || 0);
   const builtGrowthLimit = srcBuilt === null || srcBuilt === undefined ? null : builtGrowthLimitFor(srcBuilt, L);
+  const builtHaloLimit = srcBuilt === null || srcBuilt === undefined ? null : builtHaloLimitFor(srcBuilt, L);
   const forestCover = forestFrac !== null && forestFrac !== undefined
     ? Math.max(0, Number(forestFrac) || 0)
     : (source ? source.forestFrac : render.forestFrac);
@@ -450,6 +486,14 @@ export function evaluateIso3dGate({
   if (render.hallucinatedBuiltFrac !== null && render.hallucinatedBuiltFrac > L.maxBuiltOnEmptyLandFrac) {
     failures.push(`S3-hallucinated-built-pos:${render.hallucinatedBuiltFrac.toFixed(3)}>${L.maxBuiltOnEmptyLandFrac}`);
   }
+  // One-block halo check: structures beyond a single facade/shadow block of
+  // the source footprint are inventions. The radius-3 check above keeps the
+  // dense-tile dilation tolerance; this one catches compounds parked inside
+  // that ring on sparse tiles.
+  if (hallucinatedBuiltFracHalo !== null && builtHaloLimit !== null
+    && hallucinatedBuiltFracHalo > builtHaloLimit) {
+    failures.push(`S3-built-halo:${hallucinatedBuiltFracHalo.toFixed(3)}>${builtHaloLimit.toFixed(3)}`);
+  }
 
   // Undilated outside-mask structure share. The positional check tolerates a
   // three-block ring around the source footprint, which on a sparse tile
@@ -483,7 +527,9 @@ export function evaluateIso3dGate({
       sourceBuiltFrac: srcBuilt === null || srcBuilt === undefined ? null : +srcBuilt.toFixed(4),
       hallucinatedBuiltFrac: render.hallucinatedBuiltFrac === null ? null : +render.hallucinatedBuiltFrac.toFixed(4),
       hallucinatedBuiltFracRaw: hallucinatedBuiltFracRaw === null ? null : +hallucinatedBuiltFracRaw.toFixed(4),
+      hallucinatedBuiltFracHalo: hallucinatedBuiltFracHalo === null ? null : +hallucinatedBuiltFracHalo.toFixed(4),
       builtGrowthLimit: builtGrowthLimit === null ? null : +builtGrowthLimit.toFixed(4),
+      builtHaloLimit: builtHaloLimit === null ? null : +builtHaloLimit.toFixed(4),
       forestFrac: +forestCover.toFixed(4),
       blockGrid: G,
     },
