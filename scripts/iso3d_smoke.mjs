@@ -10,6 +10,8 @@ import {
   SPARSE_BUILT_MAX_FRAC,
   DENSE_BUILT_MIN_FRAC,
   denseBuiltClause,
+  PARK_TREE_MIN_COVER,
+  PARK_TREE_CLAUSE,
   PRESERVE_ONLY_CLAUSE,
   DRY_LAND_CLAUSE,
   BUILT_OBJECT_WORDS,
@@ -231,6 +233,23 @@ check("builder routes heavy water cell to WATER_ONLY", buildIso3dPrompt({ style:
 check("builder routes coastal cell to WATER_STYLE", buildIso3dPrompt({ style: "cyberpunk", waterFrac: 0.05, forestFrac: 0.1, builtFrac: 0.05 }).promptClass === "WATER_STYLE");
 let routed = buildIso3dPrompt({ style: "rainforest", waterFrac: 0, forestFrac: 0.1, builtFrac: 0.3 });
 check("builder routes urban dry cell to LAND with built wording", routed.promptClass === "LAND" && routed.hasBuilt === true);
+
+// Park tree canopy clause: every style draws trees on green parkland (LAND + WATER_STYLE)
+for (const style of ISO3D_STYLES) {
+  const landGreen = buildIso3dPrompt({ style, promptClass: "LAND", waterFrac: 0, forestFrac: 0.25, builtFrac: 0.43 });
+  check(`park trees LAND ${style}: audited ok`, landGreen.ok === true, landGreen.audit.failures.join(","));
+  check(`park trees LAND ${style}: carries the canopy clause`, landGreen.prompt.includes(PARK_TREE_CLAUSE), "missing PARK_TREE_CLAUSE");
+  const coastGreen = buildIso3dPrompt({ style, promptClass: "WATER_STYLE", waterFrac: 0.2375, forestFrac: 0.2475, builtFrac: 0.4297 });
+  check(`park trees WATER_STYLE ${style}: audited ok`, coastGreen.ok === true, coastGreen.audit.failures.join(","));
+  check(`park trees WATER_STYLE ${style}: carries the canopy clause`, coastGreen.prompt.includes(PARK_TREE_CLAUSE) && coastGreen.prompt.includes("green land parcels"), "missing canopy clause");
+  const bare = buildIso3dPrompt({ style, promptClass: "LAND", waterFrac: 0, forestFrac: 0.01, builtFrac: 0.43 });
+  check(`park trees LAND ${style}: omitted without green cover`, !bare.prompt.includes(PARK_TREE_CLAUSE));
+  const forestPrompt = buildIso3dPrompt({ style, promptClass: "FOREST", waterFrac: 0, forestFrac: 0.7, builtFrac: 0 });
+  check(`park trees FOREST ${style}: keeps forest canopy wording`, forestPrompt.ok === true && forestPrompt.prompt.includes("dense, unbroken, flat round top-down circular tree canopies"));
+}
+check("park trees: min cover threshold is 0.05", PARK_TREE_MIN_COVER === 0.05);
+check("park trees: clause avoids forbidden pine/sakura/cherry triggers", !/\b(pine|pines|sakura|cherry)\b/i.test(PARK_TREE_CLAUSE));
+check("park trees: clause requires flat round top-down circular broadleaf canopies", /flat round top-down circular broadleaf canopies/i.test(PARK_TREE_CLAUSE) && /zero side-view tree trunks/i.test(PARK_TREE_CLAUSE));
 
 // Sparse urban tile no longer gets the "fill the footprint with houses" wording
 const sparseLand = buildIso3dPrompt({ style: "cyberpunk", promptClass: "LAND", builtFrac: 0.01, waterFrac: 0 });

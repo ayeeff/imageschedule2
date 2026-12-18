@@ -62,6 +62,19 @@ export function denseBuiltClause(builtPct) {
   return `DENSE BUILT FABRIC: about ${builtPct}% of input_image_0 is built-up blocks \u2014 extrude 2.5D buildings on every block across the ENTIRE frame including the top-left, top-right, bottom-left and bottom-right corners; every block shown built in input_image_0 must carry its own extruded buildings, with no empty quadrant, no blank grid area, and no bare street left without buildings.`;
 }
 
+// Source green cover at/above which a LAND or WATER_STYLE prompt adds the
+// park tree clause. Measured forestFrac on the 50-cell runs ranges 0.01-0.43;
+// 0.05 keeps small shrubs out while covering park lawns (z15/9630_12287 has
+// forestFrac 0.2475 and rendered bare green parkland in every style except
+// rainforest, whose style surface alone names a dense canopy).
+export const PARK_TREE_MIN_COVER = 0.05;
+
+// Style-neutral park tree clause shared by LAND and WATER_STYLE prompts.
+// Kept free of water nouns so dry LAND audits (W5) stay clean, and free of
+// the forbidden pine/sakura/cherry triggers.
+export const PARK_TREE_CLAUSE =
+  "PARK TREES: every green park, lawn, or vegetated parcel visible in input_image_0 must be filled with clusters of flat round top-down circular tree canopies in the style foliage palette; do not leave green parcels as bare flat lawn, empty green fill, or treeless grass; use strictly flat round top-down circular broadleaf canopies with zero side-view tree trunks and zero conifer spires.";
+
 // 2.5D prefixes/suffixes without any building noun, used on tiles with no
 // building footprint (sparse LAND, FOREST) and on open water. Keeping them
 // noun-free is what makes S3-built-noun-without-footprint enforceable.
@@ -289,6 +302,10 @@ export function buildIso3dPrompt({
   const denseClause = hasBuilt && built >= DENSE_BUILT_MIN_FRAC
     ? " " + denseBuiltClause(builtPct)
     : "";
+  const greenCover = Math.max(0, Number(forestFrac) || 0);
+  const parkTrees = greenCover >= PARK_TREE_MIN_COVER
+    ? " " + PARK_TREE_CLAUSE + (cls === "WATER_STYLE" ? " Keep the canopies on the green land parcels, not as a fringe along the water's edge." : "")
+    : "";
   let prompt;
   if (cls === "LAND") {
     prompt = [
@@ -298,6 +315,7 @@ export function buildIso3dPrompt({
       builtClause.trim(),
       sparseClause.trim(),
       denseClause.trim(),
+      parkTrees.trim(),
       "The entire tile is dry solid ground.",
       PRESERVE_ONLY_CLAUSE,
       anchor.trim(),
@@ -354,6 +372,7 @@ export function buildIso3dPrompt({
       builtClause.trim(),
       sparseClause.trim(),
       denseClause.trim(),
+      parkTrees.trim(),
       `CRITICAL: ${pct} of input_image_0 is verified open water marked as blue rippled water — keep all blue water areas 100% calm, empty, flat stylized water with ZERO structures inside. Keep water covering that same ${pct} share in the same location: never shrink, widen, or add water.`,
       bridgeRule.trim(),
       UNIFIED_WATER_RULE,
