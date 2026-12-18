@@ -56,6 +56,15 @@ export const ISO3D_GATE_LIMITS = Object.freeze({
   // 2.5D extrusion adds textured side facades and cast shadows around the
   // built footprint, so the margin is wider than the flat 2D 0.15.
   maxBuiltMargin: 0.25,
+  // Relative built-growth cap: a sparse tile may grow rendered structure only
+  // to 2x its source built share or source + 0.10, whichever is larger, and
+  // the absolute margin above still caps the result. On a low-built tile
+  // (rainforest z15/29155_12953: source built 0.137) the 0.25 absolute margin
+  // passed an invented terracotta compound at 0.340; the relative cap limits
+  // it to 0.273. Dense tiles (source built >= 0.25) stay on the absolute
+  // margin because 2x exceeds source + 0.25.
+  maxBuiltGrowthRatio: 2.0,
+  maxBuiltGrowthBase: 0.10,
   // A built tile whose rendered structure collapses below this share of the
   // source structure has been flattened to a 2D plate; reject it.
   minBuiltRetentionFrac: 0.5,
@@ -98,6 +107,17 @@ export function dilateBlockMask(mask, grid, radius = 1) {
     }
   }
   return { grid: G, data: out };
+}
+
+/**
+ * Allowed rendered structure share for a tile with `srcBuilt` source fabric.
+ * Combines the absolute margin (source + maxBuiltMargin) with the relative
+ * growth cap (max(ratio * source, source + base)); the tighter one wins.
+ */
+export function builtGrowthLimitFor(srcBuilt, limits = {}) {
+  const L = { ...ISO3D_GATE_LIMITS, ...limits };
+  const s = Math.max(0, Number(srcBuilt) || 0);
+  return Math.min(s + L.maxBuiltMargin, Math.max(s * L.maxBuiltGrowthRatio, s + L.maxBuiltGrowthBase));
 }
 
 function rgbToHsl(r, g, b) {
@@ -356,6 +376,7 @@ export function evaluateIso3dGate({
   let srcBuilt = sourceBuiltFrac;
   if (srcBuilt === null || srcBuilt === undefined) srcBuilt = render.maskBuiltFrac;
   if (srcBuilt !== null && srcBuilt !== undefined) srcBuilt = Math.max(0, Number(srcBuilt) || 0);
+  const builtGrowthLimit = srcBuilt === null || srcBuilt === undefined ? null : builtGrowthLimitFor(srcBuilt, L);
   const forestCover = forestFrac !== null && forestFrac !== undefined
     ? Math.max(0, Number(forestFrac) || 0)
     : (source ? source.forestFrac : render.forestFrac);
@@ -420,14 +441,29 @@ export function evaluateIso3dGate({
       if (render.structureFrac > L.maxBuiltOnEmptyLandFrac) {
         failures.push(`S3-hallucinated-built:${render.structureFrac.toFixed(3)}>${L.maxBuiltOnEmptyLandFrac}`);
       }
-    } else if (render.structureFrac > srcBuilt + L.maxBuiltMargin) {
-      failures.push(`S3-built-growth:${render.structureFrac.toFixed(3)}>${(srcBuilt + L.maxBuiltMargin).toFixed(3)}`);
+    } else if (render.structureFrac > builtGrowthLimit) {
+      failures.push(`S3-built-growth:${render.structureFrac.toFixed(3)}>${builtGrowthLimit.toFixed(3)}`);
     } else if (render.structureFrac < srcBuilt * L.minBuiltRetentionFrac) {
       failures.push(`S3-built-dropped:${render.structureFrac.toFixed(3)}<${(srcBuilt * L.minBuiltRetentionFrac).toFixed(3)}`);
     }
   }
   if (render.hallucinatedBuiltFrac !== null && render.hallucinatedBuiltFrac > L.maxBuiltOnEmptyLandFrac) {
     failures.push(`S3-hallucinated-built-pos:${render.hallucinatedBuiltFrac.toFixed(3)}>${L.maxBuiltOnEmptyLandFrac}`);
+  }
+
+  // Undilated outside-mask structure share. The positional check tolerates a
+  // three-block ring around the source footprint, which on a sparse tile
+  // covers almost the whole grid; this raw count is recorded next to the
+  // size cap so a hallucination blind spot stays visible in every report.
+  let hallucinatedBuiltFracRaw = null;
+  if (builtMask && builtMask.data) {
+    hallucinatedBuiltFracRaw = analyzeIso3dRgb(renderRgb, {
+      waterMask: renderWaterMask,
+      builtMask,
+      grid: G,
+      style,
+      waterBodyBlockShare: L.waterBodyBlockShare,
+    }).hallucinatedBuiltFrac;
   }
 
   const uniq = [...new Set(failures)];
@@ -446,6 +482,8 @@ export function evaluateIso3dGate({
       renderStructureFrac: +render.structureFrac.toFixed(4),
       sourceBuiltFrac: srcBuilt === null || srcBuilt === undefined ? null : +srcBuilt.toFixed(4),
       hallucinatedBuiltFrac: render.hallucinatedBuiltFrac === null ? null : +render.hallucinatedBuiltFrac.toFixed(4),
+      hallucinatedBuiltFracRaw: hallucinatedBuiltFracRaw === null ? null : +hallucinatedBuiltFracRaw.toFixed(4),
+      builtGrowthLimit: builtGrowthLimit === null ? null : +builtGrowthLimit.toFixed(4),
       forestFrac: +forestCover.toFixed(4),
       blockGrid: G,
     },

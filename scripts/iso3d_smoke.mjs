@@ -48,6 +48,7 @@ import {
   pixelIsStyleWater,
   dilateBlockMask,
   analyzeIso3dRgb,
+  builtGrowthLimitFor,
   evaluateIso3dGate,
   buildIso3dSourceMasks,
 } from "./lib/iso3d_gate.mjs";
@@ -434,6 +435,24 @@ rgb = makeRgb(BEIGE); paintChecker(rgb, 0, 0, 16, 10); // 160/256 = 0.625 > 0.30
 g = evaluateIso3dGate({ renderRgb: rgb, sourceWaterFrac: 0, sourceWaterVerified: false, sourceBuiltFrac: 0.30, style: "sinosphere", grid: G });
 check("gate: built growth beyond margin fails", g.ok === false && g.failures.some((f) => f.startsWith("S3-built-growth")), g.failures.join(","));
 
+// j1) relative built-growth cap: a sparse tile may not grow rendered structure past 2x source or source + 0.10
+check("gate: builtGrowthLimitFor sparse tile 0.1367 is 0.2734", Math.abs(builtGrowthLimitFor(0.1367) - 0.2734) < 1e-9, `lim=${builtGrowthLimitFor(0.1367)}`);
+check("gate: builtGrowthLimitFor sparse tile 0.14 is 0.28", Math.abs(builtGrowthLimitFor(0.14) - 0.28) < 1e-9, `lim=${builtGrowthLimitFor(0.14)}`);
+check("gate: builtGrowthLimitFor dense tile 0.5 is 0.75", Math.abs(builtGrowthLimitFor(0.5) - 0.75) < 1e-9, `lim=${builtGrowthLimitFor(0.5)}`);
+check("gate: builtGrowthLimitFor near-full tile stays on the absolute margin", Math.abs(builtGrowthLimitFor(0.99) - 1.24) < 1e-9, `lim=${builtGrowthLimitFor(0.99)}`);
+// rainforest z15/29155_12953: source built 0.1367 -> limit 0.2734, invented compound rendered 0.3398
+check("gate: rainforest compound growth exceeds the relative limit", 0.3398 > builtGrowthLimitFor(0.1367), `lim=${builtGrowthLimitFor(0.1367)}`);
+rgb = makeRgb(BEIGE); paintChecker(rgb, 0, 0, 16, 5); // 80/256 = 0.3125: under the old 0.39 margin, over the relative 0.28
+g = evaluateIso3dGate({ renderRgb: rgb, sourceWaterFrac: 0, sourceWaterVerified: false, sourceBuiltFrac: 0.14, style: "rainforest", grid: G });
+check("gate: sparse-tile compound far over source ratio fails built-growth", g.ok === false && g.failures.some((f) => f.startsWith("S3-built-growth:0.313>0.280")), `${g.failures.join(",")} lim=${g.metrics.builtGrowthLimit}`);
+check("gate: gate reports the relative built growth limit", Math.abs(g.metrics.builtGrowthLimit - 0.28) < 1e-9, `lim=${g.metrics.builtGrowthLimit}`);
+rgb = makeRgb(BEIGE); paintChecker(rgb, 0, 0, 16, 10); // 160/256 = 0.625 <= 0.75
+g = evaluateIso3dGate({ renderRgb: rgb, sourceWaterFrac: 0, sourceWaterVerified: false, sourceBuiltFrac: 0.5, style: "cyberpunk", grid: G });
+check("gate: dense tile within the relative cap passes", g.ok === true, `${g.failures.join(",")} lim=${g.metrics.builtGrowthLimit}`);
+rgb = makeRgb(BEIGE); paintChecker(rgb, 0, 0, 16, 15); // 240/256 = 0.9375 <= 1.24
+g = evaluateIso3dGate({ renderRgb: rgb, sourceWaterFrac: 0, sourceWaterVerified: false, sourceBuiltFrac: 0.99, style: "cyberpunk", grid: G });
+check("gate: near-full tile passes at the absolute margin", g.ok === true, `${g.failures.join(",")} lim=${g.metrics.builtGrowthLimit}`);
+
 // j2) flattened render of a built source fails built-dropped
 rgb = makeRgb(BEIGE);
 g = evaluateIso3dGate({ renderRgb: rgb, sourceWaterFrac: 0, sourceWaterVerified: false, sourceBuiltFrac: 0.20, style: "sinosphere", grid: G });
@@ -543,9 +562,11 @@ const builtMaskRows8 = blockMask((bx, by) => by >= 8);
 rgb = makeRgb(BEIGE); paintChecker(rgb, 0, 7, 4, 8); // row 7, one block outside mask rows 8..15
 g = evaluateIso3dGate({ renderRgb: rgb, sourceWaterFrac: 0, sourceWaterVerified: false, sourceBuiltFrac: 0.02, builtMask: builtMaskRows8, style: "studioghibli", grid: G });
 check("gate: structures one block outside the built mask are tolerated", g.ok === true && g.metrics.hallucinatedBuiltFrac === 0, `${g.failures.join(",")} hbf=${g.metrics.hallucinatedBuiltFrac}`);
+check("gate: dilated ring hides row 7 from the raw mask metric (0.0156)", Math.abs(g.metrics.hallucinatedBuiltFracRaw - 0.0156) < 1e-9, `raw=${g.metrics.hallucinatedBuiltFracRaw}`);
 rgb = makeRgb(BEIGE); paintChecker(rgb, 0, 5, 4, 7); // rows 5..6, outer edge of the 3-block ring
 g = evaluateIso3dGate({ renderRgb: rgb, sourceWaterFrac: 0, sourceWaterVerified: false, sourceBuiltFrac: 0.02, builtMask: builtMaskRows8, style: "studioghibli", grid: G });
 check("gate: structures three blocks outside the built mask are tolerated", g.ok === true && g.metrics.hallucinatedBuiltFrac === 0, `${g.failures.join(",")} hbf=${g.metrics.hallucinatedBuiltFrac}`);
+check("gate: dilated ring hides rows 5-6 from the raw mask metric (0.0313)", Math.abs(g.metrics.hallucinatedBuiltFracRaw - 0.0313) < 1e-9, `raw=${g.metrics.hallucinatedBuiltFracRaw}`);
 rgb = makeRgb(BEIGE); paintChecker(rgb, 0, 3, 4, 5); // rows 3..4, beyond the 3-block ring (row 4 = 16/256 = 0.0625)
 g = evaluateIso3dGate({ renderRgb: rgb, sourceWaterFrac: 0, sourceWaterVerified: false, sourceBuiltFrac: 0.03125, builtMask: builtMaskRows8, style: "studioghibli", grid: G });
 check("gate: structures beyond the three-block ring fail", g.ok === false && g.failures.some((f) => f.startsWith("S3-hallucinated-built-pos")), g.failures.join(","));
