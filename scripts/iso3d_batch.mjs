@@ -12,7 +12,8 @@
 //      side-facade ring, rejects flattened plates via minBuiltRetentionFrac);
 //   5. write the styled 2.5D render to <out>/renders/<style>/z<z>/<x>_<y>.png;
 //   6. CRITICAL: always write the reference pair (lib/iso3d_pairs.mjs) -
-//      <out>/pairs/<style>/z<z>/<x>_<y>.png = ORIGINAL SAT | AI RENDER and,
+//      <out>/pairs/<style>/z<z>/<x>_<y>.png = ORIGINAL SAT | AI RENDER (labels
+//      carry the cell id z<z>/<x>_<y> and the style name) and,
 //      with --light-normalize, <out>/pairs-light/... = ORIGINAL SAT | AI RENDER
 //      (LIGHT-LEVELED). Every paid render ships with the original input
 //      satellite tile beside it for reference; pairPath / lightPairPath are
@@ -334,7 +335,7 @@ for (const task of tasks) {
     fs.mkdirSync(pairDir, { recursive: true });
     const pairPath = path.join(pairDir, `${tile.x}_${tile.y}.png`);
     const pair = await composeIso3dPairBuf({
-      satBuf: si.srcBuf, renderBuf: finalBuf, tileLabel: tile.label, rightLabel: ISO3D_PAIR_RIGHT_LABEL,
+      satBuf: si.srcBuf, renderBuf: finalBuf, tileLabel: tile.label, style, rightLabel: ISO3D_PAIR_RIGHT_LABEL,
     });
     fs.writeFileSync(pairPath, pair.buf);
 
@@ -377,7 +378,7 @@ for (const task of tasks) {
       fs.mkdirSync(lightPairDir, { recursive: true });
       lightPairPath = path.join(lightPairDir, `${tile.x}_${tile.y}.png`);
       const lightPair = await composeIso3dPairBuf({
-        satBuf: si.srcBuf, renderBuf: lightBuf, tileLabel: tile.label, rightLabel: ISO3D_PAIR_LIGHT_RIGHT_LABEL,
+        satBuf: si.srcBuf, renderBuf: lightBuf, tileLabel: tile.label, style, rightLabel: ISO3D_PAIR_LIGHT_RIGHT_LABEL,
       });
       fs.writeFileSync(lightPairPath, lightPair.buf);
       lightNormalize = ln.stats;
@@ -387,6 +388,7 @@ for (const task of tasks) {
       ok: true,
       outPath,
       outDims: `${meta.width}x${meta.height}`,
+      cellId: tile.label + "|" + style,
       pairPath,
       waterComposite,
       gate,

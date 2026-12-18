@@ -7,9 +7,13 @@
 //
 // Layout matches the repo triptych row (scripts/post_render_verify.mjs):
 // a 30px black label bar over two 512px square panels, left = ORIGINAL SAT,
-// right = AI RENDER -> 1024x542 PNG. Under --light-normalize the batch writes a
-// second pair per cell whose right panel is the light-leveled render and whose
-// right label reads AI RENDER (LIGHT-LEVELED); the left panel stays the raw
+// right = AI RENDER -> 1024x542 PNG. Both label columns carry the CELL ID
+// (z<z>/<x>_<y>) and the STYLE NAME, e.g.
+//   z15/5655_13120 | studioghibli | ORIGINAL SAT
+//   z15/5655_13120 | studioghibli | AI RENDER (LIGHT-LEVELED)
+// so a single pair image (or a crop of it) is self-identifying without the
+// folder path. Under --light-normalize the batch writes a second pair per cell
+// whose right panel is the light-leveled render; the left panel stays the raw
 // original satellite tile in both.
 //
 // composeIso3dPairRgb is the pure core (unit tested in iso3d_smoke.mjs);
@@ -55,6 +59,22 @@ export function composeIso3dPairRgb({ satRgb, renderRgb } = {}) {
   return { data, width: w * 2, height: h, panelSize: w };
 }
 
+/**
+ * Label bar texts for one pair: both columns are prefixed with
+ * "<tileLabel> | <style>" (the cell id) when available, so the pair is
+ * self-identifying (e.g. "z15/5655_13120 | studioghibli | ORIGINAL SAT").
+ */
+export function iso3dPairLabelTexts({
+  tileLabel = "",
+  style = "",
+  leftLabel = ISO3D_PAIR_LEFT_LABEL,
+  rightLabel = ISO3D_PAIR_RIGHT_LABEL,
+} = {}) {
+  const id = [String(tileLabel || "").trim(), String(style || "").trim()].filter(Boolean).join(" | ");
+  const prefix = id ? id + " | " : "";
+  return { leftText: prefix + leftLabel, rightText: prefix + rightLabel, id };
+}
+
 function xmlEscape(s) {
   return String(s == null ? "" : s).replace(/[&<>"]/g, (c) => (
     { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]
@@ -71,20 +91,22 @@ export function pairLabelSvgString({
 } = {}) {
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}">` +
     `<rect width="${width}" height="${height}" fill="#000"/>` +
-    `<text x="10" y="21" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="17" fill="#ffffff">${xmlEscape(leftText)}</text>` +
-    `<text x="${panelSize + 10}" y="21" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="17" fill="#b8f5c8">${xmlEscape(rightText)}</text>` +
+    `<text x="10" y="21" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="14" fill="#ffffff">${xmlEscape(leftText)}</text>` +
+    `<text x="${panelSize + 10}" y="21" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="14" fill="#b8f5c8">${xmlEscape(rightText)}</text>` +
     `</svg>`;
 }
 
 /**
  * Buffer wrapper: decode the source satellite tile and the render, resize both
- * to panelSize x panelSize, compose sat | render and prepend the label bar.
+ * to panelSize x panelSize, compose sat | render and prepend the label bar
+ * carrying the cell id (<tileLabel> | <style>) on both panels.
  * Returns { buf (PNG), width, height, panelSize, labelHeight, leftText, rightText }.
  */
 export async function composeIso3dPairBuf({
   satBuf,
   renderBuf,
   panelSize = ISO3D_PAIR_PANEL_SIZE,
+  style = "",
   leftLabel = ISO3D_PAIR_LEFT_LABEL,
   rightLabel = ISO3D_PAIR_RIGHT_LABEL,
   tileLabel = "",
@@ -105,9 +127,9 @@ export async function composeIso3dPairBuf({
   const core = composeIso3dPairRgb({ satRgb, renderRgb });
   const W = core.width, H = core.height;
   const LH = ISO3D_PAIR_LABEL_HEIGHT;
-  const leftText = tileLabel ? tileLabel + " | " + leftLabel : leftLabel;
+  const { leftText, rightText } = iso3dPairLabelTexts({ tileLabel, style, leftLabel, rightLabel });
   const label = Buffer.from(pairLabelSvgString({
-    width: W, height: LH, panelSize: P, leftText, rightText: rightLabel,
+    width: W, height: LH, panelSize: P, leftText, rightText,
   }));
   const buf = await sharp(Buffer.from(core.data), {
     raw: { width: W, height: H, channels: 3 },
@@ -116,5 +138,5 @@ export async function composeIso3dPairBuf({
     .composite([{ input: label, top: 0, left: 0 }])
     .png()
     .toBuffer();
-  return { buf, width: W, height: H + LH, panelSize: P, labelHeight: LH, leftText, rightText: rightLabel };
+  return { buf, width: W, height: H + LH, panelSize: P, labelHeight: LH, leftText, rightText };
 }

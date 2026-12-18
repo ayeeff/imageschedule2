@@ -66,6 +66,7 @@ import {
   ISO3D_PAIR_RIGHT_LABEL,
   ISO3D_PAIR_LIGHT_RIGHT_LABEL,
   composeIso3dPairRgb,
+  iso3dPairLabelTexts,
   pairLabelSvgString,
 } from "./lib/iso3d_pairs.mjs";
 import {
@@ -757,6 +758,12 @@ check("lightnorm: benchmark threshold is 10%", ISO3D_LIGHT_MAX_DEVIATION === 0.1
   check("pairs: label svg carries both column labels", svg.includes("z15/1_2 | ORIGINAL SAT") && svg.includes(">AI RENDER</text>") && svg.includes('width="1024"') && svg.includes('x="522"'), svg.slice(0, 120));
   const esc = pairLabelSvgString({ leftText: "<a&b>", rightText: "x" });
   check("pairs: label svg escapes xml", esc.includes("&lt;a&amp;b&gt;") && !esc.includes("<a&b>"));
+  const tx = iso3dPairLabelTexts({ tileLabel: "z15/5655_13120", style: "studioghibli", rightLabel: ISO3D_PAIR_LIGHT_RIGHT_LABEL });
+  check("pairs: labels carry cell id (z/x_y) and style name on both panels", tx.leftText === "z15/5655_13120 | studioghibli | ORIGINAL SAT" && tx.rightText === "z15/5655_13120 | studioghibli | AI RENDER (LIGHT-LEVELED)" && tx.id === "z15/5655_13120 | studioghibli", JSON.stringify(tx));
+  const txNoStyle = iso3dPairLabelTexts({ tileLabel: "z15/1_2" });
+  check("pairs: labels fall back to tile id when style is absent", txNoStyle.leftText === "z15/1_2 | ORIGINAL SAT" && txNoStyle.rightText === "z15/1_2 | AI RENDER");
+  const txNone = iso3dPairLabelTexts({});
+  check("pairs: labels default to panel names without id", txNone.leftText === "ORIGINAL SAT" && txNone.rightText === "AI RENDER");
 }
 
 console.log(fails.length
