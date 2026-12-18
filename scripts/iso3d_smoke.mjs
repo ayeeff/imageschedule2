@@ -60,6 +60,15 @@ import {
   srgbToOklab,
 } from "./lib/iso3d_lightnorm.mjs";
 import {
+  ISO3D_PAIR_PANEL_SIZE,
+  ISO3D_PAIR_LABEL_HEIGHT,
+  ISO3D_PAIR_LEFT_LABEL,
+  ISO3D_PAIR_RIGHT_LABEL,
+  ISO3D_PAIR_LIGHT_RIGHT_LABEL,
+  composeIso3dPairRgb,
+  pairLabelSvgString,
+} from "./lib/iso3d_pairs.mjs";
+import {
   LAND_STYLE_PROMPTS,
   WATER_STYLE_PROMPTS,
   NADIR_PREFIX,
@@ -710,6 +719,44 @@ check("lightnorm: benchmark threshold is 10%", ISO3D_LIGHT_MAX_DEVIATION === 0.1
   const bSum = summarizeIso3dLightRange(bad);
   check("lightnorm: benchmark fails the style whose range exceeds 10%", bSum.pass === false && bSum.failingStyles.length >= 1 && bSum.failingStyles.includes("cyberpunk"), JSON.stringify(bSum.failingStyles));
   check("lightnorm: a cross-style gap also fails the sample benchmark", summarizeIso3dLightRange(["studioghibli", "cyberpunk", "sinosphere", "isometric", "rainforest"].map((st) => ({ style: st, meanL: st === "cyberpunk" ? 0.5 : 0.72 }))).pass === false);
+}
+
+// ---------------------------------------------------------------------------
+// CRITICAL reference pairs: original sat tile | render (lib/iso3d_pairs.mjs)
+// ---------------------------------------------------------------------------
+{
+  const sw = 4, sh = 3;
+  const mkPanel = (base) => {
+    const data = Buffer.alloc(sw * sh * 3);
+    for (let i = 0; i < sw * sh; i++) { data[i * 3] = base; data[i * 3 + 1] = base + 1; data[i * 3 + 2] = base + 2; }
+    return { data, width: sw, height: sh };
+  };
+  const satP = mkPanel(10), renP = mkPanel(200);
+  const pair = composeIso3dPairRgb({ satRgb: satP, renderRgb: renP });
+  check("pairs: side-by-side doubles width and keeps height", pair.width === sw * 2 && pair.height === sh && pair.panelSize === sw, pair.width + "x" + pair.height);
+  let leftOk = true, rightOk = true;
+  for (let y = 0; y < sh; y++) for (let x = 0; x < sw; x++) {
+    const i = (y * pair.width + x) * 3;
+    const j = (y * pair.width + sw + x) * 3;
+    if (pair.data[i] !== 10 || pair.data[i + 1] !== 11 || pair.data[i + 2] !== 12) leftOk = false;
+    if (pair.data[j] !== 200 || pair.data[j + 1] !== 201 || pair.data[j + 2] !== 202) rightOk = false;
+  }
+  check("pairs: left half is the original sat tile", leftOk === true);
+  check("pairs: right half is the render", rightOk === true);
+  const pair2 = composeIso3dPairRgb({ satRgb: satP, renderRgb: renP });
+  check("pairs: composition is deterministic", Buffer.compare(Buffer.from(pair.data), Buffer.from(pair2.data)) === 0);
+  let mism = false;
+  try { composeIso3dPairRgb({ satRgb: satP, renderRgb: { ...renP, width: 5 } }); } catch { mism = true; }
+  check("pairs: panel size mismatch throws", mism === true);
+  let miss = false;
+  try { composeIso3dPairRgb({ satRgb: satP }); } catch { miss = true; }
+  check("pairs: missing render throws", miss === true);
+  check("pairs: default layout is two 512px panels + 30px label bar = 1024x542", ISO3D_PAIR_PANEL_SIZE === 512 && ISO3D_PAIR_LABEL_HEIGHT === 30 && ISO3D_PAIR_PANEL_SIZE * 2 === 1024 && ISO3D_PAIR_PANEL_SIZE + ISO3D_PAIR_LABEL_HEIGHT === 542);
+  check("pairs: labels name the sat tile and the render", ISO3D_PAIR_LEFT_LABEL === "ORIGINAL SAT" && ISO3D_PAIR_RIGHT_LABEL === "AI RENDER" && ISO3D_PAIR_LIGHT_RIGHT_LABEL.includes("LIGHT-LEVELED"));
+  const svg = pairLabelSvgString({ leftText: "z15/1_2 | ORIGINAL SAT", rightText: "AI RENDER" });
+  check("pairs: label svg carries both column labels", svg.includes("z15/1_2 | ORIGINAL SAT") && svg.includes(">AI RENDER</text>") && svg.includes('width="1024"') && svg.includes('x="522"'), svg.slice(0, 120));
+  const esc = pairLabelSvgString({ leftText: "<a&b>", rightText: "x" });
+  check("pairs: label svg escapes xml", esc.includes("&lt;a&amp;b&gt;") && !esc.includes("<a&b>"));
 }
 
 console.log(fails.length

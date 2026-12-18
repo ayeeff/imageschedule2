@@ -10,7 +10,13 @@
 //   4. gate the styled tile with evaluateIso3dGate against the source tile and
 //      its positional water / built block masks (built allows the 2-block
 //      side-facade ring, rejects flattened plates via minBuiltRetentionFrac);
-//   5. write the styled 2.5D render to <out>/renders/<style>/z<z>/<x>_<y>.png.
+//   5. write the styled 2.5D render to <out>/renders/<style>/z<z>/<x>_<y>.png;
+//   6. CRITICAL: always write the reference pair (lib/iso3d_pairs.mjs) -
+//      <out>/pairs/<style>/z<z>/<x>_<y>.png = ORIGINAL SAT | AI RENDER and,
+//      with --light-normalize, <out>/pairs-light/... = ORIGINAL SAT | AI RENDER
+//      (LIGHT-LEVELED). Every paid render ships with the original input
+//      satellite tile beside it for reference; pairPath / lightPairPath are
+//      recorded on every ok result.
 //
 // Report: <out>/report.json (checkpointed after every call).
 //
@@ -41,6 +47,11 @@ import {
 } from "./lib/iso3d_gate.mjs";
 import { compositeIso3dWater } from "./lib/iso3d_water_composite.mjs";
 import { normalizeIso3dLight } from "./lib/iso3d_lightnorm.mjs";
+import {
+  composeIso3dPairBuf,
+  ISO3D_PAIR_RIGHT_LABEL,
+  ISO3D_PAIR_LIGHT_RIGHT_LABEL,
+} from "./lib/iso3d_pairs.mjs";
 import { classRefSuffix } from "./lib/style_class_refs.mjs";
 import { iso3dSwatchName, renderIso3dSwatch } from "./lib/iso3d_swatches.mjs";
 
@@ -89,6 +100,7 @@ const RETRY_FROM = arg("retry-from", "");
 if (argv.includes("--help") || argv.includes("-h")) {
   console.log("usage: node scripts/iso3d_batch.mjs --tiles <z<z>/<x>_<y>.png[::CLASS],...> --out <dir> [--styles all|a,b] [--input-size 1024] [--out-size 1024] [--guidance 1.0] [--seed 42] [--water-composite] [--light-normalize] [--dry-run] [--max-calls 25]");
   console.log("       node scripts/iso3d_batch.mjs --retry-from <report.json> --out <dir> [--seed 43] [--water-composite] [--light-normalize] [--dry-run]");
+  console.log("       every produced render also writes a reference pair <out>/pairs/<style>/z<z>/<x>_<y>.png (ORIGINAL SAT | AI RENDER); --light-normalize adds <out>/pairs-light/.");
   process.exit(0);
 }
 
@@ -315,6 +327,16 @@ for (const task of tasks) {
     fs.mkdirSync(outDir, { recursive: true });
     const outPath = path.join(outDir, `${tile.x}_${tile.y}.png`);
     await sharp(finalBuf).png().toFile(outPath);
+    // CRITICAL: every paid render ships with the ORIGINAL input satellite
+    // tile beside it (lib/iso3d_pairs.mjs) so the delivered output can always
+    // be reviewed against the ground truth it was conditioned on.
+    const pairDir = path.join(OUT, "pairs", style, "z" + tile.z);
+    fs.mkdirSync(pairDir, { recursive: true });
+    const pairPath = path.join(pairDir, `${tile.x}_${tile.y}.png`);
+    const pair = await composeIso3dPairBuf({
+      satBuf: si.srcBuf, renderBuf: finalBuf, tileLabel: tile.label, rightLabel: ISO3D_PAIR_RIGHT_LABEL,
+    });
+    fs.writeFileSync(pairPath, pair.buf);
 
     const renderRgb = await loadIso3dRgb(finalBuf, 256);
     const gate = evaluateIso3dGate({
@@ -339,6 +361,7 @@ for (const task of tasks) {
     // render under <out>/renders/.
     let lightNormalize = null;
     let lightPath = null;
+    let lightPairPath = null;
     if (LIGHT_NORMALIZE) {
       const ln = await normalizeIso3dLight({ renderBuf: outBuf, style });
       let lightBuf = ln.buf;
@@ -350,6 +373,13 @@ for (const task of tasks) {
       fs.mkdirSync(lightDir, { recursive: true });
       lightPath = path.join(lightDir, `${tile.x}_${tile.y}.png`);
       await sharp(lightBuf).png().toFile(lightPath);
+      const lightPairDir = path.join(OUT, "pairs-light", style, "z" + tile.z);
+      fs.mkdirSync(lightPairDir, { recursive: true });
+      lightPairPath = path.join(lightPairDir, `${tile.x}_${tile.y}.png`);
+      const lightPair = await composeIso3dPairBuf({
+        satBuf: si.srcBuf, renderBuf: lightBuf, tileLabel: tile.label, rightLabel: ISO3D_PAIR_LIGHT_RIGHT_LABEL,
+      });
+      fs.writeFileSync(lightPairPath, lightPair.buf);
       lightNormalize = ln.stats;
     }
     const rec = {
@@ -357,9 +387,10 @@ for (const task of tasks) {
       ok: true,
       outPath,
       outDims: `${meta.width}x${meta.height}`,
+      pairPath,
       waterComposite,
       gate,
-      ...(LIGHT_NORMALIZE ? { lightNormalize, lightPath } : {}),
+      ...(LIGHT_NORMALIZE ? { lightNormalize, lightPath, lightPairPath } : {}),
       ms: Date.now() - t0,
     };
     report.results.push(rec);
