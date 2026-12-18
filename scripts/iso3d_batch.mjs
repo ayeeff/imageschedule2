@@ -81,13 +81,18 @@ const MAX_CALLS = parseInt(arg("max-calls", "25"), 10);
 const GUIDANCE = parseFloat(arg("guidance", "1.0"));
 if (!Number.isFinite(GUIDANCE)) { console.error("bad --guidance: " + arg("guidance", "")); process.exit(2); }
 const WATER_COMPOSITE = argv.includes("--water-composite");
+const SEED = parseInt(arg("seed", "42"), 10);
+if (!Number.isFinite(SEED)) { console.error("bad --seed: " + arg("seed", "")); process.exit(2); }
+const RETRY_FROM = arg("retry-from", "");
 if (argv.includes("--help") || argv.includes("-h")) {
-  console.log("usage: node scripts/iso3d_batch.mjs --tiles <z<z>/<x>_<y>.png[::CLASS],...> --out <dir> [--styles all|a,b] [--input-size 1024] [--out-size 1024] [--guidance 1.0] [--water-composite] [--dry-run] [--max-calls 25]");
+  console.log("usage: node scripts/iso3d_batch.mjs --tiles <z<z>/<x>_<y>.png[::CLASS],...> --out <dir> [--styles all|a,b] [--input-size 1024] [--out-size 1024] [--guidance 1.0] [--seed 42] [--water-composite] [--dry-run] [--max-calls 25]");
+  console.log("       node scripts/iso3d_batch.mjs --retry-from <report.json> --out <dir> [--seed 43] [--water-composite] [--dry-run]");
   process.exit(0);
 }
 
-if (!TILES.length) {
+if (!TILES.length && !RETRY_FROM) {
   console.error("usage: node scripts/iso3d_batch.mjs --tiles <z14/x_y.png,...> --out <dir> [--styles all] [--dry-run]");
+  console.error("   or: node scripts/iso3d_batch.mjs --retry-from <report.json> --out <dir> [--seed 43] [--dry-run]");
   process.exit(2);
 }
 for (const s of STYLES) {
@@ -113,7 +118,7 @@ async function swatchBuf(style, kind) {
   return entry;
 }
 
-async function callFlux({ prompt, inputBuf, inputName, refBuf, refName, guidance = 1.0 }) {
+async function callFlux({ prompt, inputBuf, inputName, refBuf, refName, guidance = 1.0, seed = 42 }) {
   let lastErr = "";
   for (let attempt = 1; attempt <= 6; attempt++) {
     const form = new FormData();
@@ -125,7 +130,7 @@ async function callFlux({ prompt, inputBuf, inputName, refBuf, refName, guidance
     form.append("height", String(OUT_SIZE));
     form.append("guidance", String(guidance));
     form.append("steps", "4");
-    form.append("seed", "42");
+    form.append("seed", String(seed));
     let res;
     try {
       res = await fetch(
@@ -159,7 +164,24 @@ async function callFlux({ prompt, inputBuf, inputName, refBuf, refName, guidance
 }
 
 const tasks = [];
-for (const entry of TILES) {
+if (RETRY_FROM) {
+  // Gate-reject retry: re-run ONLY the cells whose gate verdict was FAIL in
+  // the previous report, in report order (gate: "Rejection, never repair").
+  const rf = path.resolve(RETRY_FROM);
+  if (!fs.existsSync(rf)) { console.error("retry report not found: " + rf); process.exit(2); }
+  const prev = JSON.parse(fs.readFileSync(rf, "utf8"));
+  for (const rec of prev.results || []) {
+    if (!rec.ok || (rec.gate && rec.gate.ok)) continue;
+    if (!rec.srcPath || !fs.existsSync(rec.srcPath)) continue;
+    if (!ISO3D_STYLES.includes(rec.style)) continue;
+    const tile = {
+      z: rec.z, x: rec.x, y: rec.y, srcPath: path.resolve(rec.srcPath),
+      forcedClass: rec.forcedClass || null, label: rec.tile || `z${rec.z}/${rec.x}_${rec.y}`,
+    };
+    tasks.push({ tile, style: rec.style });
+  }
+  if (!tasks.length) { console.log("iso3d-batch: retry-from has no failed cells"); process.exit(0); }
+} else for (const entry of TILES) {
   // "path/to/z14/x_y.png" or "path/to/z14/x_y.png::LAND" to override the routed
   // class (a production batch feeds verified classes from Stage 0 masks).
   const [tf, forcedRaw] = entry.split("::");
@@ -186,7 +208,7 @@ if (!DRY_RUN && (!ACCOUNT_ID || !API_TOKEN)) {
 
 fs.mkdirSync(OUT, { recursive: true });
 const REPORT = path.join(OUT, "report.json");
-let report = { startedAt: new Date().toISOString(), model: MODEL, inputSize: INPUT_SIZE, outSize: OUT_SIZE, guidance: GUIDANCE, results: [] };
+let report = { startedAt: new Date().toISOString(), model: MODEL, inputSize: INPUT_SIZE, outSize: OUT_SIZE, guidance: GUIDANCE, seed: SEED, retryFrom: RETRY_FROM ? path.resolve(RETRY_FROM) : null, results: [] };
 if (fs.existsSync(REPORT)) {
   try {
     const prev = JSON.parse(fs.readFileSync(REPORT, "utf8"));
@@ -246,7 +268,7 @@ for (const task of tasks) {
     refPath: "swatch://" + style + "/" + refKind,
   };
   const baseRec = {
-    tile: tile.label, z: tile.z, x: tile.x, y: tile.y, srcPath: tile.srcPath, style, guidance: GUIDANCE,
+    tile: tile.label, z: tile.z, x: tile.x, y: tile.y, srcPath: tile.srcPath, style, guidance: GUIDANCE, seed: SEED,
     promptClass: si.cls, routedClass: si.routedClass, forcedClass: tile.forcedClass,
     refName: refChoice.refName, refKind: refChoice.refKind, refPath: refChoice.refPath,
     hasBuilt: built.hasBuilt, hasWater: built.hasWater, waterTruth: +si.waterTruth.toFixed(4),
@@ -273,6 +295,7 @@ for (const task of tasks) {
       refBuf: ref.buf,
       refName: ref.name,
       guidance: GUIDANCE,
+      seed: SEED,
     });
     calls++;
     let finalBuf = outBuf;
