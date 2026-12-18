@@ -47,7 +47,9 @@ import {
   dilateBlockMask,
   analyzeIso3dRgb,
   evaluateIso3dGate,
+  buildIso3dSourceMasks,
 } from "./lib/iso3d_gate.mjs";
+import { compositeIso3dWaterRgb } from "./lib/iso3d_water_composite.mjs";
 import {
   LAND_STYLE_PROMPTS,
   WATER_STYLE_PROMPTS,
@@ -578,6 +580,61 @@ for (const style of ISO3D_STYLES) {
   }
 }
 check("swatch svg: deterministic", renderIso3dSwatchSvg("cyberpunk", "coast") === renderIso3dSwatchSvg("cyberpunk", "coast"));
+
+// ---------------------------------------------------------------------------
+// Deterministic water composite (lib/iso3d_water_composite.mjs)
+// ---------------------------------------------------------------------------
+const baySrc = makeRgb(BEIGE);
+paintRect(baySrc, 0, 192, 256, 256, CYAN); // bottom 4 block rows = 25% source water
+const bayMasks = buildIso3dSourceMasks(baySrc, G);
+check("water composite: source bay mask covers bottom rows", bayMasks.waterMask.data[(15) * G + 8] === 255 && bayMasks.waterMask.data[8] === 0);
+const beigeRender = makeRgb(BEIGE);
+for (const style of ISO3D_STYLES) {
+  const comp = compositeIso3dWaterRgb({ renderRgb: beigeRender, sourceRgb: baySrc, style, grid: G });
+  const after = analyzeIso3dRgb(comp.rgb, { grid: G, style });
+  check(`water composite: ${style} paints a dropped bay`, comp.applied === true && comp.stats.targetSource === "style-hex" && comp.stats.paintedFrac > 0.2 && comp.stats.filledPixels === 0, `painted=${comp.stats.paintedFrac} src=${comp.stats.targetSource}`);
+  check(`water composite: ${style} painted water reads as style water`, after.waterFrac > 0.2 && Math.abs(after.waterFrac - 0.25) < 0.02, `wf=${after.waterFrac.toFixed(3)}`);
+  check(`water composite: ${style} target colour sits in the style envelope`, pixelIsStyleWater(style, ...comp.stats.targetRgb) === true, comp.stats.targetRgb.join(","));
+  const g = evaluateIso3dGate({
+    renderRgb: comp.rgb,
+    sourceWaterFrac: 0.25,
+    sourceWaterVerified: true,
+    sourceBuiltFrac: 0,
+    waterMask: bayMasks.waterMask,
+    builtMask: bayMasks.builtMask,
+    forestFrac: 0,
+    style,
+    grid: G,
+  });
+  check(`water composite: ${style} gate passes the composited bay`, g.ok === true, g.failures.join(","));
+}
+const dryMasks = buildIso3dSourceMasks(makeRgb(BEIGE), G);
+for (const style of ISO3D_STYLES) {
+  const hex = ISO3D_WATER_HEX[style].replace(/^#/, "");
+  const tone = [parseInt(hex.slice(0, 2), 16), parseInt(hex.slice(2, 4), 16), parseInt(hex.slice(4, 6), 16)];
+  const lakeRender = makeRgb(BEIGE);
+  paintRect(lakeRender, 0, 0, 256, 64, tone); // invented lake in the style's own water tone on a dry tile
+  const comp = compositeIso3dWaterRgb({ renderRgb: lakeRender, sourceRgb: makeRgb(BEIGE), style, grid: G });
+  const after = analyzeIso3dRgb(comp.rgb, { grid: G, style });
+  check(`water composite: ${style} flattens invented off-footprint water`, comp.applied === true && comp.stats.filledPixels > 0 && comp.stats.paintedPixels === 0 && after.waterFrac === 0, `filled=${comp.stats.filledPixels} wf=${after.waterFrac}`);
+  const g = evaluateIso3dGate({
+    renderRgb: comp.rgb,
+    sourceWaterFrac: 0,
+    sourceWaterVerified: false,
+    sourceBuiltFrac: 0,
+    waterMask: { grid: G, data: new Uint8Array(G * G) },
+    builtMask: dryMasks.builtMask,
+    forestFrac: 0,
+    style,
+    grid: G,
+  });
+  check(`water composite: ${style} gate passes the cleared dry tile`, g.ok === true, g.failures.join(","));
+}
+const noop = compositeIso3dWaterRgb({ renderRgb: makeRgb(BEIGE), sourceRgb: makeRgb(BEIGE), style: "isometric", grid: G });
+check("water composite: no water source and no render water is a no-op", noop.applied === false && noop.stats.paintedPixels === 0 && noop.stats.filledPixels === 0);
+const again = compositeIso3dWaterRgb({ renderRgb: beigeRender, sourceRgb: baySrc, style: "cyberpunk", grid: G });
+const twice = compositeIso3dWaterRgb({ renderRgb: again.rgb, sourceRgb: baySrc, style: "cyberpunk", grid: G });
+check("water composite: second pass repaints nothing new", twice.stats.filledPixels === 0 && twice.stats.paintedFrac === again.stats.paintedFrac);
 
 console.log(fails.length
   ? `iso3d-smoke: ${pass} passed, ${fails.length} failed\n  ${fails.join("\n  ")}`

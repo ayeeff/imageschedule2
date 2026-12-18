@@ -16,7 +16,7 @@
 //
 //   node scripts/iso3d_batch.mjs --tiles z14/4824_6157.png,... --out scratch/iso3d-e2e
 //     [--styles all|studioghibli,cyberpunk] [--input-size 1024] [--out-size 1024]
-//     [--dry-run] [--max-calls 25]
+//     [--water-composite] [--dry-run] [--max-calls 25]
 //
 // Credentials come from D:/github/imageschedule2/.env (workers_ai) and are
 // never printed. Paid calls require explicit approval; --help makes no call.
@@ -39,6 +39,7 @@ import {
   evaluateIso3dGate,
   buildIso3dSourceMasks,
 } from "./lib/iso3d_gate.mjs";
+import { compositeIso3dWater } from "./lib/iso3d_water_composite.mjs";
 import { classRefSuffix } from "./lib/style_class_refs.mjs";
 import { iso3dSwatchName, renderIso3dSwatch } from "./lib/iso3d_swatches.mjs";
 
@@ -79,8 +80,9 @@ const OUT_SIZE = parseInt(arg("out-size", "1024"), 10);
 const MAX_CALLS = parseInt(arg("max-calls", "25"), 10);
 const GUIDANCE = parseFloat(arg("guidance", "1.0"));
 if (!Number.isFinite(GUIDANCE)) { console.error("bad --guidance: " + arg("guidance", "")); process.exit(2); }
+const WATER_COMPOSITE = argv.includes("--water-composite");
 if (argv.includes("--help") || argv.includes("-h")) {
-  console.log("usage: node scripts/iso3d_batch.mjs --tiles <z<z>/<x>_<y>.png[::CLASS],...> --out <dir> [--styles all|a,b] [--input-size 1024] [--out-size 1024] [--guidance 1.0] [--dry-run] [--max-calls 25]");
+  console.log("usage: node scripts/iso3d_batch.mjs --tiles <z<z>/<x>_<y>.png[::CLASS],...> --out <dir> [--styles all|a,b] [--input-size 1024] [--out-size 1024] [--guidance 1.0] [--water-composite] [--dry-run] [--max-calls 25]");
   process.exit(0);
 }
 
@@ -273,13 +275,23 @@ for (const task of tasks) {
       guidance: GUIDANCE,
     });
     calls++;
-    const meta = await sharp(outBuf).metadata();
+    let finalBuf = outBuf;
+    let waterComposite = null;
+    if (WATER_COMPOSITE) {
+      // Deterministic water pass: paint the verified source water footprint in
+      // the style tone and flatten invented off-footprint water to local ground
+      // (lib/iso3d_water_composite.mjs). Buildings are untouched.
+      const comp = await compositeIso3dWater({ renderBuf: outBuf, sourceBuf: si.srcBuf, style, grid: GRID });
+      if (comp.applied) finalBuf = comp.buf;
+      waterComposite = { applied: comp.applied, ...comp.stats };
+    }
+    const meta = await sharp(finalBuf).metadata();
     const outDir = path.join(OUT, "renders", style, "z" + tile.z);
     fs.mkdirSync(outDir, { recursive: true });
     const outPath = path.join(outDir, `${tile.x}_${tile.y}.png`);
-    await sharp(outBuf).png().toFile(outPath);
+    await sharp(finalBuf).png().toFile(outPath);
 
-    const renderRgb = await loadIso3dRgb(outBuf, 256);
+    const renderRgb = await loadIso3dRgb(finalBuf, 256);
     const gate = evaluateIso3dGate({
       renderRgb,
       sourceRgb: si.rgb,
@@ -297,6 +309,7 @@ for (const task of tasks) {
       ok: true,
       outPath,
       outDims: `${meta.width}x${meta.height}`,
+      waterComposite,
       gate,
       ms: Date.now() - t0,
     };
