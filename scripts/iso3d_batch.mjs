@@ -16,7 +16,7 @@
 //
 //   node scripts/iso3d_batch.mjs --tiles z14/4824_6157.png,... --out scratch/iso3d-e2e
 //     [--styles all|studioghibli,cyberpunk] [--input-size 1024] [--out-size 1024]
-//     [--water-composite] [--dry-run] [--max-calls 25]
+//     [--water-composite] [--light-normalize] [--dry-run] [--max-calls 25]
 //
 // Credentials come from D:/github/imageschedule2/.env (workers_ai) and are
 // never printed. Paid calls require explicit approval; --help makes no call.
@@ -40,6 +40,7 @@ import {
   buildIso3dSourceMasks,
 } from "./lib/iso3d_gate.mjs";
 import { compositeIso3dWater } from "./lib/iso3d_water_composite.mjs";
+import { normalizeIso3dLight } from "./lib/iso3d_lightnorm.mjs";
 import { classRefSuffix } from "./lib/style_class_refs.mjs";
 import { iso3dSwatchName, renderIso3dSwatch } from "./lib/iso3d_swatches.mjs";
 
@@ -81,12 +82,13 @@ const MAX_CALLS = parseInt(arg("max-calls", "25"), 10);
 const GUIDANCE = parseFloat(arg("guidance", "1.0"));
 if (!Number.isFinite(GUIDANCE)) { console.error("bad --guidance: " + arg("guidance", "")); process.exit(2); }
 const WATER_COMPOSITE = argv.includes("--water-composite");
+const LIGHT_NORMALIZE = argv.includes("--light-normalize");
 const SEED = parseInt(arg("seed", "42"), 10);
 if (!Number.isFinite(SEED)) { console.error("bad --seed: " + arg("seed", "")); process.exit(2); }
 const RETRY_FROM = arg("retry-from", "");
 if (argv.includes("--help") || argv.includes("-h")) {
-  console.log("usage: node scripts/iso3d_batch.mjs --tiles <z<z>/<x>_<y>.png[::CLASS],...> --out <dir> [--styles all|a,b] [--input-size 1024] [--out-size 1024] [--guidance 1.0] [--seed 42] [--water-composite] [--dry-run] [--max-calls 25]");
-  console.log("       node scripts/iso3d_batch.mjs --retry-from <report.json> --out <dir> [--seed 43] [--water-composite] [--dry-run]");
+  console.log("usage: node scripts/iso3d_batch.mjs --tiles <z<z>/<x>_<y>.png[::CLASS],...> --out <dir> [--styles all|a,b] [--input-size 1024] [--out-size 1024] [--guidance 1.0] [--seed 42] [--water-composite] [--light-normalize] [--dry-run] [--max-calls 25]");
+  console.log("       node scripts/iso3d_batch.mjs --retry-from <report.json> --out <dir> [--seed 43] [--water-composite] [--light-normalize] [--dry-run]");
   process.exit(0);
 }
 
@@ -327,6 +329,29 @@ for (const task of tasks) {
       style,
       grid: GRID,
     });
+    // Optional global luminance leveling (lib/iso3d_lightnorm.mjs): a
+    // deterministic exposure pass applied AFTER the gate verdict, so the gate
+    // keeps judging the model output exactly as before while the delivered tile
+    // is pinned to the style median OKLab L. Normalize the RAW model render
+    // first, then re-apply the water composite, so water keeps its canonical
+    // style tone regardless of the exposure gain. The leveled tile is written
+    // as a sibling under <out>/renders-light/ and never replaces the gated
+    // render under <out>/renders/.
+    let lightNormalize = null;
+    let lightPath = null;
+    if (LIGHT_NORMALIZE) {
+      const ln = await normalizeIso3dLight({ renderBuf: outBuf, style });
+      let lightBuf = ln.buf;
+      if (WATER_COMPOSITE) {
+        const compLight = await compositeIso3dWater({ renderBuf: ln.buf, sourceBuf: si.srcBuf, style, grid: GRID });
+        if (compLight.applied) lightBuf = compLight.buf;
+      }
+      const lightDir = path.join(OUT, "renders-light", style, "z" + tile.z);
+      fs.mkdirSync(lightDir, { recursive: true });
+      lightPath = path.join(lightDir, `${tile.x}_${tile.y}.png`);
+      await sharp(lightBuf).png().toFile(lightPath);
+      lightNormalize = ln.stats;
+    }
     const rec = {
       ...baseRec,
       ok: true,
@@ -334,6 +359,7 @@ for (const task of tasks) {
       outDims: `${meta.width}x${meta.height}`,
       waterComposite,
       gate,
+      ...(LIGHT_NORMALIZE ? { lightNormalize, lightPath } : {}),
       ms: Date.now() - t0,
     };
     report.results.push(rec);

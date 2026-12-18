@@ -51,6 +51,15 @@ import {
 } from "./lib/iso3d_gate.mjs";
 import { compositeIso3dWaterRgb } from "./lib/iso3d_water_composite.mjs";
 import {
+  ISO3D_LIGHT_TARGET_MEAN_L,
+  ISO3D_LIGHT_TARGETS,
+  ISO3D_LIGHT_MAX_DEVIATION,
+  measureIso3dLightRgb,
+  normalizeIso3dLightRgb,
+  summarizeIso3dLightRange,
+  srgbToOklab,
+} from "./lib/iso3d_lightnorm.mjs";
+import {
   LAND_STYLE_PROMPTS,
   WATER_STYLE_PROMPTS,
   NADIR_PREFIX,
@@ -635,6 +644,73 @@ check("water composite: no water source and no render water is a no-op", noop.ap
 const again = compositeIso3dWaterRgb({ renderRgb: beigeRender, sourceRgb: baySrc, style: "cyberpunk", grid: G });
 const twice = compositeIso3dWaterRgb({ renderRgb: again.rgb, sourceRgb: baySrc, style: "cyberpunk", grid: G });
 check("water composite: second pass repaints nothing new", twice.stats.filledPixels === 0 && twice.stats.paintedFrac === again.stats.paintedFrac);
+
+// ---------------------------------------------------------------------------
+// Global light normalization + light benchmark (lib/iso3d_lightnorm.mjs)
+// ---------------------------------------------------------------------------
+check("lightnorm: every style shares one mean-OKLab-L target", ISO3D_STYLES.every((s) => ISO3D_LIGHT_TARGETS[s] && ISO3D_LIGHT_TARGETS[s].meanL === ISO3D_LIGHT_TARGET_MEAN_L));
+check("lightnorm: benchmark threshold is 10%", ISO3D_LIGHT_MAX_DEVIATION === 0.1);
+{
+  // grey ramp 20..235 across x: a synthetic tile with a real lightness spread
+  const ramp = { data: Buffer.alloc(SIZE * SIZE * 3), width: SIZE, height: SIZE };
+  for (let y = 0; y < SIZE; y++) for (let x = 0; x < SIZE; x++) {
+    const v = 20 + Math.round((215 * x) / (SIZE - 1));
+    const i = (y * SIZE + x) * 3;
+    ramp.data[i] = v; ramp.data[i + 1] = v; ramp.data[i + 2] = v;
+  }
+  const m0 = measureIso3dLightRgb(ramp);
+  check("lightnorm: measure returns mean OKLab L in 0..1 with ordered percentiles", m0.meanL > 0.3 && m0.meanL < 0.95 && m0.p05 <= m0.p50 && m0.p50 <= m0.p95, JSON.stringify(m0));
+  const nrm = normalizeIso3dLightRgb({ rgb: ramp, style: "isometric" });
+  const m1 = measureIso3dLightRgb(nrm.rgb);
+  check("lightnorm: normalized gradient mean L lands on the shared target", Math.abs(m1.meanL - ISO3D_LIGHT_TARGET_MEAN_L) <= 0.005, m1.meanL);
+  check("lightnorm: applied true, stats agree with the measured result", nrm.applied === true && Math.abs(nrm.stats.resultMeanL - m1.meanL) <= 0.001 && nrm.stats.gainL > 1 && nrm.stats.withinTolerance === true);
+  const nrm2 = normalizeIso3dLightRgb({ rgb: nrm.rgb, style: "isometric" });
+  check("lightnorm: second pass is a near no-op", Math.abs(nrm2.stats.gainL - 1) <= 0.02 || nrm2.applied === false, nrm2.stats.gainL);
+  // dark + bright uniform frames hit the target for every style
+  const darkTile = makeRgb([60, 62, 70]);
+  const brightTile = makeRgb([225, 220, 210]);
+  for (const style of ISO3D_STYLES) {
+    const d = normalizeIso3dLightRgb({ rgb: darkTile, style });
+    const b = normalizeIso3dLightRgb({ rgb: brightTile, style });
+    const dm = measureIso3dLightRgb(d.rgb).meanL, bm = measureIso3dLightRgb(b.rgb).meanL;
+    check("lightnorm: " + style + " dark frame brightened to target", Math.abs(dm - ISO3D_LIGHT_TARGET_MEAN_L) <= 0.005 && d.stats.gainL > 1, dm);
+    check("lightnorm: " + style + " bright frame dimmed to target", Math.abs(bm - ISO3D_LIGHT_TARGET_MEAN_L) <= 0.005 && b.stats.gainL < 1, bm);
+  }
+  // exposure gain keeps OKLab hue (a,b scale with L, so a/L and b/L are preserved)
+  const col = makeRgb([90, 140, 200]);
+  const colLab = srgbToOklab(90, 140, 200);
+  const colN = normalizeIso3dLightRgb({ rgb: col, style: "rainforest" });
+  const colNLab = srgbToOklab(colN.rgb.data[0], colN.rgb.data[1], colN.rgb.data[2]);
+  check("lightnorm: hue ratios a/L and b/L are preserved", Math.abs(colNLab[1] / colNLab[0] - colLab[1] / colLab[0]) <= 0.01 && Math.abs(colNLab[2] / colNLab[0] - colLab[2] / colLab[0]) <= 0.01, (colNLab[1] / colNLab[0]).toFixed(3) + "/" + (colLab[1] / colLab[0]).toFixed(3));
+  // strength 0 is identity
+  const idr = normalizeIso3dLightRgb({ rgb: ramp, style: "isometric", strength: 0 });
+  check("lightnorm: strength 0 is identity", idr.applied === false && idr.stats.gainL === 1 && Buffer.compare(Buffer.from(idr.rgb.data), Buffer.from(ramp.data)) === 0);
+  // gain cap on a near-black frame
+  const black = makeRgb([6, 6, 6]);
+  const blk = normalizeIso3dLightRgb({ rgb: black, style: "cyberpunk" });
+  check("lightnorm: near-black frame gain is capped", blk.stats.gainCapped === true && blk.stats.gainL <= 2.5, JSON.stringify({ g: blk.stats.gainL, capped: blk.stats.gainCapped }));
+  // highlight clipping is counted and compensated by the refinement pass
+  // dark tile with a 30% pure-white patch: white clips, the rest can still
+  // reach the target inside the 2.5x L gain cap
+  const half = makeRgb([60, 60, 60]);
+  paintRect(half, 0, 0, SIZE, Math.round(SIZE * 0.3), [255, 255, 255]);
+  const hlf = normalizeIso3dLightRgb({ rgb: half, style: "cyberpunk" });
+  const hlfM = measureIso3dLightRgb(hlf.rgb).meanL;
+  check("lightnorm: clipped highlights are counted and mean still reaches target", hlf.stats.clippedFrac > 0.2 && Math.abs(hlfM - ISO3D_LIGHT_TARGET_MEAN_L) <= 0.006, JSON.stringify({ clipped: hlf.stats.clippedFrac, mean: hlfM, iters: hlf.stats.iterations }));
+  // unknown style is rejected
+  let threw = false;
+  try { normalizeIso3dLightRgb({ rgb: ramp, style: "no-such-style" }); } catch { threw = true; }
+  check("lightnorm: unknown style throws", threw === true);
+  // benchmark aggregation
+  const good = ["studioghibli", "cyberpunk", "sinosphere", "isometric", "rainforest"].flatMap((st) => [0.718, 0.720, 0.721].map((v, k) => ({ style: st, id: st + k, meanL: v })));
+  const gSum = summarizeIso3dLightRange(good);
+  check("lightnorm: benchmark passes when every style stays within 10%", gSum.pass === true && gSum.stylesOk === true && gSum.sampleOk === true && gSum.failingStyles.length === 0, JSON.stringify(gSum.overall));
+  check("lightnorm: relRange is (max - min) / mean", Math.abs(gSum.overall.relRange - ((0.721 - 0.718) / (good.reduce((a, s) => a + s.meanL, 0) / good.length))) < 0.001, gSum.overall.relRange);
+  const bad = good.map((s) => (s.style === "cyberpunk" && s.id === "cyberpunk0" ? { ...s, meanL: 0.6 } : s));
+  const bSum = summarizeIso3dLightRange(bad);
+  check("lightnorm: benchmark fails the style whose range exceeds 10%", bSum.pass === false && bSum.failingStyles.length >= 1 && bSum.failingStyles.includes("cyberpunk"), JSON.stringify(bSum.failingStyles));
+  check("lightnorm: a cross-style gap also fails the sample benchmark", summarizeIso3dLightRange(["studioghibli", "cyberpunk", "sinosphere", "isometric", "rainforest"].map((st) => ({ style: st, meanL: st === "cyberpunk" ? 0.5 : 0.72 }))).pass === false);
+}
 
 console.log(fails.length
   ? `iso3d-smoke: ${pass} passed, ${fails.length} failed\n  ${fails.join("\n  ")}`
