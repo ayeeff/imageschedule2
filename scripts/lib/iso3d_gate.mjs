@@ -26,6 +26,7 @@ import { GATE_LIMITS } from "./render_gates.mjs";
 import {
   COASTAL_PROMPT_MIN_WATER,
   FOREST_MIN_COVER,
+  FOREST_MAX_SOURCE_BUILT,
   INLAND_MAX_GEN_WATER,
 } from "./preflight.mjs";
 import { PURE_WATER_MAX_GEN_BUILT } from "./water_policy_gate.mjs";
@@ -63,10 +64,13 @@ export const ISO3D_GATE_LIMITS = Object.freeze({
   // Below this source building fraction the tile counts as having no buildings.
   builtEmptyMaxSourceFrac: 0.02,
   // Positional masks are dilated before the outside-mask counts. Water keeps
-  // the one-block restyle tolerance; built gets two blocks (footprint plus one
-  // block of extruded side facade / cast shadow).
+  // the one-block restyle tolerance; built gets three blocks (footprint plus
+  // side facade and cast shadow). On the 50-call iso3d batch the 2-block ring
+  // left dense tiles 8-12 blocks over the 0.03 cap (0.031-0.047) while real
+  // over-build read 0.047-0.48; 3 blocks clears the near-threshold ring and
+  // keeps every real over-build (0.051-0.16 at radius 3) rejected.
   waterMaskTolerance: 1,
-  builtMaskTolerance: 2,
+  builtMaskTolerance: 3,
   // A block with this water share counts as a clear water block for the
   // positional water check, and the share of clear water blocks allowed
   // outside the source footprint (S3-water-outside-mask).
@@ -129,34 +133,37 @@ export function pixelIsIso3dWater(r, g, b) {
   return h >= 140 && h <= 208 && s >= 0.15 && v >= 0.15 && b >= r + 10 && (g - b) <= 55;
 }
 
-// Palette-aware water envelopes, one per style. Carried over from the 15-tile
-// flat2d batch calibration (3 nadir z14 cells x 5 styles) and to be re-measured
-// on the first iso3d batch by splitting style-water pixels
-// inside the source water mask from palette noise outside it:
-//   studioghibli  water #a8d5c4 (h157 s0.21 l198) / #c3e9d1 (h142 s0.16 l219);
-//                 slate roofs #739a94 (h171 l142) / #405858 (l81)
-//   sinosphere    water #7eb39c (h154 s0.30 l160) / #82baa9 (h162 s0.30 l167);
-//                 blue-grey roofs #43535c (h202 l79) / #54666f (h201 l98),
-//                 green roofs #4a775c (h144 l102)
+// Palette-aware water envelopes, one per style. Originally calibrated on the
+// 15-tile flat2d batch and re-measured on the 50-call iso3d batch (5 styles x
+// 10 tiles) by splitting render pixels inside the source water mask from
+// palette noise outside it:
+//   studioghibli  the model paints pale mint-green water (192,224,192 h120
+//                 s0.14 l211), so hue opens down to 112 and the blue-over-red
+//                 floor is dropped; green parks sit below hue 112.
+//   sinosphere    the model paints the bay steel-blue (128,160,176 h200 s0.27
+//                 l152), so hue extends to 205 with luma >= 130, which still
+//                 rejects blue-grey roofs #43535c (l79) / #54666f (l98).
 //   isometric     water #6ba5a5 (h179 s0.36 l148) / #6f9e9b (h176 l144);
 //                 blue-grey roofs #829ba2 (h193) / #6f858c (h194) / #819098
 //   rainforest    water #66b09b (h163 s0.42 l152) / #89cbc3 (h172 s0.32 l185);
 //                 foliage #608d71 (h143 l124)
-// cyberpunk is null: its water #193c4f (l52) and its roofs #154158 (l54) /
-// #29526f (l73) share hue and saturation, so no colour envelope separates
-// them; cyberpunk keeps the shared classifier and the gate warns
-// S3-water-palette-ambiguous instead of presenting the reading as verified.
+//   cyberpunk     water #1c9aa6 (h185 s0.83 l118) separates from navy /
+//                 blue-grey roofs (#154158 h201 l54, #29526f h205 l76) by
+//                 hue <= 194 and luma >= 70; on the saved renders dry tiles
+//                 read 0.006-0.032 water instead of 0.27-0.67 under the
+//                 shared classifier.
 export const ISO3D_WATER_ENVELOPES = Object.freeze({
-  studioghibli: Object.freeze({ hue: [134, 174], sat: [0.10, 0.60], luma: [150, 240], minBlueOverRed: 10, minGreenOverRed: 8 }),
-  sinosphere: Object.freeze({ hue: [140, 180], sat: [0.15, 1], luma: [110, 205] }),
+  studioghibli: Object.freeze({ hue: [112, 174], sat: [0.08, 0.60], luma: [150, 245], minGreenOverRed: 8 }),
+  sinosphere: Object.freeze({ hue: [140, 205], sat: [0.15, 1], luma: [130, 205] }),
   isometric: Object.freeze({ hue: [158, 192], sat: [0.18, 1], luma: [110, 218] }),
   rainforest: Object.freeze({ hue: [148, 188], sat: [0.20, 1], luma: [105, 228] }),
-  cyberpunk: null,
+  cyberpunk: Object.freeze({ hue: [176, 194], sat: [0.40, 1], luma: [70, 170] }),
 });
 
 /**
- * Palette-aware water test for a styled render. Unknown styles and the
- * palette-ambiguous cyberpunk fall back to the shared classifier.
+ * Palette-aware water test for a styled render. Unknown styles fall back to
+ * the shared classifier (ISO3D_WATER_ENVELOPES has an entry for every iso3d
+ * style; the S3-water-palette-ambiguous warning remains for a future null).
  */
 export function pixelIsStyleWater(style, r, g, b) {
   const env = style && ISO3D_WATER_ENVELOPES[style];
@@ -396,7 +403,11 @@ export function evaluateIso3dGate({
       failures.push("S3-built-truth-missing");
     }
   } else if (srcBuilt !== null && srcBuilt !== undefined) {
-    if (forestCover >= FOREST_MIN_COVER) {
+    // Same eligibility as routeIso3dClass: a tile with forest cover but too
+    // much source built fabric is a mixed / urban tile, not FOREST, and must
+    // not be judged by the forest built cap (29060_12867: forest 0.612, built
+    // 0.316 routes LAND yet was capped at 0.28 -> unwinnable 5/5).
+    if (forestCover >= FOREST_MIN_COVER && srcBuilt <= FOREST_MAX_SOURCE_BUILT) {
       if (render.structureFrac > L.forestMaxBuiltFrac) {
         failures.push(`S3-forest-built:${render.structureFrac.toFixed(3)}>${L.forestMaxBuiltFrac}`);
       }

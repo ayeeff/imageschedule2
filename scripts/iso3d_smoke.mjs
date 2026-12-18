@@ -33,6 +33,12 @@ import {
   resolveClassRef,
 } from "./lib/style_class_refs.mjs";
 import {
+  ISO3D_SWATCH_KINDS,
+  iso3dSwatchPalette,
+  iso3dSwatchName,
+  renderIso3dSwatchSvg,
+} from "./lib/iso3d_swatches.mjs";
+import {
   ISO3D_GATE_LIMITS,
   ISO3D_WATER_ENVELOPES,
   pixelIsIso3dWater,
@@ -50,6 +56,7 @@ import { WATER_COMPOSITE_MASK_DELTA } from "./lib/water_composite.mjs";
 import {
   FULL_BLEED_CLAUSE,
   COASTAL_PROMPT_MIN_WATER,
+  FOREST_MAX_SOURCE_BUILT,
   FOREST_DEMOTE_MIN_WATER,
   INLAND_MAX_GEN_WATER,
 } from "./lib/preflight.mjs";
@@ -76,7 +83,7 @@ check("gate empty-land built cap reuses pure-water cap", ISO3D_GATE_LIMITS.maxBu
 check("gate forest built cap reuses GATE_LIMITS", ISO3D_GATE_LIMITS.forestMaxBuiltFrac === GATE_LIMITS.forestMaxGenBuilt);
 check("prompt built min frac matches gate empty-source threshold", ISO3D_BUILT_MIN_FRAC === ISO3D_GATE_LIMITS.builtEmptyMaxSourceFrac);
 check("gate inland water cap reuses 3D INLAND_MAX_GEN_WATER", ISO3D_GATE_LIMITS.maxHallucinatedWaterFrac === INLAND_MAX_GEN_WATER);
-check("gate built mask tolerance covers the side-facade ring", ISO3D_GATE_LIMITS.builtMaskTolerance === 2);
+check("gate built mask tolerance covers the side-facade ring", ISO3D_GATE_LIMITS.builtMaskTolerance === 3);
 check("gate built retention floor set", ISO3D_GATE_LIMITS.minBuiltRetentionFrac === 0.5);
 check("preserve clause is noun-neutral", !WATER_WORDS.test(PRESERVE_ONLY_CLAUSE) && !BUILT_OBJECT_WORDS.test(PRESERVE_ONLY_CLAUSE) && !LAND_OBJECT_WORDS.test(PRESERVE_ONLY_CLAUSE));
 check("per-style surface tables complete", ISO3D_STYLES.every((s) => ISO3D_SURFACES[s] && ISO3D_SURFACES[s].built && ISO3D_SURFACES[s].empty && ISO3D_WATER_SURFACES[s]));
@@ -109,6 +116,7 @@ for (const style of ISO3D_STYLES) {
   check(`LAND built ${style}: carries dry negation clause`, res.prompt.includes(DRY_LAND_CLAUSE));
   check(`LAND built ${style}: built surface used`, res.prompt.includes(ISO3D_SURFACES[style].built));
   check(`LAND built ${style}: 3D extrusion wording, no flat 2D wording`, EXTRUSION_WORDS.test(res.prompt) && EXTRUSION_REQUIRED.test(res.prompt) && res.prompt.includes(AXONOMETRIC_25D_PREFIX) && !FLAT2D_WORDS.test(res.prompt));
+  check(`LAND built ${style}: density anchor and swatch wording`, res.prompt.includes("Built structures cover about 20% of input_image_0") && res.prompt.includes("leave the remaining 80% as open ground") && res.prompt.includes("palette and linework swatch card"));
 
   // LAND on sparse tile (no footprint) - open-ground wording, no built nouns
   res = buildIso3dPrompt({ style, promptClass: "LAND", builtFrac: 0.005, waterFrac: 0 });
@@ -139,6 +147,7 @@ for (const style of ISO3D_STYLES) {
   check(`WATER_STYLE built ${style}: hasBuilt`, res.hasBuilt === true && res.hasWater === true);
   check(`WATER_STYLE built ${style}: verified-water clause`, res.prompt.includes("verified open water"));
   check(`WATER_STYLE built ${style}: style water surface`, res.prompt.includes(ISO3D_WATER_SURFACES[style]));
+  check(`WATER_STYLE built ${style}: water share hold clause and swatch wording`, res.prompt.includes("Keep water covering that same 15% share in the same location") && res.prompt.includes("Built structures cover about 20% of input_image_0") && res.prompt.includes("palette and linework swatch card"));
   check(`WATER_STYLE built ${style}: 3D extrusion wording, no flat 2D wording`, EXTRUSION_WORDS.test(res.prompt) && EXTRUSION_REQUIRED.test(res.prompt) && !FLAT2D_WORDS.test(res.prompt));
 
   // WATER_STYLE on sparse tile
@@ -155,6 +164,7 @@ for (const style of ISO3D_STYLES) {
   check(`WATER_ONLY ${style}: no land nouns`, !LAND_OBJECT_WORDS.test(res.prompt), (res.prompt.match(LAND_OBJECT_WORDS) || [""])[0]);
   check(`WATER_ONLY ${style}: style water surface`, res.prompt.includes(ISO3D_WATER_SURFACES[style]));
   check(`WATER_ONLY ${style}: verified-water clause`, res.prompt.includes("verified open water"));
+  check(`WATER_ONLY ${style}: water share hold clause and swatch wording`, res.prompt.includes("Keep water covering that same 80% share in the same location") && res.prompt.includes("palette and linework swatch card"));
   check(`WATER_ONLY ${style}: carries full-bleed clause`, res.prompt.includes(FULL_BLEED_CLAUSE));
 
   // WATER_ONLY with verified bridge clause (only exempted when verified)
@@ -165,6 +175,21 @@ for (const style of ISO3D_STYLES) {
 }
 
 // Routing through the builder (no explicit promptClass)
+// input_image_1 is always described as a palette/linework swatch card, never a scene reference
+for (const style of ISO3D_STYLES) {
+  for (const cls of ISO3D_CLASSES) {
+    const b = buildIso3dPrompt({
+      style,
+      promptClass: cls,
+      builtFrac: cls === "LAND" || cls === "WATER_STYLE" ? 0.2 : 0,
+      waterFrac: cls === "WATER_ONLY" ? 0.8 : cls === "FOREST" ? 0 : 0.15,
+      forestFrac: 0.7,
+      strict: false,
+    });
+    const sceneRef = /coastal beach-and-water reference|pure forest-canopy reference|pure calm open-water reference/.test(b.prompt);
+    check(`swatch wording ${style}/${cls}`, b.ok === true && b.prompt.includes("palette and linework swatch card") && !sceneRef, b.audit.failures.join(","));
+  }
+}
 check("builder routes dry forest cell to FOREST", buildIso3dPrompt({ style: "sinosphere", waterFrac: 0, forestFrac: 0.7, builtFrac: 0.02 }).promptClass === "FOREST");
 check("builder routes heavy water cell to WATER_ONLY", buildIso3dPrompt({ style: "isometric", waterFrac: 0.75, forestFrac: 0, builtFrac: 0.05 }).promptClass === "WATER_ONLY");
 check("builder routes coastal cell to WATER_STYLE", buildIso3dPrompt({ style: "cyberpunk", waterFrac: 0.05, forestFrac: 0.1, builtFrac: 0.05 }).promptClass === "WATER_STYLE");
@@ -361,6 +386,14 @@ check("gate: dense structures in forest fail forest-built", g.ok === false && g.
 rgb = makeRgb(BEIGE); paintChecker(rgb, 0, 0, 8, 1); // 8/256 = 0.03125 <= 0.28
 g = evaluateIso3dGate({ renderRgb: rgb, sourceWaterFrac: 0, sourceWaterVerified: false, sourceBuiltFrac: 0, forestFrac: 0.6, style: "rainforest", grid: G });
 check("gate: sparse structures within forest cap pass", g.ok === true, g.failures.join(","));
+// i2) forest cover with too much source built is urban, not FOREST: the forest cap must not apply
+rgb = makeRgb(BEIGE); paintChecker(rgb, 0, 0, 16, 10); // 160/256 = 0.625 > 0.316 + 0.25
+g = evaluateIso3dGate({ renderRgb: rgb, sourceWaterFrac: 0, sourceWaterVerified: false, sourceBuiltFrac: 0.3164, forestFrac: 0.6122, style: "studioghibli", grid: G });
+check("gate: forest cover over built cap is judged as urban, not forest-built", g.ok === false && g.failures.some((f) => f.startsWith("S3-built-growth")) && !g.failures.some((f) => f.startsWith("S3-forest-built")), g.failures.join(","));
+rgb = makeRgb(BEIGE); paintChecker(rgb, 0, 0, 16, 8); // 128/256 = 0.5 <= 0.3164 + 0.25
+g = evaluateIso3dGate({ renderRgb: rgb, sourceWaterFrac: 0, sourceWaterVerified: false, sourceBuiltFrac: 0.3164, forestFrac: 0.6122, style: "studioghibli", grid: G });
+check("gate: mixed forest/urban tile within built margin passes", g.ok === true, g.failures.join(","));
+check("gate: FOREST_MAX_SOURCE_BUILT is the routing threshold", FOREST_MAX_SOURCE_BUILT === 0.12);
 
 // j) built growth beyond the source + margin
 rgb = makeRgb(BEIGE); paintChecker(rgb, 0, 0, 16, 10); // 160/256 = 0.625 > 0.30 + 0.25
@@ -415,13 +448,17 @@ check("analyze: textured water is not structure", anaTex.waterFrac > 0.9 && anaT
 // Palette-aware water envelopes (colors measured on the 15-tile ISO3D batch)
 // ---------------------------------------------------------------------------
 check("palette: every iso3d style has an envelope entry", ISO3D_STYLES.every((s) => s in ISO3D_WATER_ENVELOPES));
-check("palette: cyberpunk is declared ambiguous (null envelope)", ISO3D_WATER_ENVELOPES.cyberpunk === null);
+check("palette: every style has a calibrated (non-null) envelope", ISO3D_STYLES.every((s) => ISO3D_WATER_ENVELOPES[s] && Array.isArray(ISO3D_WATER_ENVELOPES[s].hue)));
 check("palette water: ghibli pale mint #a8d5c4", pixelIsStyleWater("studioghibli", 168, 213, 196) === true);
 check("palette water: ghibli park mint #c3e9d1", pixelIsStyleWater("studioghibli", 195, 233, 209) === true);
+check("palette water: ghibli pale green water 192,224,192", pixelIsStyleWater("studioghibli", 192, 224, 192) === true);
+check("palette non-water: ghibli olive grass 160,176,128", pixelIsStyleWater("studioghibli", 160, 176, 128) === false);
 check("palette non-water: ghibli slate roof #739a94", pixelIsStyleWater("studioghibli", 115, 154, 148) === false);
 check("palette non-water: ghibli dark slate roof #405858", pixelIsStyleWater("studioghibli", 64, 88, 88) === false);
 check("palette water: sinosphere jade #7eb39c", pixelIsStyleWater("sinosphere", 126, 179, 156) === true);
 check("palette water: sinosphere park jade #82baa9", pixelIsStyleWater("sinosphere", 130, 186, 169) === true);
+check("palette water: sinosphere steel-blue bay 128,160,176", pixelIsStyleWater("sinosphere", 128, 160, 176) === true);
+check("palette non-water: sinosphere dark slate 80,80,96", pixelIsStyleWater("sinosphere", 80, 80, 96) === false);
 check("palette non-water: sinosphere blue-grey roof #43535c", pixelIsStyleWater("sinosphere", 67, 83, 92) === false);
 check("palette non-water: sinosphere blue-grey roof #54666f", pixelIsStyleWater("sinosphere", 84, 102, 111) === false);
 check("palette non-water: sinosphere green roof #4a775c", pixelIsStyleWater("sinosphere", 74, 119, 92) === false);
@@ -432,7 +469,10 @@ check("palette non-water: isometric slate roof #6f858c", pixelIsStyleWater("isom
 check("palette water: rainforest turquoise #66b09b", pixelIsStyleWater("rainforest", 102, 176, 155) === true);
 check("palette water: rainforest park teal #89cbc3", pixelIsStyleWater("rainforest", 137, 203, 195) === true);
 check("palette non-water: rainforest foliage #608d71", pixelIsStyleWater("rainforest", 96, 141, 113) === false);
-check("palette: cyberpunk falls back to shared classifier", pixelIsStyleWater("cyberpunk", 43, 87, 105) === pixelIsIso3dWater(43, 87, 105) && pixelIsStyleWater("cyberpunk", 24, 33, 43) === false);
+check("palette water: cyberpunk cyan-teal #1c9aa6", pixelIsStyleWater("cyberpunk", 28, 154, 166) === true);
+check("palette non-water: cyberpunk navy roof #154158", pixelIsStyleWater("cyberpunk", 21, 65, 88) === false);
+check("palette non-water: cyberpunk blue-grey roof #29526f", pixelIsStyleWater("cyberpunk", 41, 82, 111) === false);
+check("palette non-water: cyberpunk old steel tone #2b5769", pixelIsStyleWater("cyberpunk", 43, 87, 105) === false);
 check("palette: unknown style falls back to shared classifier", pixelIsStyleWater("vaporwave", 43, 87, 105) === pixelIsIso3dWater(43, 87, 105));
 
 // analyzeIso3dRgb on a cool palette tone the shared classifier calls water
@@ -466,19 +506,19 @@ const builtMaskRows8 = blockMask((bx, by) => by >= 8);
 rgb = makeRgb(BEIGE); paintChecker(rgb, 0, 7, 4, 8); // row 7, one block outside mask rows 8..15
 g = evaluateIso3dGate({ renderRgb: rgb, sourceWaterFrac: 0, sourceWaterVerified: false, sourceBuiltFrac: 0.02, builtMask: builtMaskRows8, style: "studioghibli", grid: G });
 check("gate: structures one block outside the built mask are tolerated", g.ok === true && g.metrics.hallucinatedBuiltFrac === 0, `${g.failures.join(",")} hbf=${g.metrics.hallucinatedBuiltFrac}`);
-rgb = makeRgb(BEIGE); paintChecker(rgb, 0, 6, 4, 7); // row 6, outer edge of the 2-block ring
+rgb = makeRgb(BEIGE); paintChecker(rgb, 0, 5, 4, 7); // rows 5..6, outer edge of the 3-block ring
 g = evaluateIso3dGate({ renderRgb: rgb, sourceWaterFrac: 0, sourceWaterVerified: false, sourceBuiltFrac: 0.02, builtMask: builtMaskRows8, style: "studioghibli", grid: G });
-check("gate: structures two blocks outside the built mask are tolerated", g.ok === true && g.metrics.hallucinatedBuiltFrac === 0, `${g.failures.join(",")} hbf=${g.metrics.hallucinatedBuiltFrac}`);
-rgb = makeRgb(BEIGE); paintChecker(rgb, 0, 4, 4, 6); // rows 4..5, beyond the 2-block ring
+check("gate: structures three blocks outside the built mask are tolerated", g.ok === true && g.metrics.hallucinatedBuiltFrac === 0, `${g.failures.join(",")} hbf=${g.metrics.hallucinatedBuiltFrac}`);
+rgb = makeRgb(BEIGE); paintChecker(rgb, 0, 3, 4, 5); // rows 3..4, beyond the 3-block ring (row 4 = 16/256 = 0.0625)
 g = evaluateIso3dGate({ renderRgb: rgb, sourceWaterFrac: 0, sourceWaterVerified: false, sourceBuiltFrac: 0.03125, builtMask: builtMaskRows8, style: "studioghibli", grid: G });
-check("gate: structures beyond the two-block ring fail", g.ok === false && g.failures.some((f) => f.startsWith("S3-hallucinated-built-pos")), g.failures.join(","));
+check("gate: structures beyond the three-block ring fail", g.ok === false && g.failures.some((f) => f.startsWith("S3-hallucinated-built-pos")), g.failures.join(","));
+check("gate: three-block ring leaves only rows 3-4 counted (0.0313)", Math.abs(g.metrics.hallucinatedBuiltFrac - 0.0313) < 1e-9, `hbf=${g.metrics.hallucinatedBuiltFrac}`);
 
-// s) cyberpunk carries the palette-ambiguity warning, calibrated styles do not
-rgb = makeRgb(BEIGE);
-g = evaluateIso3dGate({ renderRgb: rgb, sourceWaterFrac: 0, sourceWaterVerified: false, sourceBuiltFrac: 0, style: "cyberpunk", grid: G });
-check("gate: cyberpunk warns palette-ambiguous", g.ok === true && g.warnings.includes("S3-water-palette-ambiguous:cyberpunk"), g.warnings.join(","));
-g = evaluateIso3dGate({ renderRgb: makeRgb(BEIGE), sourceWaterFrac: 0, sourceWaterVerified: false, sourceBuiltFrac: 0, style: "studioghibli", grid: G });
-check("gate: calibrated style carries no palette warning", !g.warnings.some((w) => w.startsWith("S3-water-palette-ambiguous")), g.warnings.join(","));
+// s) all five styles are calibrated: no palette-ambiguity warning
+for (const style of ISO3D_STYLES) {
+  g = evaluateIso3dGate({ renderRgb: makeRgb(BEIGE), sourceWaterFrac: 0, sourceWaterVerified: false, sourceBuiltFrac: 0, style, grid: G });
+  check(`gate: ${style} carries no palette warning`, g.ok === true && !g.warnings.some((w) => w.startsWith("S3-water-palette-ambiguous")), g.warnings.join(","));
+}
 
 // ---------------------------------------------------------------------------
 // Style-class ref routing (iso3d_batch / preflight_cells / fixwater)
@@ -504,6 +544,26 @@ const aliasRef = resolveClassRef({
 });
 check("ref routing: resolves alias class ref when canonical is absent", aliasRef && aliasRef.refName === "ghibli_ref_land.jpg" && aliasRef.refKind === "land");
 check("ref routing: returns null when class ref absent (caller falls back)", resolveClassRef({ style: "isometric", promptClass: "LAND", dirs: ["D:/refs"], existsSync: () => false }) === null);
+
+// ---------------------------------------------------------------------------
+// Palette / linework swatch cards (input_image_1)
+// ---------------------------------------------------------------------------
+check("swatch: four kinds", ISO3D_SWATCH_KINDS.join(",") === "land,coast,forest,water");
+check("swatch: palette covers every style x kind with valid hex", ISO3D_STYLES.every((s) => ISO3D_SWATCH_KINDS.every((k) => {
+  const p = iso3dSwatchPalette(s, k);
+  return p.length >= 8 && p.every((h) => /^#[0-9a-f]{6}$/i.test(h));
+})));
+check("swatch: water palette leads with the prompt water hex", ISO3D_STYLES.every((s) => iso3dSwatchPalette(s, "water")[0] === ISO3D_WATER_HEX[s] && iso3dSwatchPalette(s, "coast").includes(ISO3D_WATER_HEX[s])));
+check("swatch: land palette carries no water hex", ISO3D_STYLES.every((s) => !iso3dSwatchPalette(s, "land").includes(ISO3D_WATER_HEX[s])));
+check("swatch: stable file name", iso3dSwatchName("isometric", "land") === "iso3d_swatch_isometric_land.png");
+for (const style of ISO3D_STYLES) {
+  for (const kind of ISO3D_SWATCH_KINDS) {
+    const svg = renderIso3dSwatchSvg(style, kind);
+    const rects = (svg.match(/<rect /g) || []).length;
+    check(`swatch svg ${style}/${kind}`, svg.startsWith("<svg") && svg.includes('width="512"') && svg.includes("</svg>") && !/<text/i.test(svg) && rects === 1 + iso3dSwatchPalette(style, kind).length, `rects=${rects}`);
+  }
+}
+check("swatch svg: deterministic", renderIso3dSwatchSvg("cyberpunk", "coast") === renderIso3dSwatchSvg("cyberpunk", "coast"));
 
 console.log(fails.length
   ? `iso3d-smoke: ${pass} passed, ${fails.length} failed\n  ${fails.join("\n  ")}`

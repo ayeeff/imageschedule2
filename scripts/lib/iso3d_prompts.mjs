@@ -80,7 +80,7 @@ export const EXTRUSION_REQUIRED =
 // forbidden water objects in negation, so auditIso3dPrompt strips this exact
 // sentence before the W5 noun scan. Any water noun outside it still fails W5.
 export const DRY_LAND_CLAUSE =
-  "Use input_image_1 ONLY for art style, dry palette, shading and linework; NEVER copy its layout or geometry. Do not paint any water, sea, bay, harbour, river, lake, pond, shoreline, beach, or blue-teal wet patch anywhere on the tile.";
+  "Use input_image_1 (palette and linework swatch card) ONLY for art style, dry palette, shading and linework; it is a colour and ink swatch with no scene, so NEVER copy or invent layout or geometry from it. Do not paint any water, sea, bay, harbour, river, lake, pond, shoreline, beach, or blue-teal wet patch anywhere on the tile.";
 
 // Building / tower nouns that may not appear when the tile has no building
 // footprint (S3-built-noun-without-footprint). Narrower than LAND_OBJECT_WORDS:
@@ -123,12 +123,14 @@ export const ISO3D_SURFACES = Object.freeze({
   },
 });
 
-// Target open-water colour per style. Aligned with the generated
-// <style>_ref_water.jpg refs and the gate's per-style water envelopes.
+// Target open-water colour per style. Aligned with the palette swatch cards
+// (lib/iso3d_swatches.mjs) and the gate's per-style water envelopes. Cyberpunk
+// uses a brighter cyan-teal (#1c9aa6, hue ~185) so the water tone separates
+// from the navy-blue roofs (#154158 / #29526f, hue ~200-205) in the envelope.
 export const ISO3D_WATER_HEX = Object.freeze({
   isometric: "#60b3c3",
   studioghibli: "#9fd3c1",
-  cyberpunk: "#2b5769",
+  cyberpunk: "#1c9aa6",
   sinosphere: "#7faa92",
   rainforest: "#67a792",
 });
@@ -239,7 +241,7 @@ export function buildIso3dPrompt({
   const built = Math.max(0, Number(builtFrac) || 0);
   const hasWater = hasVerifiedWater !== null ? !!hasVerifiedWater : water >= COASTAL_PROMPT_MIN_WATER;
   const hasBuilt = built >= ISO3D_BUILT_MIN_FRAC && (cls === "LAND" || cls === "WATER_STYLE");
-  const tokens = `Match input_image_1 (${GLOBAL_STYLE_TOKENS[style]}).`;
+  const tokens = `Match the palette and linework swatch card in input_image_1 (${GLOBAL_STYLE_TOKENS[style]}).`;
   const anchor = spatialAnchor ? ` ${String(spatialAnchor).trim()}` : "";
   const pct = pctLabel(water, waterPctLabel);
   const bridgesOverWaterVerified = bridgesLabel === "yes";
@@ -251,8 +253,9 @@ export function buildIso3dPrompt({
   const suffix = hasBuilt ? AXONOMETRIC_25D_SUFFIX : AXONOMETRIC_25D_GROUND_SUFFIX;
   const surface = hasBuilt ? ISO3D_SURFACES[style].built : ISO3D_SURFACES[style].empty;
   const waterSurface = ISO3D_WATER_SURFACES[style];
+  const builtPct = Math.max(0, Math.min(100, Math.round(built * 100)));
   const builtClause = hasBuilt
-    ? ` ${EXTRUSION_CLAUSE}`
+    ? ` ${EXTRUSION_CLAUSE} Built structures cover about ${builtPct}% of input_image_0; leave the remaining ${100 - builtPct}% as open ground, roads, parks and vegetation with no added structures.`
     : " Leave every parcel without existing structures as plain open ground.";
 
   let prompt;
@@ -284,7 +287,7 @@ export function buildIso3dPrompt({
       "Solid dry ground everywhere outside any marked blue area.",
       PRESERVE_ONLY_CLAUSE,
       anchor.trim(),
-      "Use input_image_1 (pure forest-canopy reference) ONLY for tree linework and foliage palette; NEVER copy its layout or geometry.",
+      "Use input_image_1 (palette and linework swatch card) ONLY for tree linework, foliage palette and canopy tones; it is a colour and ink swatch with no scene, so NEVER copy or invent layout or geometry from it.",
       AXONOMETRIC_25D_GROUND_SUFFIX,
       FULL_BLEED_CLAUSE,
     ]
@@ -292,7 +295,7 @@ export function buildIso3dPrompt({
       .join(" ");
   } else if (cls === "WATER_ONLY") {
     const waterClause = hasWater
-      ? ` CRITICAL: ${pct} of input_image_0 is verified open water — keep all blue water areas 100% calm, empty, flat stylized water with ZERO structures inside.`
+      ? ` CRITICAL: ${pct} of input_image_0 is verified open water — keep all blue water areas 100% calm, empty, flat stylized water with ZERO structures inside. Keep water covering that same ${pct} share in the same location: never shrink, widen, or add water.`
       : "";
     prompt = [
       AXONOMETRIC_25D_WATER_PREFIX,
@@ -303,7 +306,7 @@ export function buildIso3dPrompt({
       bridgeRule.trim(),
       PRESERVE_ONLY_CLAUSE,
       anchor.trim(),
-      "Use input_image_1 (pure calm open-water reference) ONLY for water colour, ripple linework, and ink style; NEVER copy its layout or geometry. Do not widen or decorate the shoreline: no beach, no sand, no rocks, no trees, no land strip along the water's edge.",
+      "Use input_image_1 (palette and linework swatch card) ONLY for water colour, ripple linework, and ink style; it is a colour and ink swatch with no scene, so NEVER copy or invent layout or geometry from it. Do not widen or decorate the shoreline: no beach, no sand, no rocks, no trees, no land strip along the water's edge.",
       AXONOMETRIC_25D_WATER_SUFFIX,
       FULL_BLEED_CLAUSE,
     ]
@@ -316,13 +319,13 @@ export function buildIso3dPrompt({
       tokens,
       `2.5D axonometric surface styling: ${surface}, and ${waterSurface} where input_image_0 shows water.`,
       builtClause.trim(),
-      `CRITICAL: ${pct} of input_image_0 is verified open water marked as blue rippled water — keep all blue water areas 100% calm, empty, flat stylized water with ZERO structures inside.`,
+      `CRITICAL: ${pct} of input_image_0 is verified open water marked as blue rippled water — keep all blue water areas 100% calm, empty, flat stylized water with ZERO structures inside. Keep water covering that same ${pct} share in the same location: never shrink, widen, or add water.`,
       bridgeRule.trim(),
       UNIFIED_WATER_RULE,
       "Keep all remaining land dry solid ground.",
       PRESERVE_ONLY_CLAUSE,
       anchor.trim(),
-      "Use input_image_1 (coastal beach-and-water reference) ONLY for style, sand palette and water palette; NEVER copy its layout or geometry. Keep the water boundary exactly where input_image_0 shows it: do not widen, shrink, or reshape the water; no rocks or tree fringe along the water's edge.",
+      "Use input_image_1 (palette and linework swatch card) ONLY for style, sand palette, linework and water palette; it is a colour and ink swatch with no scene, so NEVER copy or invent layout or geometry from it. Keep the water boundary exactly where input_image_0 shows it: do not widen, shrink, or reshape the water; no rocks or tree fringe along the water's edge.",
       suffix,
       FULL_BLEED_CLAUSE,
     ]

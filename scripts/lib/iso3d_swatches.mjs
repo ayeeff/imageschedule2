@@ -1,0 +1,186 @@
+// scripts/lib/iso3d_swatches.mjs
+//
+// Palette / linework SWATCH CARDS for the Stage 1 3D (2.5D axonometric) Klein
+// workflow. They replace the class scene references (<style>_ref_<kind>.jpg)
+// as input_image_1: a measured 50-call batch showed the model copies the
+// composition of a scene ref (its building density and water coverage), so
+// e.g. a dense ref_land turned a 12%-built tile into a full city and a
+// ref_coast with 46% water painted a bay onto a 7%-water tile. A swatch card
+// carries only flat colour chips and short linework samples: palette and ink
+// weight reach the model, geometry cannot.
+//
+// Everything here is deterministic and local (sharp only, no network, no paid
+// call). iso3d_batch.mjs renders the card for the routed class on demand;
+// scripts/iso3d_gen_swatches.mjs dumps the 20 cards to a directory for review.
+import sharp from "sharp";
+import { ISO3D_STYLES, ISO3D_WATER_HEX } from "./iso3d_prompts.mjs";
+
+export const ISO3D_SWATCH_KINDS = Object.freeze(["land", "coast", "forest", "water"]);
+export const ISO3D_SWATCH_SIZE = 512;
+
+const SWATCH_BG = Object.freeze({
+  studioghibli: "#f3eedf",
+  cyberpunk: "#1b2430",
+  sinosphere: "#efe7d2",
+  isometric: "#efe6cf",
+  rainforest: "#e9e2d2",
+});
+
+const SWATCH_INK = Object.freeze({
+  studioghibli: "#1e313d",
+  cyberpunk: "#9fb4c8",
+  sinosphere: "#2f3a44",
+  isometric: "#2b3a3f",
+  rainforest: "#1e2a22",
+});
+
+// Ripple / highlight stroke colour drawn over the water card.
+const SWATCH_RIPPLE = Object.freeze({
+  studioghibli: "#e8f6ee",
+  cyberpunk: "#66d6d9",
+  sinosphere: "#e0f0e6",
+  isometric: "#e2f4f3",
+  rainforest: "#e6f4ec",
+});
+
+const SWATCH_ACCENT = Object.freeze({
+  studioghibli: "#cc6b47",
+  cyberpunk: "#00e5ff",
+  sinosphere: "#c9a227",
+  isometric: "#c9d98a",
+  rainforest: "#d94f4f",
+});
+
+// 12 dry land/fabric colours per style (ground, roads, roofs, vegetation).
+const LAND_PALETTE = Object.freeze({
+  studioghibli: ["#f5f2e1", "#e8dcc0", "#d6b68b", "#cc6b47", "#b7c98f", "#8fae6b", "#739a94", "#6a7f86", "#405858", "#e9d5b0", "#a3b98a", "#1e313d"],
+  cyberpunk: ["#18212b", "#222c3a", "#2f3844", "#3b4c5e", "#54687a", "#6a7a8c", "#4a6b5a", "#8d97a8", "#10161f", "#734a6a", "#3a6a7c", "#ffaa2b"],
+  sinosphere: ["#f0e6cf", "#d9c7a3", "#b98d5a", "#43535c", "#54666f", "#7c6a55", "#4a775c", "#c9a227", "#8c99a3", "#3a4650", "#e2d3b4", "#2f3a44"],
+  isometric: ["#f2e6c8", "#e0cf9f", "#d6b68b", "#cc8a5a", "#b9c7cf", "#829ba2", "#6f858c", "#7fae63", "#4f7a4a", "#c9b892", "#e8ddc0", "#2b3a3f"],
+  rainforest: ["#f0dfc4", "#d9b98a", "#b9784a", "#cc6b47", "#8a6a4a", "#7fae63", "#4f8a55", "#e6d7c0", "#a58a68", "#3f7a4a", "#d94f4f", "#1e2a22"],
+});
+
+// 12 canopy / foliage colours per style.
+const FOREST_PALETTE = Object.freeze({
+  studioghibli: ["#a7c47f", "#8fae6b", "#6f9a58", "#55804a", "#c9d98a", "#3f6b45", "#bfd38f", "#4c7a44", "#e2e9c4", "#cc6b47", "#6b4f3a", "#1e313d"],
+  cyberpunk: ["#2a4c54", "#34585c", "#3f6b63", "#4c7a62", "#5c8a6b", "#6fa07a", "#203f3f", "#4c8a84", "#3a6a5a", "#86b093", "#18212b", "#10161f"],
+  sinosphere: ["#4a775c", "#5d8f6a", "#7aad7a", "#3f6a52", "#8fbf8a", "#5a8a6e", "#9cc79a", "#3a5c48", "#b8d6b2", "#c9a227", "#2f3a44", "#26332c"],
+  isometric: ["#4f7a4a", "#5f8f4e", "#7fae63", "#a7c47f", "#3d6b45", "#c9d98a", "#456b3f", "#8fbc74", "#2f5238", "#b9d193", "#6b5a3a", "#2b3a3f"],
+  rainforest: ["#2f6b45", "#3f8552", "#4f9a5c", "#67a792", "#8fc27a", "#2a5c3c", "#5aa968", "#a5cf8b", "#3d7548", "#d94f4f", "#b84a4a", "#1e2a22"],
+});
+
+// 7 extra water tones per style; ISO3D_WATER_HEX[style] is prepended, so the
+// water card always shows the exact water colour the prompt names.
+const WATER_PALETTE = Object.freeze({
+  studioghibli: ["#a8d5c4", "#c3e9d1", "#eef8ee", "#7fc0af", "#d8efe4", "#6ab5a6", "#b5e0d2"],
+  cyberpunk: ["#2bb3bd", "#66d6d9", "#0f6f7c", "#143f4f", "#45c4cc", "#7fe0e2", "#1a5566"],
+  sinosphere: ["#7eb39c", "#82baa9", "#b6d6c4", "#5d8f84", "#d2e8db", "#4a7f73", "#a4cdb9"],
+  isometric: ["#6ba5a5", "#7cb4b5", "#a7d8d5", "#2f7f8a", "#dff3f2", "#4f97a3", "#8fc4c6"],
+  rainforest: ["#66b09b", "#89cbc3", "#bfe5d8", "#3f8577", "#e8f5ef", "#4f9a86", "#9dd4c6"],
+});
+
+const HEX_RE = /^#[0-9a-f]{6}$/i;
+
+/** Flat colour list for a style/kind swatch card (hex strings). */
+export function iso3dSwatchPalette(style, kind) {
+  if (!ISO3D_STYLES.includes(style)) throw new Error("Unknown iso3d style: " + style);
+  if (!ISO3D_SWATCH_KINDS.includes(kind)) throw new Error("Unknown iso3d swatch kind: " + kind);
+  if (kind === "land") return [...LAND_PALETTE[style]];
+  if (kind === "forest") return [...FOREST_PALETTE[style]];
+  if (kind === "water") return [ISO3D_WATER_HEX[style], ...WATER_PALETTE[style]];
+  // coast: dry palette plus the water tones, so the model sees both palettes.
+  return [...LAND_PALETTE[style].slice(0, 8), ISO3D_WATER_HEX[style], ...WATER_PALETTE[style].slice(0, 3)];
+}
+
+/** Stable file name for a style/kind swatch card. */
+export function iso3dSwatchName(style, kind) {
+  return `iso3d_swatch_${style}_${kind}.png`;
+}
+
+function hashString(s) {
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+function wavePath(x0, x1, y, amp, period) {
+  let d = `M ${x0} ${y}`;
+  for (let x = x0; x + period <= x1; x += period) {
+    d += ` q ${period / 2} ${-amp} ${period} 0`;
+  }
+  return d;
+}
+
+/** Deterministic SVG source of the palette / linework swatch card. */
+export function renderIso3dSwatchSvg(style, kind) {
+  const palette = iso3dSwatchPalette(style, kind);
+  const bg = SWATCH_BG[style];
+  const ink = SWATCH_INK[style];
+  const ripple = SWATCH_RIPPLE[style];
+  const accent = SWATCH_ACCENT[style];
+  const S = ISO3D_SWATCH_SIZE;
+  const M = 40;
+  const GAP = 14;
+  const COLS = 4;
+  const chip = (S - 2 * M - (COLS - 1) * GAP) / COLS;
+  const rows = Math.ceil(palette.length / COLS);
+  const parts = [];
+  parts.push(`<svg xmlns="http://www.w3.org/2000/svg" width="${S}" height="${S}" viewBox="0 0 ${S} ${S}">`);
+  parts.push(`<rect x="0" y="0" width="${S}" height="${S}" fill="${bg}"/>`);
+  palette.forEach((hex, i) => {
+    const c = i % COLS;
+    const r = Math.floor(i / COLS);
+    const x = M + c * (chip + GAP);
+    const y = M + r * (chip + GAP);
+    parts.push(`<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${chip.toFixed(1)}" height="${chip.toFixed(1)}" rx="12" fill="${hex}"/>`);
+  });
+  const gridBottom = M + rows * chip + (rows - 1) * GAP;
+  const top = gridBottom + 22;
+  const bottom = S - M;
+  const h = bottom - top;
+  const x0 = M;
+  const x1 = S - M;
+  const hseed = hashString(style + ":" + kind);
+  if (kind === "water" || kind === "coast") {
+    const period = 64;
+    const yA = top + h * 0.30;
+    const yB = top + h * 0.72;
+    parts.push(`<path d="${wavePath(x0, x1, yA, 9, period)}" fill="none" stroke="${ink}" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" opacity="0.88"/>`);
+    parts.push(`<path d="${wavePath(x0 + 12, x1 - 12, yB, 9, period)}" fill="none" stroke="${ripple}" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" opacity="0.92"/>`);
+    parts.push(`<path d="${wavePath(x0 + 26, x1 - 40, (yA + yB) / 2, 6, period)}" fill="none" stroke="${ink}" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" opacity="0.55"/>`);
+  } else {
+    // Dry / canopy linework: gentle stroke, zigzag stroke, dashed stroke.
+    const yA = top + h * 0.22;
+    const yB = top + h * 0.55;
+    const yC = top + h * 0.86;
+    let zig = `M ${x0} ${yB}`;
+    const step = 32;
+    for (let x = x0, k = 0; x + step <= x1; x += step, k++) {
+      zig += ` L ${x + step / 2} ${yB + (k % 2 ? 9 : -9)} L ${x + step} ${yB}`;
+    }
+    parts.push(`<path d="${wavePath(x0, x1, yA, 5, 72)}" fill="none" stroke="${ink}" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" opacity="0.88"/>`);
+    parts.push(`<path d="${zig}" fill="none" stroke="${ink}" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" opacity="0.75"/>`);
+    parts.push(`<line x1="${x0}" y1="${yC}" x2="${x1}" y2="${yC}" stroke="${ink}" stroke-width="4" stroke-linecap="round" stroke-dasharray="26 14" opacity="0.7"/>`);
+    if (kind === "forest") {
+      for (let i = 0; i < 9; i++) {
+        const hx = x0 + 16 + (((hseed >> (i * 2)) & 0xff) / 255) * (x1 - x0 - 32);
+        const hy = top + 4 + (((hseed >> (i * 2 + 1)) & 0xff) / 255) * (h - 8);
+        const rr = 4 + (i % 3);
+        parts.push(`<circle cx="${hx.toFixed(1)}" cy="${hy.toFixed(1)}" r="${rr}" fill="${accent}" opacity="0.85"/>`);
+      }
+    }
+  }
+  parts.push("</svg>");
+  return parts.join("");
+}
+
+/** Render a swatch card to a PNG buffer (512x512, deterministic). */
+export async function renderIso3dSwatch(style, kind) {
+  const svg = renderIso3dSwatchSvg(style, kind);
+  return sharp(Buffer.from(svg)).png().toBuffer();
+}
+
+export { HEX_RE };

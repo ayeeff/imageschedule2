@@ -6,7 +6,7 @@
 //      (lib/iso3d_gate.mjs analyzeIso3dRgb, same block grid the gate uses);
 //   2. route the prompt class (lib/iso3d_prompts.mjs routeIso3dClass) and
 //      build the audited 2.5D axonometric prompt (buildIso3dPrompt, strict);
-//   3. call FLUX.2 Klein 4B once with the source tile + class style reference;
+//   3. call FLUX.2 Klein 4B once with the source tile + generated palette / linework swatch card;
 //   4. gate the styled tile with evaluateIso3dGate against the source tile and
 //      its positional water / built block masks (built allows the 2-block
 //      side-facade ring, rejects flattened plates via minBuiltRetentionFrac);
@@ -39,9 +39,9 @@ import {
   evaluateIso3dGate,
   buildIso3dSourceMasks,
 } from "./lib/iso3d_gate.mjs";
-import { classRefSuffix, resolveClassRef } from "./lib/style_class_refs.mjs";
+import { classRefSuffix } from "./lib/style_class_refs.mjs";
+import { iso3dSwatchName, renderIso3dSwatch } from "./lib/iso3d_swatches.mjs";
 
-const IMG_DIR = "D:/github/imageschedule2";
 const MODEL = "@cf/black-forest-labs/flux-2-klein-4b";
 const GRID = 16;
 
@@ -91,27 +91,21 @@ for (const s of STYLES) {
   if (!THEMES[s]) { console.error("no THEMES entry/styleRef for: " + s); process.exit(2); }
 }
 
-const refCache = new Map();
-// Resolve the class-specific style ref (<style>_ref_land|coast|forest|water.jpg)
-// and fall back to THEMES[style].styleRef when that file is absent. The chosen
-// ref is recorded in every report entry (refName / refKind / refPath).
-function resolveIso3dRef(style, promptClass) {
-  const cls = resolveClassRef({ style, promptClass, dirs: [IMG_DIR] });
-  if (cls) return cls;
-  const styleRef = THEMES[style].styleRef;
-  return {
-    refPath: path.join(IMG_DIR, styleRef),
-    refName: styleRef,
-    refKind: "default",
-    classSuffix: classRefSuffix(promptClass),
-  };
-}
-
-async function styleRefBuf(refPath) {
-  if (refCache.has(refPath)) return refCache.get(refPath);
-  const buf = await sharp(refPath).resize(512, 512, { fit: "inside" }).jpeg({ quality: 92 }).toBuffer();
-  const entry = { buf, name: path.basename(refPath), path: refPath };
-  refCache.set(refPath, entry);
+const swatchCache = new Map();
+// input_image_1 is a generated palette / linework SWATCH CARD, not a scene
+// reference: the 50-call iso3d batch showed the model copies a scene ref's
+// building density and water coverage (a dense ref_land rebuilt a 12%-built
+// tile as a full city; a ref_coast with 46% water painted a bay onto a
+// 7%-water tile). The swatch carries palette and ink weight only
+// (lib/iso3d_swatches.mjs); its kind comes from the routed prompt class and is
+// recorded in every report entry (refName / refKind / refPath).
+async function swatchBuf(style, kind) {
+  const key = style + ":" + kind;
+  if (swatchCache.has(key)) return swatchCache.get(key);
+  const name = iso3dSwatchName(style, kind);
+  const buf = await renderIso3dSwatch(style, kind);
+  const entry = { buf, name, path: "swatch://" + style + "/" + kind };
+  swatchCache.set(key, entry);
   return entry;
 }
 
@@ -121,7 +115,8 @@ async function callFlux({ prompt, inputBuf, inputName, refBuf, refName }) {
     const form = new FormData();
     form.append("prompt", prompt);
     form.append("input_image_0", new Blob([inputBuf], { type: "image/jpeg" }), inputName);
-    form.append("input_image_1", new Blob([refBuf], { type: "image/jpeg" }), refName);
+    const refMime = /\.png$/i.test(refName) ? "image/png" : "image/jpeg";
+    form.append("input_image_1", new Blob([refBuf], { type: refMime }), refName);
     form.append("width", String(OUT_SIZE));
     form.append("height", String(OUT_SIZE));
     form.append("guidance", "1.0");
@@ -240,7 +235,12 @@ for (const task of tasks) {
     bridgesLabel: "no",
     strict: true,
   });
-  const refChoice = resolveIso3dRef(style, si.cls);
+  const refKind = classRefSuffix(si.cls);
+  const refChoice = {
+    refName: iso3dSwatchName(style, refKind),
+    refKind,
+    refPath: "swatch://" + style + "/" + refKind,
+  };
   const baseRec = {
     tile: tile.label, z: tile.z, x: tile.x, y: tile.y, srcPath: tile.srcPath, style,
     promptClass: si.cls, routedClass: si.routedClass, forcedClass: tile.forcedClass,
@@ -259,7 +259,7 @@ for (const task of tasks) {
     report.results.push({ ...baseRec, dryRun: true });
     continue;
   }
-  const ref = await styleRefBuf(refChoice.refPath);
+  const ref = await swatchBuf(style, refKind);
   const t0 = Date.now();
   try {
     const outBuf = await callFlux({
