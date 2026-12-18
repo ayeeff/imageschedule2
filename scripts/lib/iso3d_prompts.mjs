@@ -75,15 +75,6 @@ export const PARK_TREE_MIN_COVER = 0.05;
 export const PARK_TREE_CLAUSE =
   "PARK TREES: every green park, lawn, or vegetated parcel visible in input_image_0 must be filled with clusters of flat round top-down circular tree canopies in the style foliage palette; do not leave green parcels as bare flat lawn, empty green fill, or treeless grass; use strictly flat round top-down circular broadleaf canopies with zero side-view tree trunks and zero conifer spires.";
 
-// Mid-density residential / urban fabric: built share at/above the sparse
-// threshold (SPARSE_BUILT_MAX_FRAC 0.3) and below dense (0.75). On
-// z15/9630_12287 (WATER_STYLE, built 0.43) the bottom-right residential
-// blocks rendered as tiny isolated boxes with wide bare gaps between
-// houses; this clause extrudes each footprint at full parcel size with
-// tightly spaced neighbours.
-export const RESIDENTIAL_FILL_CLAUSE =
-  "SOLID URBAN FABRIC: extrude every building footprint visible in input_image_0 at full parcel size - widen and lengthen each building so it fills its lot frontage along the street, and keep neighbouring buildings tightly spaced with only narrow lanes or courtyards between them; do not shrink buildings into tiny isolated boxes and do not leave wide bare gaps between buildings on built-up blocks.";
-
 // 2.5D prefixes/suffixes without any building noun, used on tiles with no
 // building footprint (sparse LAND, FOREST) and on open water. Keeping them
 // noun-free is what makes S3-built-noun-without-footprint enforceable.
@@ -311,9 +302,6 @@ export function buildIso3dPrompt({
   const denseClause = hasBuilt && built >= DENSE_BUILT_MIN_FRAC
     ? " " + denseBuiltClause(builtPct)
     : "";
-  const fillClause = hasBuilt && built >= SPARSE_BUILT_MAX_FRAC && built < DENSE_BUILT_MIN_FRAC
-    ? " " + RESIDENTIAL_FILL_CLAUSE
-    : "";
   const greenCover = Math.max(0, Number(forestFrac) || 0);
   const parkTrees = greenCover >= PARK_TREE_MIN_COVER
     ? " " + PARK_TREE_CLAUSE + (cls === "WATER_STYLE" ? " Keep the canopies on the green land parcels, not as a fringe along the water's edge." : "")
@@ -327,7 +315,6 @@ export function buildIso3dPrompt({
       builtClause.trim(),
       sparseClause.trim(),
       denseClause.trim(),
-      fillClause.trim(),
       parkTrees.trim(),
       "The entire tile is dry solid ground.",
       PRESERVE_ONLY_CLAUSE,
@@ -385,7 +372,6 @@ export function buildIso3dPrompt({
       builtClause.trim(),
       sparseClause.trim(),
       denseClause.trim(),
-      fillClause.trim(),
       parkTrees.trim(),
       `CRITICAL: ${pct} of input_image_0 is verified open water marked as blue rippled water — keep all blue water areas 100% calm, empty, flat stylized water with ZERO structures inside. Keep water covering that same ${pct} share in the same location: never shrink, widen, or add water.`,
       bridgeRule.trim(),
