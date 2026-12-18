@@ -20,7 +20,7 @@ export const ISO3D_SWATCH_SIZE = 512;
 
 const SWATCH_BG = Object.freeze({
   studioghibli: "#f3eedf",
-  cyberpunk: "#1b2430",
+  cyberpunk: "#cfd5dc",
   sinosphere: "#efe7d2",
   isometric: "#efe6cf",
   rainforest: "#e9e2d2",
@@ -28,7 +28,7 @@ const SWATCH_BG = Object.freeze({
 
 const SWATCH_INK = Object.freeze({
   studioghibli: "#1e313d",
-  cyberpunk: "#9fb4c8",
+  cyberpunk: "#1b2430",
   sinosphere: "#2f3a44",
   isometric: "#2b3a3f",
   rainforest: "#1e2a22",
@@ -54,7 +54,7 @@ const SWATCH_ACCENT = Object.freeze({
 // 12 dry land/fabric colours per style (ground, roads, roofs, vegetation).
 const LAND_PALETTE = Object.freeze({
   studioghibli: ["#f5f2e1", "#e8dcc0", "#d6b68b", "#cc6b47", "#b7c98f", "#8fae6b", "#739a94", "#6a7f86", "#405858", "#e9d5b0", "#a3b98a", "#1e313d"],
-  cyberpunk: ["#18212b", "#222c3a", "#2f3844", "#3b4c5e", "#54687a", "#6a7a8c", "#4a6b5a", "#8d97a8", "#10161f", "#734a6a", "#3a6a7c", "#ffaa2b"],
+  cyberpunk: ["#e1e6ec", "#c2c9d2", "#9aa3ae", "#75828f", "#3b4c5e", "#54687a", "#6f9c8a", "#4f7f8c", "#734a6a", "#ffaa2b", "#ff3385", "#1b2430"],
   sinosphere: ["#f0e6cf", "#d9c7a3", "#b98d5a", "#43535c", "#54666f", "#7c6a55", "#4a775c", "#c9a227", "#8c99a3", "#3a4650", "#e2d3b4", "#2f3a44"],
   isometric: ["#f2e6c8", "#e0cf9f", "#d6b68b", "#cc8a5a", "#b9c7cf", "#829ba2", "#6f858c", "#7fae63", "#4f7a4a", "#c9b892", "#e8ddc0", "#2b3a3f"],
   rainforest: ["#f0dfc4", "#d9b98a", "#b9784a", "#cc6b47", "#8a6a4a", "#7fae63", "#4f8a55", "#e6d7c0", "#a58a68", "#3f7a4a", "#d94f4f", "#1e2a22"],
@@ -63,7 +63,7 @@ const LAND_PALETTE = Object.freeze({
 // 12 canopy / foliage colours per style.
 const FOREST_PALETTE = Object.freeze({
   studioghibli: ["#a7c47f", "#8fae6b", "#6f9a58", "#55804a", "#c9d98a", "#3f6b45", "#bfd38f", "#4c7a44", "#e2e9c4", "#cc6b47", "#6b4f3a", "#1e313d"],
-  cyberpunk: ["#2a4c54", "#34585c", "#3f6b63", "#4c7a62", "#5c8a6b", "#6fa07a", "#203f3f", "#4c8a84", "#3a6a5a", "#86b093", "#18212b", "#10161f"],
+  cyberpunk: ["#6fa58d", "#5f927c", "#4f8f86", "#7fb59c", "#4a7f72", "#86b8a0", "#5a8a78", "#3f7368", "#9cc7b1", "#356b62", "#8d97a8", "#1b2430"],
   sinosphere: ["#4a775c", "#5d8f6a", "#7aad7a", "#3f6a52", "#8fbf8a", "#5a8a6e", "#9cc79a", "#3a5c48", "#b8d6b2", "#c9a227", "#2f3a44", "#26332c"],
   isometric: ["#4f7a4a", "#5f8f4e", "#7fae63", "#a7c47f", "#3d6b45", "#c9d98a", "#456b3f", "#8fbc74", "#2f5238", "#b9d193", "#6b5a3a", "#2b3a3f"],
   rainforest: ["#2f6b45", "#3f8552", "#4f9a5c", "#67a792", "#8fc27a", "#2a5c3c", "#5aa968", "#a5cf8b", "#3d7548", "#d94f4f", "#b84a4a", "#1e2a22"],
@@ -73,7 +73,7 @@ const FOREST_PALETTE = Object.freeze({
 // water card always shows the exact water colour the prompt names.
 const WATER_PALETTE = Object.freeze({
   studioghibli: ["#7fd0bf", "#a8dfd2", "#dff4ee", "#4ba99a", "#c7ebe3", "#5fc4b0", "#93d8c9"],
-  cyberpunk: ["#2bb3bd", "#66d6d9", "#0f6f7c", "#143f4f", "#45c4cc", "#7fe0e2", "#1a5566"],
+  cyberpunk: ["#2bb3bd", "#66d6d9", "#1c9aa6", "#3bbfc7", "#45c4cc", "#7fe0e2", "#2a8c99"],
   sinosphere: ["#7eb39c", "#82baa9", "#b6d6c4", "#5d8f84", "#d2e8db", "#4a7f73", "#a4cdb9"],
   isometric: ["#6ba5a5", "#7cb4b5", "#a7d8d5", "#2f7f8a", "#dff3f2", "#4f97a3", "#8fc4c6"],
   rainforest: ["#66b09b", "#89cbc3", "#bfe5d8", "#3f8577", "#e8f5ef", "#4f9a86", "#9dd4c6"],

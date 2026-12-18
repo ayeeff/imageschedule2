@@ -62,6 +62,7 @@ import {
   ISO3D_INFILL_DEFAULTS,
   isInfillEligible,
   infillRoofPalette,
+  infillWallPalette,
   stampInfillHousesRgb,
 } from "./lib/iso3d_infill.mjs";
 import {
@@ -126,6 +127,16 @@ check("per-style surface tables complete", ISO3D_STYLES.every((s) => ISO3D_SURFA
 check("per-style water hex present and embedded in surface", ISO3D_STYLES.every((s) => /^#[0-9a-f]{6}$/i.test(ISO3D_WATER_HEX[s]) && ISO3D_WATER_SURFACES[s].includes(ISO3D_WATER_HEX[s])));
 check("dry land clause names water only in negation", WATER_WORDS.test(DRY_LAND_CLAUSE) && !BUILT_OBJECT_WORDS.test(DRY_LAND_CLAUSE) && !LAND_OBJECT_WORDS.test(DRY_LAND_CLAUSE));
 check("class ref suffix map covers all four classes", CLASS_REF_SUFFIX.LAND === "land" && CLASS_REF_SUFFIX.WATER_STYLE === "coast" && CLASS_REF_SUFFIX.FOREST === "forest" && CLASS_REF_SUFFIX.WATER_ONLY === "water");
+// Cyberpunk daylight material wording: bright readable albedo, accents only on roofs/trim/windows
+const DARK_MODE_TRIGGERS = /\b(night|midnight|noir|moody|twilight|deep shadows|dark asphalt|dark slate|dark outlines)\b/i;
+const cybLand = buildIso3dPrompt({ style: "cyberpunk", promptClass: "LAND", builtFrac: 0.2, waterFrac: 0 });
+check("cyberpunk daylight: bright overcast-daylight token, no dark-mode triggers", cybLand.ok === true && /bright overcast-daylight Cyberpunk pixel-art illustration/i.test(cybLand.prompt) && !DARK_MODE_TRIGGERS.test(cybLand.prompt), cybLand.audit.failures.join(","));
+check("cyberpunk daylight: surface albedo separated from accent lighting", cybLand.prompt.includes("desaturated slate-gray roadways") && cybLand.prompt.includes("muted teal-green parkland") && cybLand.prompt.includes("medium cool-gray ground") && cybLand.prompt.includes("accents restricted to upper surfaces, trim and window strips") && cybLand.prompt.includes("accents restricted to rooftops, trim and window strips"), cybLand.prompt.slice(0, 200));
+check("cyberpunk daylight: anchors luminance to input_image_0 and forbids darkening terrain/foliage", cybLand.prompt.includes("preserve the overall brightness and contrast of input_image_0") && cybLand.prompt.includes("do not darken the terrain or foliage") && cybLand.prompt.includes("zero crushed blacks"));
+const cybCoast = buildIso3dPrompt({ style: "cyberpunk", promptClass: "WATER_STYLE", waterFrac: 0.2375, forestFrac: 0.2475, builtFrac: 0.4297 });
+check("cyberpunk daylight: coastal infill prompt audits ok with bright wording", cybCoast.ok === true && cybCoast.prompt.includes("bright overcast-daylight Cyberpunk") && cybCoast.prompt.includes("calm steel-teal open water (#1c9aa6)"), cybCoast.audit.failures.join(","));
+const cybWater = buildIso3dPrompt({ style: "cyberpunk", promptClass: "WATER_ONLY", waterFrac: 0.8 });
+check("cyberpunk daylight: heavy-water prompt keeps bright token and audits ok", cybWater.ok === true && cybWater.prompt.includes("bright overcast-daylight Cyberpunk"), cybWater.audit.failures.join(","));
 
 // ---------------------------------------------------------------------------
 // Routing ladder
@@ -671,6 +682,11 @@ for (const style of ISO3D_STYLES) {
   }
 }
 check("swatch svg: deterministic", renderIso3dSwatchSvg("cyberpunk", "coast") === renderIso3dSwatchSvg("cyberpunk", "coast"));
+const hexLuma = (h) => { const r = parseInt(h.slice(1, 3), 16), g = parseInt(h.slice(3, 5), 16), b = parseInt(h.slice(5, 7), 16); return 0.299 * r + 0.587 * g + 0.114 * b; };
+const palLuma = (p) => p.reduce((s, h) => s + hexLuma(h), 0) / p.length;
+check("swatch cyberpunk: light card background and dark ink", renderIso3dSwatchSvg("cyberpunk", "land").includes('fill="#cfd5dc"') && renderIso3dSwatchSvg("cyberpunk", "land").includes('stroke="#1b2430"'));
+check("swatch cyberpunk: lightened land/forest/coast palettes stay readable", palLuma(iso3dSwatchPalette("cyberpunk", "land")) >= 115 && palLuma(iso3dSwatchPalette("cyberpunk", "forest")) >= 110 && palLuma(iso3dSwatchPalette("cyberpunk", "coast")) >= 105, String(palLuma(iso3dSwatchPalette("cyberpunk", "land")).toFixed(1)));
+check("swatch cyberpunk: land palette carries accent chips but not the water hex", iso3dSwatchPalette("cyberpunk", "land").includes("#ffaa2b") && iso3dSwatchPalette("cyberpunk", "land").includes("#ff3385") && !iso3dSwatchPalette("cyberpunk", "land").includes(ISO3D_WATER_HEX.cyberpunk));
 
 // ---------------------------------------------------------------------------
 // Deterministic water composite (lib/iso3d_water_composite.mjs)
@@ -867,8 +883,9 @@ for (const style of ISO3D_STYLES) {
   check(`infill houses dense ${style}: clause omitted`, dense.ok === true && !INFILL_HOUSES_REQUIRED.test(dense.prompt) && !dense.prompt.includes("bottom-right quadrant"), dense.audit.failures.join(","));
 }
 check("infill houses: WATER_STYLE clause names water, LAND clause omits it", /\bwater\b/i.test(infillHousesClause("WATER_STYLE")) && !/\bwater\b/i.test(infillHousesClause("LAND")));
-check("infill houses: clause anchors scale on upper-half dense clusters", /matching the scale, spacing, and extrusion height of the dense residential clusters in the upper half/i.test(infillHousesClause("LAND")));
+check("infill houses: clause specifies crisp gable-roof/wall geometry, top-edge detail anchor and road-aligned rows", ["sharp-edged rectangular gable-roofed houses", "sharply pitched eaves", "distinct sunlit roof planes", "sunlit and shaded side wall planes", "small recessed window dots", "straight dark outlines", "very top edge of the tile", "never simplified cream blobs", "parallel to the adjacent gray road", "neat suburban rows", "short driveways"].every((s) => infillHousesClause("LAND").includes(s) && infillHousesClause("WATER_STYLE").includes(s)));
 check("infill houses: style roof palettes cover all 5 styles", ISO3D_STYLES.every((s) => Array.isArray(infillRoofPalette(s)) && infillRoofPalette(s).length >= 4) && infillRoofPalette("unknown") === null);
+check("infill houses: style wall palettes cover all 5 styles", ISO3D_STYLES.every((s) => Array.isArray(infillWallPalette(s)) && infillWallPalette(s).length >= 4 && infillWallPalette(s).every((c) => c.length === 3 && c.every((v) => v >= 0 && v <= 255))) && infillWallPalette("unknown") === null);
 // ---------------------------------------------------------------------------
 // Deterministic candidate-house infill (bottom-right beige interstitial stamps)
 // ---------------------------------------------------------------------------
@@ -890,11 +907,17 @@ const infAt = (x, y) => [infRes.data[(y * infW + x) * 3], infRes.data[(y * infW 
 const infEq = (a, b) => a[0] === b[0] && a[1] === b[1] && a[2] === b[2];
 check("infill houses: water, green and road pixels untouched", infEq(infAt(10, 10), [136, 168, 184]) && infEq(infAt(70, 10), [168, 184, 120]) && infEq(infAt(41, 34), [136, 152, 152]), JSON.stringify([infAt(10, 10), infAt(70, 10), infAt(41, 34)]));
 let infRoof = 0; for (let i = 0; i < infRes.data.length; i += 3) if (infRes.data[i] === 248 && infRes.data[i + 1] === 232 && infRes.data[i + 2] === 216) infRoof++;
-check("infill houses: stamped roofs reuse the tile's existing roof colour", infRoof >= 8 + infRes.stats.houses * 16, String(infRoof));
+check("infill houses: stamped roofs reuse the tile's existing roof colour", infRoof >= 8 + infRes.stats.houses * 12, String(infRoof));
 const infStyle = stampInfillHousesRgb({ data: infBuf, width: infW, height: infH, style: "rainforest", maxHouses: 2, edgeMargin: 1, searchStep: 2, nearBuiltMaxDist: 200, maxAddedFrac: 0.5 });
 const infPal = infillRoofPalette("rainforest");
 let infStylePx = 0; for (let i = 0; i < infStyle.data.length; i += 3) { for (const c of infPal) if (infStyle.data[i] === c[0] && infStyle.data[i + 1] === c[1] && infStyle.data[i + 2] === c[2]) { infStylePx++; break; } }
-check("infill houses: style stamp draws style roof palette with shaded facade", infStyle.stats.palette === "style" && infStyle.stats.style === "rainforest" && infStyle.stats.applied === true && infStylePx >= infStyle.stats.houses * 16, JSON.stringify({ houses: infStyle.stats.houses, infStylePx }));
+check("infill houses: style stamp draws style roof palette with shaded facade", infStyle.stats.palette === "style" && infStyle.stats.style === "rainforest" && infStyle.stats.applied === true && infStylePx >= infStyle.stats.houses * 12, JSON.stringify({ houses: infStyle.stats.houses, infStylePx }));
+const infWallPal = infillWallPalette("rainforest");
+let infWallPx = 0; for (let i = 0; i < infStyle.data.length; i += 3) { for (const c of infWallPal) if (infStyle.data[i] === c[0] && infStyle.data[i + 1] === c[1] && infStyle.data[i + 2] === c[2]) { infWallPx++; break; } }
+check("infill houses: style stamp draws style wall palette", infStyle.stats.wallPalette === "style" && infWallPx >= infStyle.stats.houses * 4, JSON.stringify({ houses: infStyle.stats.houses, infWallPx }));
+const infDetail = stampInfillHousesRgb({ data: infBuf, width: infW, height: infH, maxHouses: 2, edgeMargin: 1, searchStep: 2, nearBuiltMaxDist: 200, maxAddedFrac: 0.5, roofSizes: [[9, 7], [8, 7]], inkBandPx: 2, shadowPx: 3, facadePx: 3, highlightPx: 2, eavePx: 1, windowPx: 2, roofColors: [[100, 100, 100]], wallColors: [[200, 200, 200]], inkRgb: [48, 44, 38], windowRgb: [130, 20, 20] });
+const cntRgb = (buf, c) => { let n = 0; for (let i = 0; i < buf.length; i += 3) if (buf[i] === c[0] && buf[i + 1] === c[1] && buf[i + 2] === c[2]) n++; return n; };
+check("infill houses: stamp paints roof highlight, eave line, sunlit + shaded wall planes and window dots", infDetail.stats.applied === true && infDetail.stats.detail && infDetail.stats.detail.highlightPx === 2 && infDetail.stats.detail.windowPx === 2 && cntRgb(infDetail.data, [122, 122, 122]) > 0 && cntRgb(infDetail.data, [80, 80, 80]) > 0 && cntRgb(infDetail.data, [200, 200, 200]) > 0 && cntRgb(infDetail.data, [172, 172, 172]) > 0 && cntRgb(infDetail.data, [130, 20, 20]) > 0, JSON.stringify({ hi: cntRgb(infDetail.data, [122, 122, 122]), eave: cntRgb(infDetail.data, [80, 80, 80]), wall: cntRgb(infDetail.data, [200, 200, 200]), wallShade: cntRgb(infDetail.data, [172, 172, 172]), win: cntRgb(infDetail.data, [130, 20, 20]) }));
 const infCap = stampInfillHousesRgb({ data: infBuf, width: infW, height: infH, maxHouses: 5, edgeMargin: 1, searchStep: 2, nearBuiltMaxDist: 200, maxAddedFrac: 0.0001 });
 check("infill houses: maxAddedFrac cap skips stamps", infCap.stats.applied === false && infCap.stats.houses === 0, JSON.stringify(infCap.stats));
 const infEmpty = Buffer.alloc(infW * infH * 3);

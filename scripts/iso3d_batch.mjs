@@ -283,7 +283,35 @@ async function infillInput(si, tile, style) {
   if (!INFILL_HOUSES || !si.infillEligible) return { inputJpeg: si.inputJpeg, infill: base };
   const key = tile.srcPath + ":" + style;
   if (infillCache.has(key)) return infillCache.get(key);
-  const inf = await stampInfillHouses({ srcBuf: si.srcBuf, style, maxHouses: INFILL_MAX });
+  // Stamp at MODEL INPUT RESOLUTION: upscale the source tile to INPUT_SIZE
+  // first and scale every stamp dimension by the same factor, so the sharp
+  // roof/eave/wall/window-dot edges reach input_image_0 unblurred (stamping
+  // on a 512px tile and upscaling 2x smeared the houses into rounded blobs).
+  let baseW = 0;
+  try { baseW = (await sharp(si.srcBuf).metadata()).width || 0; } catch {}
+  const scale = baseW > 0 ? INPUT_SIZE / baseW : 1;
+  const S = (v) => Math.max(1, Math.round(v * scale));
+  const upBuf = await sharp(si.srcBuf)
+    .resize(INPUT_SIZE, INPUT_SIZE, { fit: "fill", kernel: sharp.kernel.lanczos3 })
+    .png()
+    .toBuffer();
+  const D = ISO3D_INFILL_DEFAULTS;
+  const inf = await stampInfillHouses({
+    srcBuf: upBuf,
+    style,
+    maxHouses: INFILL_MAX,
+    minGap: S(D.minGap),
+    edgeMargin: S(D.edgeMargin),
+    searchStep: S(D.searchStep),
+    nearBuiltMaxDist: S(D.nearBuiltMaxDist),
+    inkBandPx: S(D.inkBandPx),
+    shadowPx: S(D.shadowPx),
+    facadePx: S(D.facadePx),
+    highlightPx: S(D.highlightPx),
+    eavePx: S(D.eavePx),
+    windowPx: S(D.windowPx),
+    roofSizes: D.roofSizes.map(([w, h]) => [S(w), S(h)]),
+  });
   let inputJpeg = si.inputJpeg;
   let infilledPath = null;
   if (inf.stats.applied) {
@@ -296,7 +324,7 @@ async function infillInput(si, tile, style) {
       .jpeg({ quality: 95, chromaSubsampling: "4:4:4" })
       .toBuffer();
   }
-  const entry = { inputJpeg, infill: { ...inf.stats, eligible: true, maxHouses: INFILL_MAX, inputPath: infilledPath } };
+  const entry = { inputJpeg, infill: { ...inf.stats, eligible: true, maxHouses: INFILL_MAX, inputSize: INPUT_SIZE, scale: +scale.toFixed(3), inputPath: infilledPath } };
   infillCache.set(key, entry);
   return entry;
 }

@@ -76,10 +76,14 @@ export const PARK_TREE_CLAUSE =
   "PARK TREES: every green park, lawn, or vegetated parcel visible in input_image_0 must be filled with clusters of flat round top-down circular tree canopies in the style foliage palette; do not leave green parcels as bare flat lawn, empty green fill, or treeless grass; use strictly flat round top-down circular broadleaf canopies with zero side-view tree trunks and zero conifer spires.";
 
 // Explicit inventory-infill clause for mid-density built tiles: names the
-// bottom-right quadrant, the empty beige interstitial lots and the scale /
-// spacing / extrusion anchor (dense upper-half residential clusters) instead
-// of a generic "add houses" instruction. The LAND variant omits water words
-// so the dry-tile W5 noun audit stays clean; WATER_STYLE keeps the full text.
+// bottom-right quadrant, the empty beige interstitial lots and CONCRETE house
+// geometry (sharp-edged rectangular gable roofs, pitched eaves, sunlit vs
+// shaded wall planes, recessed window dots, straight outlines) plus the
+// detail / scale / orientation anchors (houses at the very top edge of the
+// tile, rows parallel to the adjacent gray road, short driveways) instead of
+// a generic "add houses" instruction that produced rounded blurry blobs. The
+// LAND variant omits water words so the dry-tile W5 noun audit stays clean;
+// WATER_STYLE keeps the full text.
 export const INFILL_HOUSES_REQUIRED = /In the bottom-right quadrant, populate the empty beige ground spaces/i;
 
 export function infillHousesClause(cls) {
@@ -89,7 +93,9 @@ export function infillHousesClause(cls) {
   const noOverlap = cls === "WATER_STYLE"
     ? "do not overlap water or green areas."
     : "do not overlap green areas.";
-  return `Edit this isometric 3D GIS map render. ${keep} In the bottom-right quadrant, populate the empty beige ground spaces between the existing cream-colored building blocks and along the gray roads with smaller, dark-outlined isometric house footprints matching the scale, spacing, and extrusion height of the dense residential clusters in the upper half. Leave narrow setbacks from the roads and existing blocks; ${noOverlap}`;
+  const house = "crisp, sharp-edged rectangular gable-roofed houses with straight dark outlines, sharply pitched eaves, distinct sunlit roof planes, sunlit and shaded side wall planes, and small recessed window dots, copying the clean architectural detail, scale, spacing, and extrusion height of the detailed houses at the very top edge of the tile (never simplified cream blobs)";
+  const rows = "align every house parallel to the adjacent gray road, arranged in neat suburban rows with narrow gaps, short driveways, and narrow setbacks from the roads and existing blocks";
+  return `Edit this isometric 3D GIS map render. ${keep} In the bottom-right quadrant, populate the empty beige ground spaces between the existing cream-colored building blocks and along the gray roads with ${house}; ${rows}; ${noOverlap}`;
 }
 
 // 2.5D prefixes/suffixes without any building noun, used on tiles with no
@@ -155,8 +161,8 @@ export const ISO3D_SURFACES = Object.freeze({
     empty: "sandy-beige open ground, calm sandy-beige roads, lush green parks, and hand-painted flat treetops",
   },
   cyberpunk: {
-    built: "2.5D rooftops with short lit side facades, dark asphalt roads (#2f3844) matching input_image_0, muted moss-green parks, and flat treetop clusters",
-    empty: "dark slate-blue open ground, dark asphalt roads (#2f3844) matching input_image_0, muted moss-green parks, and flat treetop clusters",
+    built: "sunlit 2.5D rooftops with short sunlit and shaded side facades, desaturated slate-gray roadways (#4f5a68) matching input_image_0, muted teal-green parks, flat treetop clusters, and bright cyan, amber and magenta accents restricted to rooftops, trim and window strips",
+    empty: "medium cool-gray open ground, desaturated slate-gray roadways (#4f5a68) matching input_image_0, muted teal-green parks, and flat treetop clusters",
   },
   sinosphere: {
     built: "dark-slate and glazed 2.5D rooftops with short shaded side facades, warm stone streets, grey asphalt highways matching input_image_0, and flat round top-down circular green tree canopies",
@@ -185,7 +191,7 @@ export const ISO3D_WATER_HEX = Object.freeze({
 export const ISO3D_WATER_SURFACES = Object.freeze({
   isometric: `calm uniform teal-blue open water (${ISO3D_WATER_HEX.isometric})`,
   studioghibli: `calm uniform aqua-teal open water (${ISO3D_WATER_HEX.studioghibli})`,
-  cyberpunk: `calm deep steel-teal open water (${ISO3D_WATER_HEX.cyberpunk})`,
+  cyberpunk: `calm steel-teal open water (${ISO3D_WATER_HEX.cyberpunk})`,
   sinosphere: `clear jade-teal open water (${ISO3D_WATER_HEX.sinosphere})`,
   rainforest: `calm uniform turquoise-jade open water (${ISO3D_WATER_HEX.rainforest})`,
 });

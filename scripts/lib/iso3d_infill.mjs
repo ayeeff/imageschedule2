@@ -10,11 +10,17 @@
 // g-b 8-25, excluding water pixels, green parkland, cream roofs and dark ink
 // outlines/shadows) and stamps SAME-SCALE candidate house symbols:
 //   - ink rectangle (roof size + 2*inkBandPx), offset drop shadow;
-//   - roof top painted in a style roof colour (INFILL_STYLE_ROOFS) with a
-//     darker shaded side-facade band along the bottom edge, so the added
-//     houses read as styled 2.5D houses (coloured roof + side facade + ink
-//     outline + drop shadow), never flat white boxes (first trial stamped
-//     plain white boxes and the model rendered them as blank empty boxes);
+//   - roof painted in a style roof colour (INFILL_STYLE_ROOFS) with a lighter
+//     sunlit top strip (highlightPx) and a darker eave line (eavePx);
+//   - wall band (facadePx) painted in a style wall colour (INFILL_STYLE_WALLS),
+//     split into a sunlit left wall plane and a shaded right wall plane
+//     (wallShadeScale), with small dark recessed window dots (windowPx):
+//     coloured roof, gable/eave, sunlit + shaded walls, window dots, ink
+//     outline and drop shadow - never flat white boxes or plain colour tiles;
+//   - the caller stamps at model input resolution (iso3d_batch.mjs upscales
+//     the source to INPUT_SIZE before stamping and passes scale-scaled
+//     geometry) so the crisp edges, eave line, wall planes and window dots
+//     reach input_image_0 unblurred instead of being smeared by a 2x upscale;
 //   - every stamp pixel plus an edgeMargin ring must be pure beige ground, so
 //     stamps keep narrow setbacks from roads, parks, water and existing houses;
 //   - stamps are selected closest-to-existing-houses first, separated by at
@@ -44,8 +50,23 @@ export const INFILL_STYLE_ROOFS = Object.freeze({
   rainforest: Object.freeze([[188, 100, 72], [206, 128, 86], [166, 86, 60], [214, 158, 110]]),
 });
 
+// Style wall palettes for stamped infill houses (RGB): light warm/cool wall
+// planes under the style roof so each stamped house reads as a roofed 2.5D
+// volume (coloured roof over a sunlit/shaded wall band with window dots).
+export const INFILL_STYLE_WALLS = Object.freeze({
+  studioghibli: Object.freeze([[233, 217, 176], [226, 210, 190], [220, 214, 196], [236, 222, 190]]),
+  cyberpunk: Object.freeze([[168, 180, 194], [148, 162, 178], [186, 194, 204], [136, 152, 170]]),
+  sinosphere: Object.freeze([[232, 220, 196], [214, 200, 172], [224, 214, 198], [206, 194, 172]]),
+  isometric: Object.freeze([[238, 228, 204], [226, 214, 188], [232, 220, 196], [216, 204, 180]]),
+  rainforest: Object.freeze([[236, 220, 190], [224, 202, 168], [238, 226, 200], [220, 198, 166]]),
+});
+
 export function infillRoofPalette(style) {
   return style && INFILL_STYLE_ROOFS[style] ? INFILL_STYLE_ROOFS[style] : null;
+}
+
+export function infillWallPalette(style) {
+  return style && INFILL_STYLE_WALLS[style] ? INFILL_STYLE_WALLS[style] : null;
 }
 
 export const ISO3D_INFILL_DEFAULTS = Object.freeze({
@@ -58,8 +79,15 @@ export const ISO3D_INFILL_DEFAULTS = Object.freeze({
   inkBandPx: 2,
   shadowPx: 3,
   facadePx: 2,
-  facadeScale: 0.62,
+  highlightPx: 1,
+  eavePx: 1,
+  windowPx: 1,
+  roofHighlightScale: 1.12,
+  roofHighlightAdd: 10,
+  eaveScale: 0.8,
+  wallShadeScale: 0.86,
   roofRgb: Object.freeze([246, 235, 216]),
+  wallRgb: Object.freeze([232, 222, 202]),
   inkRgb: Object.freeze([48, 44, 38]),
   roofSizes: Object.freeze([[9, 6], [10, 7], [11, 6], [8, 7], [12, 7], [9, 8], [10, 8]]),
 });
@@ -79,6 +107,8 @@ export function isInfillEligible({ cls, builtFrac = 0, forestFrac = 0 } = {}) {
 }
 
 const luma = (r, g, b) => 0.299 * r + 0.587 * g + 0.114 * b;
+const clamp8 = (v) => Math.max(0, Math.min(255, Math.round(v)));
+const shadeRgb = (c, scale, add = 0) => [clamp8(c[0] * scale + add), clamp8(c[1] * scale + add), clamp8(c[2] * scale + add)];
 
 /**
  * Pure pixel pass: stamp candidate house symbols into beige interstitial
@@ -92,6 +122,7 @@ export function stampInfillHousesRgb({
   channels: C = 3,
   style = null,
   roofColors = null,
+  wallColors = null,
   maxHouses = ISO3D_INFILL_DEFAULTS.maxHouses,
   minGap = ISO3D_INFILL_DEFAULTS.minGap,
   edgeMargin = ISO3D_INFILL_DEFAULTS.edgeMargin,
@@ -101,9 +132,17 @@ export function stampInfillHousesRgb({
   inkBandPx = ISO3D_INFILL_DEFAULTS.inkBandPx,
   shadowPx = ISO3D_INFILL_DEFAULTS.shadowPx,
   facadePx = ISO3D_INFILL_DEFAULTS.facadePx,
-  facadeScale = ISO3D_INFILL_DEFAULTS.facadeScale,
+  highlightPx = ISO3D_INFILL_DEFAULTS.highlightPx,
+  eavePx = ISO3D_INFILL_DEFAULTS.eavePx,
+  windowPx = ISO3D_INFILL_DEFAULTS.windowPx,
+  roofHighlightScale = ISO3D_INFILL_DEFAULTS.roofHighlightScale,
+  roofHighlightAdd = ISO3D_INFILL_DEFAULTS.roofHighlightAdd,
+  eaveScale = ISO3D_INFILL_DEFAULTS.eaveScale,
+  wallShadeScale = ISO3D_INFILL_DEFAULTS.wallShadeScale,
   roofRgb = ISO3D_INFILL_DEFAULTS.roofRgb,
+  wallRgb = ISO3D_INFILL_DEFAULTS.wallRgb,
   inkRgb = ISO3D_INFILL_DEFAULTS.inkRgb,
+  windowRgb = null,
   roofSizes = ISO3D_INFILL_DEFAULTS.roofSizes,
 } = {}) {
   if (!data || !W || !H) throw new Error("stampInfillHousesRgb: data/width/height required");
@@ -194,6 +233,7 @@ export function stampInfillHousesRgb({
   }
 
   const palette = roofColors && roofColors.length ? roofColors : infillRoofPalette(style);
+  const wallPalette = wallColors && wallColors.length ? wallColors : infillWallPalette(style);
   const out = Buffer.from(data);
   const paint = (x0, y0, w, h, rgb) => {
     for (let yy = y0; yy < y0 + h; yy++) {
@@ -204,6 +244,9 @@ export function stampInfillHousesRgb({
     }
   };
   const facTarget = Math.max(0, Math.round(facadePx) || 0);
+  const hiTarget = Math.max(0, Math.round(highlightPx) || 0);
+  const eaveTarget = Math.max(0, Math.round(eavePx) || 0);
+  const winTarget = Math.max(0, Math.round(windowPx) || 0);
   for (const h of houses) {
     const wI = h.rw + 2 * b, hI = h.rh + 2 * b;
     const pick = Math.abs(h.x * 31 + h.y * 17);
@@ -211,16 +254,35 @@ export function stampInfillHousesRgb({
     if (palette) roofCol = palette[pick % palette.length];
     else if (sourceRoofs.length) roofCol = sourceRoofs[pick % sourceRoofs.length];
     else roofCol = roofRgb;
+    const wallCol = wallPalette ? wallPalette[pick % wallPalette.length] : wallRgb;
     const facH = Math.max(0, Math.min(h.rh - 2, facTarget));
-    const facCol = [
-      Math.round(roofCol[0] * facadeScale),
-      Math.round(roofCol[1] * facadeScale),
-      Math.round(roofCol[2] * facadeScale),
-    ];
+    const roofH = h.rh - facH;
     if (sh > 0) paint(h.x + sh, h.y + sh, wI, hI, inkRgb);
     paint(h.x, h.y, wI, hI, inkRgb);
-    paint(h.x + b, h.y + b, h.rw, h.rh, roofCol);
-    if (facH > 0) paint(h.x + b, h.y + b + h.rh - facH, h.rw, facH, facCol);
+    paint(h.x + b, h.y + b, h.rw, roofH, roofCol);
+    // Sunlit gable plane along the top of the roof.
+    const hiH = Math.max(0, Math.min(roofH - 1, hiTarget));
+    if (hiH > 0) paint(h.x + b, h.y + b, h.rw, hiH, shadeRgb(roofCol, roofHighlightScale, roofHighlightAdd));
+    // Pitched eave shadow line along the bottom edge of the roof.
+    const eaveH = Math.max(0, Math.min(1, eaveTarget));
+    if (eaveH > 0 && roofH - hiH >= 2) paint(h.x + b, h.y + b + roofH - eaveH, h.rw, eaveH, shadeRgb(roofCol, eaveScale));
+    if (facH > 0) {
+      const wallY = h.y + b + roofH;
+      const sunW = Math.max(1, Math.min(h.rw - 1, Math.round(h.rw * 0.55)));
+      paint(h.x + b, wallY, sunW, facH, wallCol);
+      if (h.rw - sunW > 0) paint(h.x + b + sunW, wallY, h.rw - sunW, facH, shadeRgb(wallCol, wallShadeScale));
+      // Small dark recessed window dots on the wall band.
+      const winW = winTarget;
+      const winH = Math.min(winW, facH - 2);
+      if (winW > 0 && winH >= 1 && h.rw >= 8) {
+        const wy = wallY + 1 + Math.floor((facH - 2 - winH) / 2);
+        const wx1 = h.x + b + Math.max(1, Math.round(h.rw * 0.22));
+        const wx2 = h.x + b + Math.max(1, Math.round(h.rw * 0.66));
+        const winCol = windowRgb || inkRgb;
+        paint(wx1, wy, winW, winH, winCol);
+        if (wx2 + winW <= h.x + b + h.rw - 1) paint(wx2, wy, winW, winH, winCol);
+      }
+    }
   }
   return {
     data: out,
@@ -230,6 +292,8 @@ export function stampInfillHousesRgb({
       height: H,
       style: style || null,
       palette: palette ? "style" : (sourceRoofs.length ? "source" : "default"),
+      wallPalette: wallPalette ? "style" : "default",
+      detail: { highlightPx: hiTarget, eavePx: Math.min(1, eaveTarget), windowPx: winTarget },
       houses: houses.length,
       candidates: candidates.length,
       maxHouses,

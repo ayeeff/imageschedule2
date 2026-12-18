@@ -195,7 +195,7 @@ export const GLOBAL_STYLE_TOKENS = {
   studioghibli:
     "hand-drawn Studio Ghibli cel-shaded illustration, uniform 1:10000 map scale, fine-grain miniature scale matching reference, uniform dark slate-teal outlines (#1e313d), warm balanced daylight lighting, cream-white (#f5f2e1), mossy meadow-green, terracotta (#cc6b47), and sandy-beige (#d6b68b) palette",
   cyberpunk:
-    "glare-free twilight Cyberpunk pixel-art illustration, uniform 1:10000 map scale, fine-grain miniature scale matching reference, uniform dark outlines (#18212b), balanced twilight lighting, slate-blue and gunmetal (#3b4c5e, #54687a) with subtle cyan (#00e5ff), magenta (#ff3385), and amber (#ffaa2b) accents",
+    "bright overcast-daylight Cyberpunk pixel-art illustration, uniform 1:10000 map scale, fine-grain miniature scale matching reference, crisp thin outlines (#18212b), full-visibility overcast daylight with lifted open shadows and zero crushed blacks, desaturated slate-gray roadways, muted teal-green parkland, medium cool-gray ground, medium slate-blue and gunmetal (#3b4c5e, #54687a) upper surfaces with bright cyan (#00e5ff), magenta (#ff3385), and amber (#ffaa2b) accents restricted to upper surfaces, trim and window strips; preserve the overall brightness and contrast of input_image_0; do not darken the terrain or foliage",
   sinosphere:
     "bright daylight East Asian Sinosphere cel-shaded illustration, uniform 1:10000 map scale, fine-grain miniature scale matching reference, uniform dark outlines, balanced daylight lighting, dark-slate, lapis-teal, imperial-gold, warm stone, and emerald-jade palette",
   rainforest:
