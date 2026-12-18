@@ -260,39 +260,52 @@ async function sourceInfo(t) {
   const waterTruth = dryClass ? 0 : a.waterFrac;
   const waterVerified = !dryClass;
   const waterMask = dryClass ? { grid: GRID, data: new Uint8Array(GRID * GRID) } : masks.waterMask;
-  // Deterministic candidate-house infill (--infill-houses): stamp same-scale
-  // house symbols into the beige interstitial ground of the bottom-right
-  // quadrant on the image sent to FLUX (masked-edit stand-in; the endpoint
-  // takes no mask/denoise controls). ORIGINAL srcBuf still feeds pairs, water
-  // composite and the gate masks.
+  // Candidate-house infill eligibility (--infill-houses). The stamp itself is
+  // built per style below so stamped roofs carry the style roof palette.
   const infillEligible = isInfillEligible({ cls, builtFrac: a.structureFrac, forestFrac: a.forestFrac });
-  let infill = { applied: false, eligible: infillEligible, maxHouses: INFILL_HOUSES ? INFILL_MAX : 0, houses: 0 };
-  let modelSrcBuf = srcBuf;
-  let infilledPath = null;
-  if (INFILL_HOUSES && infillEligible) {
-    const inf = await stampInfillHouses({ srcBuf, maxHouses: INFILL_MAX });
-    infill = { ...inf.stats, eligible: true };
-    if (inf.stats.applied) {
-      modelSrcBuf = inf.buf;
-      const infDir = path.join(OUT, "infilled", "z" + t.z);
-      fs.mkdirSync(infDir, { recursive: true });
-      infilledPath = path.join(infDir, `${t.x}_${t.y}.png`);
-      fs.writeFileSync(infilledPath, inf.buf);
-    }
-  }
-  const inputJpeg = await sharp(modelSrcBuf)
+  const inputJpeg = await sharp(srcBuf)
     .resize(INPUT_SIZE, INPUT_SIZE, { fit: "fill", kernel: sharp.kernel.lanczos3 })
     .jpeg({ quality: 95, chromaSubsampling: "4:4:4" })
     .toBuffer();
-  const info = { srcBuf, rgb, a, masks: { ...masks, waterMask }, cls, routedClass, waterTruth, waterVerified, infill: { ...infill, inputPath: infilledPath }, inputJpeg };
+  const info = { srcBuf, rgb, a, masks: { ...masks, waterMask }, cls, routedClass, waterTruth, waterVerified, infillEligible, inputJpeg };
   sourceCache.set(t.srcPath, info);
   return info;
+}
+
+// Deterministic candidate-house infill (--infill-houses), cached per tile x
+// style: stamp same-scale, style-coloured candidate house symbols into the
+// beige interstitial ground of the bottom-right quadrant on the image sent to
+// FLUX (masked-edit stand-in; the endpoint takes no mask/denoise controls).
+// ORIGINAL srcBuf still feeds pairs, water composite and the gate masks.
+const infillCache = new Map();
+async function infillInput(si, tile, style) {
+  const base = { applied: false, eligible: si.infillEligible, maxHouses: INFILL_HOUSES ? INFILL_MAX : 0, houses: 0, style };
+  if (!INFILL_HOUSES || !si.infillEligible) return { inputJpeg: si.inputJpeg, infill: base };
+  const key = tile.srcPath + ":" + style;
+  if (infillCache.has(key)) return infillCache.get(key);
+  const inf = await stampInfillHouses({ srcBuf: si.srcBuf, style, maxHouses: INFILL_MAX });
+  let inputJpeg = si.inputJpeg;
+  let infilledPath = null;
+  if (inf.stats.applied) {
+    const infDir = path.join(OUT, "infilled", "z" + tile.z);
+    fs.mkdirSync(infDir, { recursive: true });
+    infilledPath = path.join(infDir, `${tile.x}_${tile.y}-${style}.png`);
+    fs.writeFileSync(infilledPath, inf.buf);
+    inputJpeg = await sharp(inf.buf)
+      .resize(INPUT_SIZE, INPUT_SIZE, { fit: "fill", kernel: sharp.kernel.lanczos3 })
+      .jpeg({ quality: 95, chromaSubsampling: "4:4:4" })
+      .toBuffer();
+  }
+  const entry = { inputJpeg, infill: { ...inf.stats, eligible: true, maxHouses: INFILL_MAX, inputPath: infilledPath } };
+  infillCache.set(key, entry);
+  return entry;
 }
 
 let calls = 0;
 for (const task of tasks) {
   const { tile, style } = task;
   const si = await sourceInfo(tile);
+  const { inputJpeg: modelInputJpeg, infill } = await infillInput(si, tile, style);
   const pct = Math.round(si.waterTruth * 100);
   const built = buildIso3dPrompt({
     style,
@@ -321,11 +334,11 @@ for (const task of tasks) {
       structureFrac: +si.a.structureFrac.toFixed(4),
       blockGrid: GRID,
     },
-    infill: si.infill,
+    infill,
     prompt: built.prompt,
   };
   if (DRY_RUN) {
-    console.log(`[dry] ${tile.label} ${style} class=${si.cls}${tile.forcedClass ? '(forced)' : ''} ref=${refChoice.refName} built=${built.hasBuilt} waterTruth=${si.waterTruth.toFixed(3)} forest=${si.a.forestFrac.toFixed(3)} struct=${si.a.structureFrac.toFixed(3)} infill=${si.infill.applied ? si.infill.houses + "houses" : "off"}`);
+    console.log(`[dry] ${tile.label} ${style} class=${si.cls}${tile.forcedClass ? '(forced)' : ''} ref=${refChoice.refName} built=${built.hasBuilt} waterTruth=${si.waterTruth.toFixed(3)} forest=${si.a.forestFrac.toFixed(3)} struct=${si.a.structureFrac.toFixed(3)} infill=${infill.applied ? infill.houses + "houses" : "off"}`);
     report.results.push({ ...baseRec, dryRun: true });
     continue;
   }
@@ -334,7 +347,7 @@ for (const task of tasks) {
   try {
     const outBuf = await callFlux({
       prompt: built.prompt,
-      inputBuf: si.inputJpeg,
+      inputBuf: modelInputJpeg,
       inputName: tile.label.replace(/\//g, "-") + "-iso3d.jpg",
       refBuf: ref.buf,
       refName: ref.name,

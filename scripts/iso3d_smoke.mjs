@@ -61,6 +61,7 @@ import { compositeIso3dWaterRgb } from "./lib/iso3d_water_composite.mjs";
 import {
   ISO3D_INFILL_DEFAULTS,
   isInfillEligible,
+  infillRoofPalette,
   stampInfillHousesRgb,
 } from "./lib/iso3d_infill.mjs";
 import {
@@ -867,7 +868,7 @@ for (const style of ISO3D_STYLES) {
 }
 check("infill houses: WATER_STYLE clause names water, LAND clause omits it", /\bwater\b/i.test(infillHousesClause("WATER_STYLE")) && !/\bwater\b/i.test(infillHousesClause("LAND")));
 check("infill houses: clause anchors scale on upper-half dense clusters", /matching the scale, spacing, and extrusion height of the dense residential clusters in the upper half/i.test(infillHousesClause("LAND")));
-
+check("infill houses: style roof palettes cover all 5 styles", ISO3D_STYLES.every((s) => Array.isArray(infillRoofPalette(s)) && infillRoofPalette(s).length >= 4) && infillRoofPalette("unknown") === null);
 // ---------------------------------------------------------------------------
 // Deterministic candidate-house infill (bottom-right beige interstitial stamps)
 // ---------------------------------------------------------------------------
@@ -888,8 +889,12 @@ check("infill houses: every stamp sits inside the bottom-right quadrant", infRes
 const infAt = (x, y) => [infRes.data[(y * infW + x) * 3], infRes.data[(y * infW + x) * 3 + 1], infRes.data[(y * infW + x) * 3 + 2]];
 const infEq = (a, b) => a[0] === b[0] && a[1] === b[1] && a[2] === b[2];
 check("infill houses: water, green and road pixels untouched", infEq(infAt(10, 10), [136, 168, 184]) && infEq(infAt(70, 10), [168, 184, 120]) && infEq(infAt(41, 34), [136, 152, 152]), JSON.stringify([infAt(10, 10), infAt(70, 10), infAt(41, 34)]));
-let infRoof = 0; for (let i = 0; i < infRes.data.length; i += 3) if (infRes.data[i] === ISO3D_INFILL_DEFAULTS.roofRgb[0] && infRes.data[i + 1] === ISO3D_INFILL_DEFAULTS.roofRgb[1] && infRes.data[i + 2] === ISO3D_INFILL_DEFAULTS.roofRgb[2]) infRoof++;
-check("infill houses: stamped roofs painted with roof colour", infRoof >= infRes.stats.houses * 16, String(infRoof));
+let infRoof = 0; for (let i = 0; i < infRes.data.length; i += 3) if (infRes.data[i] === 248 && infRes.data[i + 1] === 232 && infRes.data[i + 2] === 216) infRoof++;
+check("infill houses: stamped roofs reuse the tile's existing roof colour", infRoof >= 8 + infRes.stats.houses * 16, String(infRoof));
+const infStyle = stampInfillHousesRgb({ data: infBuf, width: infW, height: infH, style: "rainforest", maxHouses: 2, edgeMargin: 1, searchStep: 2, nearBuiltMaxDist: 200, maxAddedFrac: 0.5 });
+const infPal = infillRoofPalette("rainforest");
+let infStylePx = 0; for (let i = 0; i < infStyle.data.length; i += 3) { for (const c of infPal) if (infStyle.data[i] === c[0] && infStyle.data[i + 1] === c[1] && infStyle.data[i + 2] === c[2]) { infStylePx++; break; } }
+check("infill houses: style stamp draws style roof palette with shaded facade", infStyle.stats.palette === "style" && infStyle.stats.style === "rainforest" && infStyle.stats.applied === true && infStylePx >= infStyle.stats.houses * 16, JSON.stringify({ houses: infStyle.stats.houses, infStylePx }));
 const infCap = stampInfillHousesRgb({ data: infBuf, width: infW, height: infH, maxHouses: 5, edgeMargin: 1, searchStep: 2, nearBuiltMaxDist: 200, maxAddedFrac: 0.0001 });
 check("infill houses: maxAddedFrac cap skips stamps", infCap.stats.applied === false && infCap.stats.houses === 0, JSON.stringify(infCap.stats));
 const infEmpty = Buffer.alloc(infW * infH * 3);
