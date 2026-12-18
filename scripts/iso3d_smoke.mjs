@@ -63,6 +63,7 @@ import {
   isInfillEligible,
   infillRoofPalette,
   infillWallPalette,
+  infillGroundColor,
   stampInfillHousesRgb,
 } from "./lib/iso3d_infill.mjs";
 import {
@@ -137,6 +138,7 @@ const cybCoast = buildIso3dPrompt({ style: "cyberpunk", promptClass: "WATER_STYL
 check("cyberpunk daylight: coastal infill prompt audits ok with bright wording", cybCoast.ok === true && cybCoast.prompt.includes("bright overcast-daylight Cyberpunk") && cybCoast.prompt.includes("calm steel-teal open water (#1c9aa6)"), cybCoast.audit.failures.join(","));
 const cybWater = buildIso3dPrompt({ style: "cyberpunk", promptClass: "WATER_ONLY", waterFrac: 0.8 });
 check("cyberpunk daylight: heavy-water prompt keeps bright token and audits ok", cybWater.ok === true && cybWater.prompt.includes("bright overcast-daylight Cyberpunk"), cybWater.audit.failures.join(","));
+check("cyberpunk daylight: prompts demand cool-gray ground across the frame with no beige/tan terrain", cybLand.prompt.includes("medium cool-gray ground across the whole frame with no beige or tan terrain") && cybLand.prompt.includes("over medium cool-gray open ground matching the restyled upper districts (no beige or tan terrain)") && cybCoast.prompt.includes("Restyle all open ground in the bottom-right quadrant to the same medium cool slate-gray ground as the restyled upper districts"), cybCoast.audit.failures.join(","));
 
 // ---------------------------------------------------------------------------
 // Routing ladder
@@ -884,6 +886,9 @@ for (const style of ISO3D_STYLES) {
 }
 check("infill houses: WATER_STYLE clause names water, LAND clause omits it", /\bwater\b/i.test(infillHousesClause("WATER_STYLE")) && !/\bwater\b/i.test(infillHousesClause("LAND")));
 check("infill houses: clause specifies crisp gable-roof/wall geometry, top-edge detail anchor and road-aligned rows", ["sharp-edged rectangular gable-roofed houses", "sharply pitched eaves", "distinct sunlit roof planes", "sunlit and shaded side wall planes", "small recessed window dots", "straight dark outlines", "very top edge of the tile", "never simplified cream blobs", "parallel to the adjacent gray road", "neat suburban rows", "short driveways"].every((s) => infillHousesClause("LAND").includes(s) && infillHousesClause("WATER_STYLE").includes(s)));
+check("infill houses: clause no longer anchors raw beige/cream base-map colours", !infillHousesClause("LAND").includes("empty beige ground spaces") && !infillHousesClause("LAND").includes("cream-colored building blocks") && INFILL_HOUSES_REQUIRED.test(infillHousesClause("LAND")) && infillHousesClause("LAND").includes("empty interstitial ground lots"));
+check("infill houses: cyberpunk clause overrides lower ground albedo", infillHousesClause("WATER_STYLE", "cyberpunk").includes("medium cool slate-gray ground") && infillHousesClause("LAND", "cyberpunk").includes("no beige, tan, cream, or warm yellow ground") && !infillHousesClause("LAND", "studioghibli").includes("slate-gray"));
+check("infill houses: style ground override only for cyberpunk", infillGroundColor("cyberpunk") && infillGroundColor("cyberpunk").join(",") === "154,163,174" && infillGroundColor("studioghibli") === null && infillGroundColor("unknown") === null);
 check("infill houses: style roof palettes cover all 5 styles", ISO3D_STYLES.every((s) => Array.isArray(infillRoofPalette(s)) && infillRoofPalette(s).length >= 4) && infillRoofPalette("unknown") === null);
 check("infill houses: style wall palettes cover all 5 styles", ISO3D_STYLES.every((s) => Array.isArray(infillWallPalette(s)) && infillWallPalette(s).length >= 4 && infillWallPalette(s).every((c) => c.length === 3 && c.every((v) => v >= 0 && v <= 255))) && infillWallPalette("unknown") === null);
 // ---------------------------------------------------------------------------
@@ -915,6 +920,11 @@ check("infill houses: style stamp draws style roof palette with shaded facade", 
 const infWallPal = infillWallPalette("rainforest");
 let infWallPx = 0; for (let i = 0; i < infStyle.data.length; i += 3) { for (const c of infWallPal) if (infStyle.data[i] === c[0] && infStyle.data[i + 1] === c[1] && infStyle.data[i + 2] === c[2]) { infWallPx++; break; } }
 check("infill houses: style stamp draws style wall palette", infStyle.stats.wallPalette === "style" && infWallPx >= infStyle.stats.houses * 4, JSON.stringify({ houses: infStyle.stats.houses, infWallPx }));
+const infGround = infillGroundColor("cyberpunk");
+const infGRes = stampInfillHousesRgb({ data: infBuf, width: infW, height: infH, style: "cyberpunk", maxHouses: 2, edgeMargin: 1, searchStep: 2, nearBuiltMaxDist: 200, maxAddedFrac: 0.5, groundRgb: infGround });
+let infGroundPx = 0; for (let i = 0; i < infGRes.data.length; i += 3) if (infGRes.data[i] === infGround[0] && infGRes.data[i + 1] === infGround[1] && infGRes.data[i + 2] === infGround[2]) infGroundPx++;
+const infGAt = (x, y) => [infGRes.data[(y * infW + x) * 3], infGRes.data[(y * infW + x) * 3 + 1], infGRes.data[(y * infW + x) * 3 + 2]];
+check("infill houses: ground override repaints beige ground to style grey but leaves water/green/road intact", infGRes.stats.ground === "style" && infGRes.stats.applied === true && infGRes.stats.groundPx >= infGroundPx && infGroundPx >= 100 && infEq(infGAt(10, 10), [136, 168, 184]) && infEq(infGAt(70, 10), [168, 184, 120]) && infEq(infGAt(41, 34), [136, 152, 152]) && infEq(infGAt(35, 55), infGround), JSON.stringify({ groundPx: infGroundPx, stats: infGRes.stats.groundPx, at35: infGAt(35, 55) }));
 const infDetail = stampInfillHousesRgb({ data: infBuf, width: infW, height: infH, maxHouses: 2, edgeMargin: 1, searchStep: 2, nearBuiltMaxDist: 200, maxAddedFrac: 0.5, roofSizes: [[9, 7], [8, 7]], inkBandPx: 2, shadowPx: 3, facadePx: 3, highlightPx: 2, eavePx: 1, windowPx: 2, roofColors: [[100, 100, 100]], wallColors: [[200, 200, 200]], inkRgb: [48, 44, 38], windowRgb: [130, 20, 20] });
 const cntRgb = (buf, c) => { let n = 0; for (let i = 0; i < buf.length; i += 3) if (buf[i] === c[0] && buf[i + 1] === c[1] && buf[i + 2] === c[2]) n++; return n; };
 check("infill houses: stamp paints roof highlight, eave line, sunlit + shaded wall planes and window dots", infDetail.stats.applied === true && infDetail.stats.detail && infDetail.stats.detail.highlightPx === 2 && infDetail.stats.detail.windowPx === 2 && cntRgb(infDetail.data, [122, 122, 122]) > 0 && cntRgb(infDetail.data, [80, 80, 80]) > 0 && cntRgb(infDetail.data, [200, 200, 200]) > 0 && cntRgb(infDetail.data, [172, 172, 172]) > 0 && cntRgb(infDetail.data, [130, 20, 20]) > 0, JSON.stringify({ hi: cntRgb(infDetail.data, [122, 122, 122]), eave: cntRgb(infDetail.data, [80, 80, 80]), wall: cntRgb(infDetail.data, [200, 200, 200]), wallShade: cntRgb(infDetail.data, [172, 172, 172]), win: cntRgb(infDetail.data, [130, 20, 20]) }));

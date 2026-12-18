@@ -58,6 +58,7 @@ import { iso3dSwatchName, renderIso3dSwatch } from "./lib/iso3d_swatches.mjs";
 import {
   stampInfillHouses,
   isInfillEligible,
+  infillGroundColor,
   ISO3D_INFILL_DEFAULTS,
 } from "./lib/iso3d_infill.mjs";
 
@@ -311,6 +312,7 @@ async function infillInput(si, tile, style) {
     eavePx: S(D.eavePx),
     windowPx: S(D.windowPx),
     roofSizes: D.roofSizes.map(([w, h]) => [S(w), S(h)]),
+    groundRgb: infillGroundColor(style),
   });
   let inputJpeg = si.inputJpeg;
   let infilledPath = null;

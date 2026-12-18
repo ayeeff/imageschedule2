@@ -84,9 +84,9 @@ export const PARK_TREE_CLAUSE =
 // a generic "add houses" instruction that produced rounded blurry blobs. The
 // LAND variant omits water words so the dry-tile W5 noun audit stays clean;
 // WATER_STYLE keeps the full text.
-export const INFILL_HOUSES_REQUIRED = /In the bottom-right quadrant, populate the empty beige ground spaces/i;
+export const INFILL_HOUSES_REQUIRED = /In the bottom-right quadrant, populate the empty interstitial ground lots/i;
 
-export function infillHousesClause(cls) {
+export function infillHousesClause(cls, style = null) {
   const keep = cls === "WATER_STYLE"
     ? "Keep the water, green parkland polygons, road network, camera angle, lighting, and dark-outlined stylized shading unchanged."
     : "Keep the green parkland polygons, road network, camera angle, lighting, and dark-outlined stylized shading unchanged.";
@@ -95,7 +95,14 @@ export function infillHousesClause(cls) {
     : "do not overlap green areas.";
   const house = "crisp, sharp-edged rectangular gable-roofed houses with straight dark outlines, sharply pitched eaves, distinct sunlit roof planes, sunlit and shaded side wall planes, and small recessed window dots, copying the clean architectural detail, scale, spacing, and extrusion height of the detailed houses at the very top edge of the tile (never simplified cream blobs)";
   const rows = "align every house parallel to the adjacent gray road, arranged in neat suburban rows with narrow gaps, short driveways, and narrow setbacks from the roads and existing blocks";
-  return `Edit this isometric 3D GIS map render. ${keep} In the bottom-right quadrant, populate the empty beige ground spaces between the existing cream-colored building blocks and along the gray roads with ${house}; ${rows}; ${noOverlap}`;
+  // Style ground-albedo override: the literal "beige ground" / "cream blocks"
+  // wording anchored the base-map beige in the edited quadrant, so the
+  // cyberpunk column kept warm beige lower ground while the upper districts
+  // became cool slate-gray. Cyberpunk now states the ground colour explicitly.
+  const ground = style === "cyberpunk"
+    ? " Restyle all open ground in the bottom-right quadrant to the same medium cool slate-gray ground as the restyled upper districts \u2014 no beige, tan, cream, or warm yellow ground left anywhere around the new houses."
+    : "";
+  return `Edit this isometric 3D GIS map render. ${keep} In the bottom-right quadrant, populate the empty interstitial ground lots between the existing building blocks and along the gray roads with ${house}; ${rows};${ground} ${noOverlap}`;
 }
 
 // 2.5D prefixes/suffixes without any building noun, used on tiles with no
@@ -161,7 +168,7 @@ export const ISO3D_SURFACES = Object.freeze({
     empty: "sandy-beige open ground, calm sandy-beige roads, lush green parks, and hand-painted flat treetops",
   },
   cyberpunk: {
-    built: "sunlit 2.5D rooftops with short sunlit and shaded side facades, desaturated slate-gray roadways (#4f5a68) matching input_image_0, muted teal-green parks, flat treetop clusters, and bright cyan, amber and magenta accents restricted to rooftops, trim and window strips",
+    built: "sunlit 2.5D rooftops with short sunlit and shaded side facades over medium cool-gray open ground matching the restyled upper districts (no beige or tan terrain), desaturated slate-gray roadways (#4f5a68) matching input_image_0, muted teal-green parks, flat treetop clusters, and bright cyan, amber and magenta accents restricted to rooftops, trim and window strips",
     empty: "medium cool-gray open ground, desaturated slate-gray roadways (#4f5a68) matching input_image_0, muted teal-green parks, and flat treetop clusters",
   },
   sinosphere: {
@@ -326,7 +333,7 @@ export function buildIso3dPrompt({
     ? " " + denseBuiltClause(builtPct)
     : "";
   const infillHouses = hasBuilt && built >= SPARSE_BUILT_MAX_FRAC && built < DENSE_BUILT_MIN_FRAC
-    ? " " + infillHousesClause(cls)
+    ? " " + infillHousesClause(cls, style)
     : "";
   const greenCover = Math.max(0, Number(forestFrac) || 0);
   const parkTrees = greenCover >= PARK_TREE_MIN_COVER

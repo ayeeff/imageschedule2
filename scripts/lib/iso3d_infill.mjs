@@ -21,6 +21,10 @@
 //     the source to INPUT_SIZE before stamping and passes scale-scaled
 //     geometry) so the crisp edges, eave line, wall planes and window dots
 //     reach input_image_0 unblurred instead of being smeared by a 2x upscale;
+//   - optional groundRgb (INFILL_STYLE_GROUNDS, cyberpunk): the detected beige
+//     interstitial ground is repainted to the style ground colour in
+//     input_image_0 so the model stops carrying the raw base-map beige into
+//     the cyberpunk render's lower quadrants (the gate still reads srcBuf);
 //   - every stamp pixel plus an edgeMargin ring must be pure beige ground, so
 //     stamps keep narrow setbacks from roads, parks, water and existing houses;
 //   - stamps are selected closest-to-existing-houses first, separated by at
@@ -67,6 +71,20 @@ export function infillRoofPalette(style) {
 
 export function infillWallPalette(style) {
   return style && INFILL_STYLE_WALLS[style] ? INFILL_STYLE_WALLS[style] : null;
+}
+
+// Style ground albedo override for the stamped input (RGB). Cyberpunk is the
+// only style whose rendered ground is cool gray (#9aa3ae): the model restyled
+// the upper districts but kept the base-map beige in the lower half/bottom-right
+// quadrant, so the beige ground pixels in input_image_0 are repainted to the
+// style ground colour before stamping (the gate still reads the original
+// source tile). Other styles have warm/cream ground matching the base map.
+export const INFILL_STYLE_GROUNDS = Object.freeze({
+  cyberpunk: Object.freeze([154, 163, 174]),
+});
+
+export function infillGroundColor(style) {
+  return style && INFILL_STYLE_GROUNDS[style] ? INFILL_STYLE_GROUNDS[style] : null;
 }
 
 export const ISO3D_INFILL_DEFAULTS = Object.freeze({
@@ -143,6 +161,7 @@ export function stampInfillHousesRgb({
   wallRgb = ISO3D_INFILL_DEFAULTS.wallRgb,
   inkRgb = ISO3D_INFILL_DEFAULTS.inkRgb,
   windowRgb = null,
+  groundRgb = null,
   roofSizes = ISO3D_INFILL_DEFAULTS.roofSizes,
 } = {}) {
   if (!data || !W || !H) throw new Error("stampInfillHousesRgb: data/width/height required");
@@ -243,6 +262,17 @@ export function stampInfillHousesRgb({
       }
     }
   };
+  // Optional ground albedo override: repaint the detected beige interstitial
+  // ground (buildable mask: excludes water, green, cream roofs and dark ink)
+  // to the style ground colour before the houses go on top.
+  let groundPx = 0;
+  if (groundRgb) {
+    for (let p = 0, i = 0; p < N; p++, i += C) {
+      if (!buildable[p]) continue;
+      out[i] = groundRgb[0]; out[i + 1] = groundRgb[1]; out[i + 2] = groundRgb[2];
+      groundPx++;
+    }
+  }
   const facTarget = Math.max(0, Math.round(facadePx) || 0);
   const hiTarget = Math.max(0, Math.round(highlightPx) || 0);
   const eaveTarget = Math.max(0, Math.round(eavePx) || 0);
@@ -293,6 +323,8 @@ export function stampInfillHousesRgb({
       style: style || null,
       palette: palette ? "style" : (sourceRoofs.length ? "source" : "default"),
       wallPalette: wallPalette ? "style" : "default",
+      ground: groundRgb ? "style" : "off",
+      groundPx,
       detail: { highlightPx: hiTarget, eavePx: Math.min(1, eaveTarget), windowPx: winTarget },
       houses: houses.length,
       candidates: candidates.length,
