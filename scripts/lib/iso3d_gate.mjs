@@ -137,9 +137,10 @@ export function pixelIsIso3dWater(r, g, b) {
 // 15-tile flat2d batch and re-measured on the 50-call iso3d batch (5 styles x
 // 10 tiles) by splitting render pixels inside the source water mask from
 // palette noise outside it:
-//   studioghibli  the model paints pale mint-green water (192,224,192 h120
-//                 s0.14 l211), so hue opens down to 112 and the blue-over-red
-//                 floor is dropped; green parks sit below hue 112.
+//   studioghibli  water #5fc4b0 (h168 s0.52 l164): hue 150-185 and sat >= 0.30
+//                 separate it from the slate-teal roofs #739a94 (h171 s0.25
+//                 l142) and #405858, and from pale mint-green open fields the
+//                 model used to paint when the water tone was pale mint.
 //   sinosphere    the model paints the bay steel-blue (128,160,176 h200 s0.27
 //                 l152), so hue extends to 205 with luma >= 130, which still
 //                 rejects blue-grey roofs #43535c (l79) / #54666f (l98).
@@ -147,17 +148,18 @@ export function pixelIsIso3dWater(r, g, b) {
 //                 blue-grey roofs #829ba2 (h193) / #6f858c (h194) / #819098
 //   rainforest    water #66b09b (h163 s0.42 l152) / #89cbc3 (h172 s0.32 l185);
 //                 foliage #608d71 (h143 l124)
-//   cyberpunk     water #1c9aa6 (h185 s0.83 l118) separates from navy /
-//                 blue-grey roofs (#154158 h201 l54, #29526f h205 l76) by
-//                 hue <= 194 and luma >= 70; on the saved renders dry tiles
-//                 read 0.006-0.032 water instead of 0.27-0.67 under the
-//                 shared classifier.
+//   cyberpunk     water #1c9aa6 (h185 s0.83 l118) renders teal around
+//                 (96,160,160 h180 s0.40 l141); hue 172-194, sat >= 0.28 and
+//                 luma >= 85 separate it from navy / blue-grey roofs
+//                 (#154158 h201 l54, #29526f h205 l76) and dark teal shadows
+//                 (48,64,64 l59). On the 50-call v2 renders dry tiles read
+//                 0.000-0.013 water and the 56%-water tile reads 0.523.
 export const ISO3D_WATER_ENVELOPES = Object.freeze({
-  studioghibli: Object.freeze({ hue: [112, 174], sat: [0.08, 0.60], luma: [150, 245], minGreenOverRed: 8 }),
+  studioghibli: Object.freeze({ hue: [150, 185], sat: [0.30, 0.75], luma: [135, 240] }),
   sinosphere: Object.freeze({ hue: [140, 205], sat: [0.15, 1], luma: [130, 205] }),
   isometric: Object.freeze({ hue: [158, 192], sat: [0.18, 1], luma: [110, 218] }),
   rainforest: Object.freeze({ hue: [148, 188], sat: [0.20, 1], luma: [105, 228] }),
-  cyberpunk: Object.freeze({ hue: [176, 194], sat: [0.40, 1], luma: [70, 170] }),
+  cyberpunk: Object.freeze({ hue: [172, 194], sat: [0.28, 1], luma: [85, 170] }),
 });
 
 /**
@@ -246,7 +248,10 @@ export function analyzeIso3dRgb(rgb, {
     // this, a pure-water flat source tile measured structureFrac 0.73.
     const waterShare = pxByBlock[i] ? waterByBlock[i] / pxByBlock[i] : 0;
     const blockWater = kinds[i] === KIND_WATER || waterShare >= 0.30;
-    const blockGreen = !blockWater && mg >= mr + 5 && mg >= mb + 3;
+    // Green must dominate blue clearly: a cyberpunk roof block of blue-grey
+    // buildings over moss-green ground averages mg-mb of 10-20 and was being
+    // discarded as canopy (16310_10919: 160 textured blocks, 71 counted).
+    const blockGreen = !blockWater && mg >= mr + 5 && mg >= mb + 12;
     if (!blockWater && !blockGreen && cv >= RENDER_FOREST_CV_MIN) {
       structureFlags[i] = 1;
       structureBlocks++;
@@ -480,7 +485,7 @@ export function buildIso3dSourceMasks(rgb, G = 16) {
     const mr = blocks.data[o], mg = blocks.data[o + 1], mb = blocks.data[o + 2];
     const cv = blocks.data[o + 4];
     const blockWater = kinds[i] === KIND_WATER;
-    const blockGreen = !blockWater && mg >= mr + 5 && mg >= mb + 3;
+    const blockGreen = !blockWater && mg >= mr + 5 && mg >= mb + 12;
     if (!blockWater && !blockGreen && cv >= RENDER_FOREST_CV_MIN) builtData[i] = 255;
   }
   return {

@@ -72,7 +72,7 @@ const FOREST_PALETTE = Object.freeze({
 // 7 extra water tones per style; ISO3D_WATER_HEX[style] is prepended, so the
 // water card always shows the exact water colour the prompt names.
 const WATER_PALETTE = Object.freeze({
-  studioghibli: ["#a8d5c4", "#c3e9d1", "#eef8ee", "#7fc0af", "#d8efe4", "#6ab5a6", "#b5e0d2"],
+  studioghibli: ["#7fd0bf", "#a8dfd2", "#dff4ee", "#4ba99a", "#c7ebe3", "#5fc4b0", "#93d8c9"],
   cyberpunk: ["#2bb3bd", "#66d6d9", "#0f6f7c", "#143f4f", "#45c4cc", "#7fe0e2", "#1a5566"],
   sinosphere: ["#7eb39c", "#82baa9", "#b6d6c4", "#5d8f84", "#d2e8db", "#4a7f73", "#a4cdb9"],
   isometric: ["#6ba5a5", "#7cb4b5", "#a7d8d5", "#2f7f8a", "#dff3f2", "#4f97a3", "#8fc4c6"],

@@ -77,8 +77,10 @@ const STYLES = STYLES_ARG === "all"
 const INPUT_SIZE = parseInt(arg("input-size", "1024"), 10);
 const OUT_SIZE = parseInt(arg("out-size", "1024"), 10);
 const MAX_CALLS = parseInt(arg("max-calls", "25"), 10);
+const GUIDANCE = parseFloat(arg("guidance", "1.0"));
+if (!Number.isFinite(GUIDANCE)) { console.error("bad --guidance: " + arg("guidance", "")); process.exit(2); }
 if (argv.includes("--help") || argv.includes("-h")) {
-  console.log("usage: node scripts/iso3d_batch.mjs --tiles <z<z>/<x>_<y>.png[::CLASS],...> --out <dir> [--styles all|a,b] [--input-size 1024] [--out-size 1024] [--dry-run] [--max-calls 25]");
+  console.log("usage: node scripts/iso3d_batch.mjs --tiles <z<z>/<x>_<y>.png[::CLASS],...> --out <dir> [--styles all|a,b] [--input-size 1024] [--out-size 1024] [--guidance 1.0] [--dry-run] [--max-calls 25]");
   process.exit(0);
 }
 
@@ -109,7 +111,7 @@ async function swatchBuf(style, kind) {
   return entry;
 }
 
-async function callFlux({ prompt, inputBuf, inputName, refBuf, refName }) {
+async function callFlux({ prompt, inputBuf, inputName, refBuf, refName, guidance = 1.0 }) {
   let lastErr = "";
   for (let attempt = 1; attempt <= 6; attempt++) {
     const form = new FormData();
@@ -119,7 +121,7 @@ async function callFlux({ prompt, inputBuf, inputName, refBuf, refName }) {
     form.append("input_image_1", new Blob([refBuf], { type: refMime }), refName);
     form.append("width", String(OUT_SIZE));
     form.append("height", String(OUT_SIZE));
-    form.append("guidance", "1.0");
+    form.append("guidance", String(guidance));
     form.append("steps", "4");
     form.append("seed", "42");
     let res;
@@ -182,7 +184,7 @@ if (!DRY_RUN && (!ACCOUNT_ID || !API_TOKEN)) {
 
 fs.mkdirSync(OUT, { recursive: true });
 const REPORT = path.join(OUT, "report.json");
-let report = { startedAt: new Date().toISOString(), model: MODEL, inputSize: INPUT_SIZE, outSize: OUT_SIZE, results: [] };
+let report = { startedAt: new Date().toISOString(), model: MODEL, inputSize: INPUT_SIZE, outSize: OUT_SIZE, guidance: GUIDANCE, results: [] };
 if (fs.existsSync(REPORT)) {
   try {
     const prev = JSON.parse(fs.readFileSync(REPORT, "utf8"));
@@ -242,7 +244,7 @@ for (const task of tasks) {
     refPath: "swatch://" + style + "/" + refKind,
   };
   const baseRec = {
-    tile: tile.label, z: tile.z, x: tile.x, y: tile.y, srcPath: tile.srcPath, style,
+    tile: tile.label, z: tile.z, x: tile.x, y: tile.y, srcPath: tile.srcPath, style, guidance: GUIDANCE,
     promptClass: si.cls, routedClass: si.routedClass, forcedClass: tile.forcedClass,
     refName: refChoice.refName, refKind: refChoice.refKind, refPath: refChoice.refPath,
     hasBuilt: built.hasBuilt, hasWater: built.hasWater, waterTruth: +si.waterTruth.toFixed(4),
@@ -268,6 +270,7 @@ for (const task of tasks) {
       inputName: tile.label.replace(/\//g, "-") + "-iso3d.jpg",
       refBuf: ref.buf,
       refName: ref.name,
+      guidance: GUIDANCE,
     });
     calls++;
     const meta = await sharp(outBuf).metadata();

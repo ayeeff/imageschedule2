@@ -47,6 +47,10 @@ export const ISO3D_CLASSES = Object.freeze(["LAND", "FOREST", "WATER_STYLE", "WA
 // Building footprint share below which a tile is treated as having no buildings.
 export const ISO3D_BUILT_MIN_FRAC = 0.02;
 
+// Built share below which a built tile is "sparse": its prompt carries the
+// sparse-ground clause (only ~X% built, no invented city on the open rest).
+export const SPARSE_BUILT_MAX_FRAC = 0.3;
+
 // 2.5D prefixes/suffixes without any building noun, used on tiles with no
 // building footprint (sparse LAND, FOREST) and on open water. Keeping them
 // noun-free is what makes S3-built-noun-without-footprint enforceable.
@@ -127,9 +131,11 @@ export const ISO3D_SURFACES = Object.freeze({
 // (lib/iso3d_swatches.mjs) and the gate's per-style water envelopes. Cyberpunk
 // uses a brighter cyan-teal (#1c9aa6, hue ~185) so the water tone separates
 // from the navy-blue roofs (#154158 / #29526f, hue ~200-205) in the envelope.
+// Studioghibli uses a saturated aqua-teal (#5fc4b0, hue ~168 s0.52) instead of
+// pale mint, which the model also used for dry open fields on coastal tiles.
 export const ISO3D_WATER_HEX = Object.freeze({
   isometric: "#60b3c3",
-  studioghibli: "#9fd3c1",
+  studioghibli: "#5fc4b0",
   cyberpunk: "#1c9aa6",
   sinosphere: "#7faa92",
   rainforest: "#67a792",
@@ -137,7 +143,7 @@ export const ISO3D_WATER_HEX = Object.freeze({
 
 export const ISO3D_WATER_SURFACES = Object.freeze({
   isometric: `calm uniform teal-blue open water (${ISO3D_WATER_HEX.isometric})`,
-  studioghibli: `calm uniform pale mint-teal open water (${ISO3D_WATER_HEX.studioghibli})`,
+  studioghibli: `calm uniform aqua-teal open water (${ISO3D_WATER_HEX.studioghibli})`,
   cyberpunk: `calm deep steel-teal open water (${ISO3D_WATER_HEX.cyberpunk})`,
   sinosphere: `clear jade-teal open water (${ISO3D_WATER_HEX.sinosphere})`,
   rainforest: `calm uniform turquoise-jade open water (${ISO3D_WATER_HEX.rainforest})`,
@@ -257,6 +263,12 @@ export function buildIso3dPrompt({
   const builtClause = hasBuilt
     ? ` ${EXTRUSION_CLAUSE} Built structures cover about ${builtPct}% of input_image_0; leave the remaining ${100 - builtPct}% as open ground, roads, parks and vegetation with no added structures.`
     : " Leave every parcel without existing structures as plain open ground.";
+  // Sparse built tile: the model still filled open ground with new city blocks
+  // on the 50-call v2 batch (19234_13526 desert, 7353_14597 scrub, 9657_12334
+  // field) in the more illustrative styles, so the share is stated again.
+  const sparseClause = hasBuilt && built < SPARSE_BUILT_MAX_FRAC
+    ? ` IMPORTANT: built structures occupy only about ${builtPct}% of input_image_0 and the rest is open ground. Do NOT add or invent buildings, blocks, houses, towers or streets outside those existing footprints; keep at least ${100 - builtPct}% of the frame as open ground, fields, desert, scrub and vegetation exactly where input_image_0 shows them.`
+    : "";
 
   let prompt;
   if (cls === "LAND") {
@@ -265,6 +277,7 @@ export function buildIso3dPrompt({
       tokens,
       `2.5D axonometric surface styling: ${surface}.`,
       builtClause.trim(),
+      sparseClause.trim(),
       "The entire tile is dry solid ground.",
       PRESERVE_ONLY_CLAUSE,
       anchor.trim(),
@@ -319,6 +332,7 @@ export function buildIso3dPrompt({
       tokens,
       `2.5D axonometric surface styling: ${surface}, and ${waterSurface} where input_image_0 shows water.`,
       builtClause.trim(),
+      sparseClause.trim(),
       `CRITICAL: ${pct} of input_image_0 is verified open water marked as blue rippled water — keep all blue water areas 100% calm, empty, flat stylized water with ZERO structures inside. Keep water covering that same ${pct} share in the same location: never shrink, widen, or add water.`,
       bridgeRule.trim(),
       UNIFIED_WATER_RULE,

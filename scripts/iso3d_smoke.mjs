@@ -7,6 +7,7 @@ import {
   ISO3D_STYLES,
   ISO3D_CLASSES,
   ISO3D_BUILT_MIN_FRAC,
+  SPARSE_BUILT_MAX_FRAC,
   PRESERVE_ONLY_CLAUSE,
   DRY_LAND_CLAUSE,
   BUILT_OBJECT_WORDS,
@@ -190,6 +191,16 @@ for (const style of ISO3D_STYLES) {
     check(`swatch wording ${style}/${cls}`, b.ok === true && b.prompt.includes("palette and linework swatch card") && !sceneRef, b.audit.failures.join(","));
   }
 }
+// sparse built tiles restate the footprint limit; dense tiles keep the compact prompt
+check("sparse built threshold is 0.30", SPARSE_BUILT_MAX_FRAC === 0.3);
+{
+  const sp = buildIso3dPrompt({ style: "cyberpunk", promptClass: "LAND", builtFrac: 0.125, waterFrac: 0 });
+  check("sparse LAND tile carries sparse-ground clause", sp.ok === true && sp.prompt.includes("built structures occupy only about 13% of input_image_0") && sp.prompt.includes("Do NOT add or invent buildings"), sp.audit.failures.join(","));
+  const dn = buildIso3dPrompt({ style: "cyberpunk", promptClass: "LAND", builtFrac: 0.7, waterFrac: 0 });
+  check("dense LAND tile carries no sparse-ground clause", dn.ok === true && !dn.prompt.includes("Do NOT add or invent buildings"));
+  const spw = buildIso3dPrompt({ style: "studioghibli", promptClass: "WATER_STYLE", builtFrac: 0.18, waterFrac: 0.55 });
+  check("sparse WATER_STYLE tile carries sparse-ground clause and aqua water", spw.ok === true && spw.prompt.includes("built structures occupy only about 18% of input_image_0") && spw.prompt.includes("aqua-teal open water (#5fc4b0)"), spw.audit.failures.join(","));
+}
 check("builder routes dry forest cell to FOREST", buildIso3dPrompt({ style: "sinosphere", waterFrac: 0, forestFrac: 0.7, builtFrac: 0.02 }).promptClass === "FOREST");
 check("builder routes heavy water cell to WATER_ONLY", buildIso3dPrompt({ style: "isometric", waterFrac: 0.75, forestFrac: 0, builtFrac: 0.05 }).promptClass === "WATER_ONLY");
 check("builder routes coastal cell to WATER_STYLE", buildIso3dPrompt({ style: "cyberpunk", waterFrac: 0.05, forestFrac: 0.1, builtFrac: 0.05 }).promptClass === "WATER_STYLE");
@@ -267,7 +278,7 @@ check("unknown class throws", threw);
 const SIZE = 256;
 const G = 16; // 16 px blocks
 const BEIGE = [201, 194, 178];
-const MINT = [169, 242, 199];        // studioghibli water #4db3a2
+const MINT = [95, 196, 176];         // studioghibli water #5fc4b0
 const TURQ = [169, 225, 212];        // rainforest water
 const CYAN = [15, 211, 231];         // isometric water
 const STEEL = [43, 87, 105];         // cyberpunk water #2b5769
@@ -449,9 +460,10 @@ check("analyze: textured water is not structure", anaTex.waterFrac > 0.9 && anaT
 // ---------------------------------------------------------------------------
 check("palette: every iso3d style has an envelope entry", ISO3D_STYLES.every((s) => s in ISO3D_WATER_ENVELOPES));
 check("palette: every style has a calibrated (non-null) envelope", ISO3D_STYLES.every((s) => ISO3D_WATER_ENVELOPES[s] && Array.isArray(ISO3D_WATER_ENVELOPES[s].hue)));
-check("palette water: ghibli pale mint #a8d5c4", pixelIsStyleWater("studioghibli", 168, 213, 196) === true);
-check("palette water: ghibli park mint #c3e9d1", pixelIsStyleWater("studioghibli", 195, 233, 209) === true);
-check("palette water: ghibli pale green water 192,224,192", pixelIsStyleWater("studioghibli", 192, 224, 192) === true);
+check("palette water: ghibli aqua #5fc4b0", pixelIsStyleWater("studioghibli", 95, 196, 176) === true);
+check("palette water: ghibli light aqua #7fd0bf", pixelIsStyleWater("studioghibli", 127, 208, 191) === true);
+check("palette non-water: ghibli pale mint #a8d5c4", pixelIsStyleWater("studioghibli", 168, 213, 196) === false);
+check("palette non-water: ghibli pale green field 192,224,192", pixelIsStyleWater("studioghibli", 192, 224, 192) === false);
 check("palette non-water: ghibli olive grass 160,176,128", pixelIsStyleWater("studioghibli", 160, 176, 128) === false);
 check("palette non-water: ghibli slate roof #739a94", pixelIsStyleWater("studioghibli", 115, 154, 148) === false);
 check("palette non-water: ghibli dark slate roof #405858", pixelIsStyleWater("studioghibli", 64, 88, 88) === false);
@@ -470,6 +482,8 @@ check("palette water: rainforest turquoise #66b09b", pixelIsStyleWater("rainfore
 check("palette water: rainforest park teal #89cbc3", pixelIsStyleWater("rainforest", 137, 203, 195) === true);
 check("palette non-water: rainforest foliage #608d71", pixelIsStyleWater("rainforest", 96, 141, 113) === false);
 check("palette water: cyberpunk cyan-teal #1c9aa6", pixelIsStyleWater("cyberpunk", 28, 154, 166) === true);
+check("palette water: cyberpunk rendered teal 96,160,160", pixelIsStyleWater("cyberpunk", 96, 160, 160) === true);
+check("palette non-water: cyberpunk dark teal shadow 48,64,64", pixelIsStyleWater("cyberpunk", 48, 64, 64) === false);
 check("palette non-water: cyberpunk navy roof #154158", pixelIsStyleWater("cyberpunk", 21, 65, 88) === false);
 check("palette non-water: cyberpunk blue-grey roof #29526f", pixelIsStyleWater("cyberpunk", 41, 82, 111) === false);
 check("palette non-water: cyberpunk old steel tone #2b5769", pixelIsStyleWater("cyberpunk", 43, 87, 105) === false);
