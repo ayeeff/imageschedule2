@@ -32,6 +32,7 @@ import {
   ISO3D_CLASSES,
   routeIso3dClass,
   buildIso3dPrompt,
+  buildIso3dSpatialAnchor,
 } from "./lib/iso3d_prompts.mjs";
 import {
   loadIso3dRgb,
@@ -229,6 +230,12 @@ for (const task of tasks) {
   const { tile, style } = task;
   const si = await sourceInfo(tile);
   const pct = Math.round(si.waterTruth * 100);
+  const anchor = buildIso3dSpatialAnchor({
+    builtMask: si.masks.builtMask,
+    grid: GRID,
+    builtFrac: si.a.structureFrac,
+    promptClass: si.cls,
+  });
   const built = buildIso3dPrompt({
     style,
     promptClass: si.cls,
@@ -237,6 +244,7 @@ for (const task of tasks) {
     builtFrac: si.a.structureFrac,
     waterPctLabel: pct > 0 ? pct + "%" : "",
     bridgesLabel: "no",
+    spatialAnchor: anchor,
     strict: true,
   });
   const refKind = classRefSuffix(si.cls);
@@ -250,6 +258,7 @@ for (const task of tasks) {
     promptClass: si.cls, routedClass: si.routedClass, forcedClass: tile.forcedClass,
     refName: refChoice.refName, refKind: refChoice.refKind, refPath: refChoice.refPath,
     hasBuilt: built.hasBuilt, hasWater: built.hasWater, waterTruth: +si.waterTruth.toFixed(4),
+    spatialAnchor: anchor || null,
     source: {
       waterFrac: +si.a.waterFrac.toFixed(4),
       forestFrac: +si.a.forestFrac.toFixed(4),

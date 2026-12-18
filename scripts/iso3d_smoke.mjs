@@ -24,6 +24,7 @@ import {
   routeIso3dClass,
   auditIso3dPrompt,
   buildIso3dPrompt,
+  buildIso3dSpatialAnchor,
   WATER_WORDS,
   LAND_OBJECT_WORDS,
 } from "./lib/iso3d_prompts.mjs";
@@ -580,6 +581,27 @@ for (const style of ISO3D_STYLES) {
   }
 }
 check("swatch svg: deterministic", renderIso3dSwatchSvg("cyberpunk", "coast") === renderIso3dSwatchSvg("cyberpunk", "coast"));
+
+// ---------------------------------------------------------------------------
+// Sparse-tile spatial anchor (location of the few real built footprints)
+// ---------------------------------------------------------------------------
+const denseMask = blockMask(() => true);
+check("anchor: dense tile has no anchor", buildIso3dSpatialAnchor({ builtMask: denseMask, grid: G, builtFrac: 0.6, promptClass: "LAND" }) === "");
+const topBandMask = blockMask((bx, by) => by === 0);
+const aLand = buildIso3dSpatialAnchor({ builtMask: topBandMask, grid: G, builtFrac: 0.0625, promptClass: "LAND" });
+check("anchor: sparse top band names rows 0%-6% full width", aLand.includes("rows 0%-6%, columns 0%-100%") && aLand.includes("open ground"), aLand);
+check("anchor: states existing footprint share and open remainder", aLand.includes("about 6% of the frame") && aLand.includes("remaining 94% stays open ground"), aLand);
+check("anchor: forbids added buildings outside the regions", /leave every other area completely free of added buildings/.test(aLand));
+const aWater = buildIso3dSpatialAnchor({ builtMask: topBandMask, grid: G, builtFrac: 0.0625, promptClass: "WATER_STYLE" });
+check("anchor: coastal tile remainder is open ground or water", aWater.includes("open ground or water"));
+check("anchor: forest class gets no anchor", buildIso3dSpatialAnchor({ builtMask: topBandMask, grid: G, builtFrac: 0.0625, promptClass: "FOREST" }) === "");
+check("anchor: zero built fraction gets no anchor", buildIso3dSpatialAnchor({ builtMask: topBandMask, grid: G, builtFrac: 0, promptClass: "LAND" }) === "");
+const twoClusterMask = blockMask((bx, by) => by === 0 || (bx >= 14 && by >= 14));
+const aTwo = buildIso3dSpatialAnchor({ builtMask: twoClusterMask, grid: G, builtFrac: 0.1, promptClass: "LAND" });
+check("anchor: lists both clusters with their percent rectangles", aTwo.includes("rows 0%-6%, columns 0%-100%") && aTwo.includes("rows 88%-100%, columns 88%-100%"), aTwo);
+const sparsePrompt = buildIso3dPrompt({ style: "cyberpunk", promptClass: "LAND", waterFrac: 0, forestFrac: 0, builtFrac: 0.12, spatialAnchor: aLand });
+check("anchor: sparse prompt embeds the anchor and passes audit", sparsePrompt.ok === true && sparsePrompt.prompt.includes("Existing buildings occupy ONLY these frame regions"), sparsePrompt.audit.failures.join(","));
+check("anchor: dense prompt carries no anchor sentence", !buildIso3dPrompt({ style: "cyberpunk", promptClass: "LAND", waterFrac: 0, forestFrac: 0, builtFrac: 0.6 }).prompt.includes("Existing buildings occupy ONLY"));
 
 // ---------------------------------------------------------------------------
 // Deterministic water composite (lib/iso3d_water_composite.mjs)
