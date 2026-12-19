@@ -835,16 +835,24 @@ export const ISO3D_FANOUT_SURFACE_DIRECTIVES = Object.freeze({
   water: "deep stylized coastal water with soft ripples, shoreline foam, and consistent reflection matching the style palette",
   openLand: "textured sandy beach, coastal grass scrub, and low seawall/promenade paving; do not erase shoreline water",
   dry: "keep dry open land dry with natural ground texture; do not turn open land into sea, lakes, or canals",
-  texture: "paint visible ground texture (grass tufts, sand grain, paving joints, layered cast shadows) on every open parcel and never leave flat untextured fills",
+  texture: "paint visible ground texture (grass tufts, sand grain, paving joints, cast shadows) on every open parcel; never leave flat fills",
 });
 
 // v14 biome-tier directives: input_image_1 is the biome reference matched to
 // the measured building coverage (lib/iso3d_sparse_refs.mjs biomeRefName).
 export const ISO3D_FANOUT_BIOME_DIRECTIVES = Object.freeze({
   URBAN_DENSE: "",
-  SUBURBAN_MIXED: "input_image_1 shows low-rise suburb: draw only low-rise houses and yards; no towers, domes, skyscrapers or high-rises.",
+  SUBURBAN_MIXED: "input_image_1 shows low-rise suburb: draw only low-rise houses and yards; no towers, domes or high-rises.",
   EMPTY_PLAINS_COASTAL: "input_image_1 shows empty plains/shore: open grass, sand, dirt tracks, ripples, shoreline foam; zero buildings, towers, domes or timber.",
 });
+
+// v17 scale-locked prompting: the style reference is palette/texture only and
+// every sparse/coastal/suburban building stays a micro-scale 1-story footprint.
+export const ISO3D_FANOUT_SCALE_LOCK_DIRECTIVE =
+  "Scale lock: micro-scale 1-story footprints matching dot area, no multi-story villas, no towers, contained strictly inside tile edges; input_image_1 palette/texture only.";
+
+export const ISO3D_FANOUT_EMPTY_SCALE_LOCK_DIRECTIVE =
+  "Scale lock: no buildings, no multi-story villas, no towers, all surfaces contained strictly inside tile edges; input_image_1 palette/texture only.";
 
 // v15 Stage 1 geometry-only pass (two-stage fan-out): renders the structure
 // plate into a clean neutral architectural base with NO style reference
@@ -852,7 +860,7 @@ export const ISO3D_FANOUT_BIOME_DIRECTIVES = Object.freeze({
 // buildings and open ground exist before any style/biome reference is applied.
 export const ISO3D_GEOMETRY_PASS_PROMPT_MAX_CHARS = 900;
 export const ISO3D_GEOMETRY_PASS_PROMPT =
-  "Render the 2.5D axonometric map structure plate in input_image_0 as a clean untextured architectural base model: extrude every outlined building footprint into a low-rise block with a clear pitched or hip roof, crisp eave lines and short shaded side walls at its exact position and size; keep every road centerline as a plain grey lane and every marked water area as a calm flat water surface; keep all open ground plain and empty between the outlined footprints; do not add any buildings, towers, domes, timber frames, landmarks, trees or vehicle clusters that are not outlined in input_image_0; neutral light-grey and white materials with soft daylight shading, crisp full-bleed isometric map view; no text, no borders, no frame.";
+  "Render the 2.5D axonometric map structure plate in input_image_0 as a clean untextured architectural base model: extrude footprints as micro-scale low 1-story blocks (height well under width), no multi-story villas or towers, contained strictly inside tile edges, with a clear pitched or hip roof, crisp eave lines and short shaded side walls at each exact position and size; keep every road centerline as a plain grey lane and every marked water area as a calm flat water surface; keep all open ground plain and empty between the outlined footprints; do not add any buildings, towers, domes, timber frames, landmarks, trees or vehicle clusters that are not outlined in input_image_0; neutral light-grey and white materials with soft daylight shading, crisp full-bleed isometric map view; no text, no borders, no frame.";
 
 export function auditIso3dGeometryPassPrompt({ prompt = ISO3D_GEOMETRY_PASS_PROMPT, maxChars = ISO3D_GEOMETRY_PASS_PROMPT_MAX_CHARS } = {}) {
   const failures = [];
@@ -914,24 +922,27 @@ export function buildIso3dFanoutPrompt({
   const biomeDirective = biomeTier && ISO3D_FANOUT_BIOME_DIRECTIVES[biomeTier] ? ISO3D_FANOUT_BIOME_DIRECTIVES[biomeTier] : "";
   const refKind = coastal ? "shoreline, water and vegetation study" : "style reference image";
   const baseClause = renderInput
-    ? `Restyle the rendered 2.5D map in input_image_0 as ${tokens}, matching the art style, colors, lighting, linework and surface materials of the ${refKind} in input_image_1.`
-    : `Restyle the 2.5D axonometric map structure plate in input_image_0 as ${tokens}, matching the art style, colors, lighting, linework and surface materials of the ${refKind} in input_image_1.`;
+    ? `Restyle the rendered 2.5D map in input_image_0 as ${tokens}; input_image_1 (${refKind}) gives palette, texture, linework only.`
+    : `Restyle the 2.5D axonometric map structure plate in input_image_0 as ${tokens}; input_image_1 (${refKind}) gives palette, texture, linework only.`;
   const keepClause = renderInput
     ? "Keep every building, roof, road and water shape from input_image_0 in place; add no new buildings."
-    : "Keep every building footprint, road and water shape from input_image_0 in the same position and relative size.";
+    : "Keep every footprint, road and water shape from input_image_0 in the same position and relative size.";
   const tileClause = cls === "FOREST"
     ? "Render the green areas as dense unbroken tree canopy with no buildings."
     : renderInput
       ? (coastal
-          ? "Sparse open or coastal tile: keep only buildings already in input_image_0; keep open land open, add no skylines or clusters."
+          ? "Sparse coastal tile: keep only buildings in input_image_0, keep open land open, add no skylines or clusters."
           : density === "DENSE"
             ? "This is a dense built tile: keep the existing urban fabric from input_image_0 and refine its roofs and facades without changing layout."
             : "This is a sparse tile: keep open land open and do not add new building clusters.")
       : (coastal
-          ? "This is a sparse open or coastal tile: draw buildings only inside the outlined footprints, keep all open land open, and do not add skylines or new building clusters."
+          ? "Sparse coastal tile: draw only inside outlined footprints, keep open land open, add no skylines or clusters."
           : density === "DENSE"
             ? "This is a dense built tile: fill the existing urban fabric with detailed buildings."
             : "This is a sparse tile: keep open land open and do not add new building clusters.");
+  const scaleLock = biomeTier === "EMPTY_PLAINS_COASTAL" || (built < ISO3D_BUILT_MIN_FRAC && biomeTier !== "SUBURBAN_MIXED")
+    ? ISO3D_FANOUT_EMPTY_SCALE_LOCK_DIRECTIVE
+    : (coastal || density === "SPARSE" || biomeTier === "SUBURBAN_MIXED" ? ISO3D_FANOUT_SCALE_LOCK_DIRECTIVE : "");
   const parts = [
     baseClause,
     keepClause,
@@ -946,12 +957,13 @@ export function buildIso3dFanoutPrompt({
         ]
       : [hasWater ? "Keep the marked water areas open, calm and free of buildings." : "Keep dry land dry with no painted water."]),
     biomeDirective,
+    scaleLock,
     "Crisp full-bleed isometric map art; no text, no borders, no frame.",
   ];
   const prompt = parts.filter(Boolean).join(" ");
   const audit = auditIso3dFanoutPrompt({ prompt, style, promptClass: cls, maxChars: ISO3D_FANOUT_PROMPT_MAX_CHARS });
   if (strict && !audit.ok) throw new Error(`iso3d fanout prompt audit failed for ${style}/${cls}: ${audit.failures.join(", ")}`);
-  return { style, promptClass: cls, densityClass: density, route: coastal ? "COASTAL_SPARSE" : "STANDARD", biomeTier: biomeTier || null, geometrySource: renderInput ? "render" : "structure", hasBuilt: built >= ISO3D_BUILT_MIN_FRAC, hasWater, prompt, audit, ok: audit.ok };
+  return { style, promptClass: cls, densityClass: density, route: coastal ? "COASTAL_SPARSE" : "STANDARD", biomeTier: biomeTier || null, geometrySource: renderInput ? "render" : "structure", hasBuilt: built >= ISO3D_BUILT_MIN_FRAC, hasWater, scaleLock: scaleLock || null, prompt, audit, ok: audit.ok };
 }
 
 export {

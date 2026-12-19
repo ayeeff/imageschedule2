@@ -38,6 +38,15 @@ export const ISO3D_DECOMPOSE_DEFAULTS = Object.freeze({
   roadBlockMinShare: 0.02,
   thinMaxIterations: 32,
   minWaterPixels: 16,
+  // v17 scale cap + perimeter guard (values at the 1024px reference tile;
+  // margin/feather scale with min(W, H) so small smoke fixtures are unaffected).
+  borderMarginPx: 16,
+  borderFeatherPx: 16,
+  borderMarginRef: 1024,
+  scaleCapExtrusionK: 0.06,
+  scaleCapMinExtrusionPx: 1,
+  scaleCapMaxExtrusionPx: 12,
+  extrusionShade: Object.freeze([212, 208, 200]),
 });
 
 const clampByte = (v) => (v <= 0 ? 0 : v >= 255 ? 255 : Math.round(v));
@@ -135,6 +144,35 @@ function fillRectMask(mask, W, H, x0, y0, x1, y1) {
   const ay = Math.max(0, Math.min(H, y0));
   const by = Math.max(0, Math.min(H, y1));
   for (let y = ay; y < by; y++) for (let x = ax; x < bx; x++) mask[y * W + x] = 1;
+}
+
+// v17 perimeter guard: hard-zero outer margin + inward feather ramp. The
+// weights scale from the 1024px reference tile so small smoke fixtures keep
+// their interior pixels untouched.
+function resolveBorderGuard(W, H, O) {
+  const scale = Math.min(W, H) / Math.max(1, O.borderMarginRef || 1024);
+  const marginPx = Math.max(0, Math.round((O.borderMarginPx || 0) * scale));
+  const featherPx = Math.max(0, Math.round((O.borderFeatherPx || 0) * scale));
+  const weight = new Float32Array(W * H);
+  const active = new Uint8Array(W * H);
+  let activePixels = 0, hardZeroPixels = 0, featherPixels = 0;
+  for (let y = 0; y < H; y++) {
+    const dy = Math.min(y, H - 1 - y);
+    for (let x = 0; x < W; x++) {
+      const d = Math.min(x, W - 1 - x, dy);
+      const p = y * W + x;
+      if (d < marginPx) { weight[p] = 0; hardZeroPixels++; continue; }
+      active[p] = 1;
+      activePixels++;
+      if (featherPx > 0 && d < marginPx + featherPx) {
+        weight[p] = (d - marginPx) / featherPx;
+        featherPixels++;
+      } else {
+        weight[p] = 1;
+      }
+    }
+  }
+  return { marginPx, featherPx, weight, active, activePixels, hardZeroPixels, featherPixels };
 }
 
 function strokeRectMask(mask, W, H, x0, y0, x1, y1, thickness) {
@@ -306,8 +344,38 @@ export function decomposeIso3dSourceRgb({
     const x0 = Math.round(f.x), y0 = Math.round(f.y);
     fillRectMask(building, W, H, x0, y0, x0 + Math.max(1, Math.round(f.w)), y0 + Math.max(1, Math.round(f.h)));
   }
+  let buildingRawPixels = 0;
+  for (let p = 0; p < total; p++) if (building[p]) buildingRawPixels++;
+
+  // v17 pre-pass clamp: each detected footprint's component pixel area caps the
+  // roof extrusion cue proportionally to sqrt(area), and the perimeter guard
+  // erases any footprint part outside the active interior mask.
+  const guard = resolveBorderGuard(W, H, O);
+  const maxExtrusionCap = Math.max(1, Math.round(O.scaleCapMaxExtrusionPx * Math.min(W, H) / Math.max(1, O.borderMarginRef || 1024)));
+  const minExtrusionPx = Math.max(1, Math.round(O.scaleCapMinExtrusionPx * Math.min(W, H) / Math.max(1, O.borderMarginRef || 1024)));
+  const footprintScale = footprints.map((f, index) => {
+    const compArea = Math.max(1, Math.round(Number.isFinite(f.area) ? f.area : f.w * f.h));
+    const sqrtArea = Math.sqrt(compArea);
+    const rawExtrusion = O.scaleCapExtrusionK * sqrtArea;
+    const maxExtrusionPx = Math.max(minExtrusionPx, Math.min(maxExtrusionCap, Math.round(rawExtrusion)));
+    const x0 = Math.round(f.x), y0 = Math.round(f.y);
+    const x1 = x0 + Math.max(1, Math.round(f.w)), y1 = y0 + Math.max(1, Math.round(f.h));
+    let active = false;
+    for (let y = Math.max(0, y0); y < Math.min(H, y1) && !active; y++) {
+      for (let x = Math.max(0, x0); x < Math.min(W, x1); x++) {
+        if (guard.active[y * W + x]) { active = true; break; }
+      }
+    }
+    return { index, footprint: f, componentArea: compArea, sqrtArea: +sqrtArea.toFixed(2), maxExtrusionPx, capped: rawExtrusion > maxExtrusionCap + 0.5, side: Math.max(f.w, f.h), active };
+  });
+  // Erase every footprint pixel outside the active interior mask.
   let buildingPixels = 0;
-  for (let p = 0; p < total; p++) if (building[p]) buildingPixels++;
+  for (let p = 0; p < total; p++) {
+    if (building[p] && !guard.active[p]) building[p] = 0;
+    if (building[p]) buildingPixels++;
+  }
+  const erasedBuildingPixels = buildingRawPixels - buildingPixels;
+  const activeFootprintCount = footprintScale.filter((fs) => fs.active).length;
 
   const wm = pixelWaterMask({ sourceRgb, waterMask, grid: G, O });
   const waterPx = wm.mask;
@@ -349,19 +417,38 @@ export function decomposeIso3dSourceRgb({
       sData[i] = O.waterFill[0]; sData[i + 1] = O.waterFill[1]; sData[i + 2] = O.waterFill[2];
     }
   }
-  // Light footprint fill (never a dark flat slab) + thin outline.
-  for (const f of footprints) {
+  // Light footprint fill (never a dark flat slab) + thin outline + a capped
+  // roof extrusion shade band. The band height is sqrt(component area) capped,
+  // so sub-20px dots stay flat/low-profile and oversized footprints never gain
+  // a tall extrusion cue.
+  for (const fs of footprintScale) {
+    if (!fs.active) continue;
+    const f = fs.footprint;
     const x0 = Math.max(0, Math.min(W, Math.round(f.x)));
     const y0 = Math.max(0, Math.min(H, Math.round(f.y)));
     const x1 = Math.max(x0, Math.min(W, Math.round(f.x + f.w)));
     const y1 = Math.max(y0, Math.min(H, Math.round(f.y + f.h)));
-    for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) setPixel(sData, W, H, x, y, O.footprintFill);
+    for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
+      if (guard.active[y * W + x]) setPixel(sData, W, H, x, y, O.footprintFill);
+    }
     const t = Math.max(1, O.footprintOutlinePx);
+    const bandH = Math.min(fs.maxExtrusionPx, Math.max(0, y1 - y0 - t * 2));
+    if (bandH > 0) {
+      for (let y = y1 - bandH; y < y1; y++) for (let x = x0; x < x1; x++) {
+        if (guard.active[y * W + x]) setPixel(sData, W, H, x, y, O.extrusionShade);
+      }
+    }
     for (let y = y0; y < y1; y++) {
       for (let x = x0; x < x1; x++) {
+        if (!guard.active[y * W + x]) continue;
         if (x - x0 < t || x1 - 1 - x < t || y - y0 < t || y1 - 1 - y < t) setPixel(sData, W, H, x, y, O.footprintLine);
       }
     }
+  }
+  // Clip strokes to the active mask so no linework reaches the border guard.
+  for (let p = 0; p < total; p++) {
+    if (waterStroke[p] && !guard.active[p]) waterStroke[p] = 0;
+    if (roadStroke[p] && !guard.active[p]) roadStroke[p] = 0;
   }
   for (let p = 0; p < total; p++) if (waterStroke[p]) {
     const x = p % W, y = Math.floor(p / W);
@@ -370,6 +457,16 @@ export function decomposeIso3dSourceRgb({
   for (let p = 0; p < total; p++) if (roadStroke[p]) {
     const x = p % W, y = Math.floor(p / W);
     setPixel(sData, W, H, x, y, O.roadLine);
+  }
+  // Feather/zero the entire structure map toward the flat ground base in the
+  // perimeter guard band (hard zero in the outer margin, linear ramp inward).
+  for (let p = 0; p < total; p++) {
+    const w = guard.weight[p];
+    if (w >= 1) continue;
+    const i = p * 3;
+    sData[i] = clampByte(sData[i] * w + O.ground[0] * (1 - w));
+    sData[i + 1] = clampByte(sData[i + 1] * w + O.ground[1] * (1 - w));
+    sData[i + 2] = clampByte(sData[i + 2] * w + O.ground[2] * (1 - w));
   }
 
   // --- qa_mask.png: R=building fill, G=road centerline strokes, B=water boundary ---
@@ -382,6 +479,37 @@ export function decomposeIso3dSourceRgb({
   }
 
   const density = classifyIso3dDensityClass({ cls: cls || "LAND", builtFrac: builtFrac == null ? 0 : builtFrac, options: O });
+  const sub20 = footprintScale.filter((fs) => fs.side < 20);
+  const scaleCap = {
+    extrusionK: O.scaleCapExtrusionK,
+    minExtrusionPx: minExtrusionPx,
+    maxExtrusionPx: maxExtrusionCap,
+    footprintCount: footprintScale.length,
+    activeFootprintCount,
+    cappedFootprints: footprintScale.filter((fs) => fs.capped).length,
+    maxComponentArea: footprintScale.reduce((m, fs) => Math.max(m, fs.componentArea), 0),
+    maxAssignedExtrusionPx: footprintScale.reduce((m, fs) => Math.max(m, fs.maxExtrusionPx), 0),
+    sub20Footprints: sub20.length,
+    sub20MaxExtrusionPx: sub20.reduce((m, fs) => Math.max(m, fs.maxExtrusionPx), 0),
+  };
+  const perimeterGuard = {
+    marginPx: guard.marginPx,
+    featherPx: guard.featherPx,
+    refSize: O.borderMarginRef,
+    activeMaskPixels: guard.activePixels,
+    hardZeroPixels: guard.hardZeroPixels,
+    featherPixels: guard.featherPixels,
+    erasedBuildingPixels,
+    erasedFootprintCount: footprintScale.length - activeFootprintCount,
+  };
+  const maskIsolation = {
+    borderClipped: guard.marginPx > 0,
+    activeMaskPixels: guard.activePixels,
+    erasedBuildingPixels,
+    waterPixelsLocked: waterPixels,
+    openGroundPixelsLocked: Math.max(0, guard.activePixels - buildingPixels - waterPixels),
+    structureBaseVariance: 0,
+  };
   const stats = {
     width: W,
     height: H,
@@ -396,6 +524,9 @@ export function decomposeIso3dSourceRgb({
     groundLuma: detection.groundLuma,
     darkThreshold: detection.threshold,
     detection: detection.stats,
+    scaleCap,
+    perimeterGuard,
+    maskIsolation,
   };
 
   return {
@@ -421,5 +552,13 @@ export function decomposeIso3dSourceRgb({
     density,
     densityClass: density.densityClass,
     stats,
+    activeMask: guard.active,
+    perimeterWeight: guard.weight,
+    footprintScale: footprintScale.map((fs) => ({
+      x: fs.footprint.x, y: fs.footprint.y, w: fs.footprint.w, h: fs.footprint.h,
+      side: fs.side, componentArea: fs.componentArea, sqrtArea: fs.sqrtArea,
+      maxExtrusionPx: fs.maxExtrusionPx, capped: fs.capped, active: fs.active,
+    })),
+    isolation: { scaleCap, perimeterGuard, maskIsolation },
   };
 }

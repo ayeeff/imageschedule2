@@ -12,6 +12,7 @@
 //               one tile; too-close styles flag FAIL_STYLE_COLLAPSE even when
 //               the geometry gate passes
 import { rgbToLab, computeIso3dEdgeOverlap } from "./iso3d_proxy.mjs";
+import { analyzeIso3dBlockSignature } from "./iso3d_gate.mjs";
 
 export const ISO3D_FANOUT_QA_LIMITS = Object.freeze({
   minGeometryRecall: 0.35,
@@ -35,6 +36,22 @@ export const ISO3D_UNRENDERED_LIMITS = Object.freeze({
   minWaterContrastRatio: 0.2,
   minWaterSaturationRatio: 0.35,
   minZonePixels: 512,
+});
+
+// v17 isolation diagnostics (new limits, existing QA/gate/C1/benchmark limits
+// untouched): max_box_area_ratio compares the largest rendered structure box
+// matched to a source footprint against that source box; border_edge_energy
+// measures mean luminance gradient in the outer 3% border band.
+export const ISO3D_ISOLATION_LIMITS = Object.freeze({
+  maxBoxAreaRatio: 4.0,
+  maxBorderEdgeEnergy: 20.0,
+  maxBorderInteriorRatio: 1.05,
+  minBorderEnergyForRatio: 4.0,
+  boxGrid: 16,
+  boxPadBlocks: 2,
+  boxMinShare: 0.25,
+  borderBandFrac: 0.03,
+  minBorderBandPx: 2,
 });
 
 const round = (v, d = 4) => (Number.isFinite(v) ? +v.toFixed(d) : null);
@@ -234,6 +251,161 @@ function sampleBinary(mask, mw, mh, x, y, W, H, threshold = 128) {
   return mask[sy * mw + sx] >= threshold;
 }
 
+function componentBoxes(mask, W, H, diagonal = true) {
+  const seen = new Uint8Array(W * H);
+  const out = [];
+  const nb = diagonal
+    ? [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]]
+    : [[1, 0], [-1, 0], [0, 1], [0, -1]];
+  const stack = [];
+  for (let p0 = 0; p0 < W * H; p0++) {
+    if (!mask[p0] || seen[p0]) continue;
+    stack.length = 0;
+    stack.push(p0);
+    seen[p0] = 1;
+    let px = 0, x0 = W, y0 = H, x1 = -1, y1 = -1;
+    while (stack.length) {
+      const p = stack.pop();
+      px++;
+      const x = p % W, y = (p - x) / W;
+      if (x < x0) x0 = x;
+      if (x > x1) x1 = x;
+      if (y < y0) y0 = y;
+      if (y > y1) y1 = y;
+      for (const [dx, dy] of nb) {
+        const nx = x + dx, ny = y + dy;
+        if (nx < 0 || ny < 0 || nx >= W || ny >= H) continue;
+        const q = ny * W + nx;
+        if (mask[q] && !seen[q]) { seen[q] = 1; stack.push(q); }
+      }
+    }
+    out.push({ px, x: x0, y: y0, w: x1 - x0 + 1, h: y1 - y0 + 1, bbox: (x1 - x0 + 1) * (y1 - y0 + 1) });
+  }
+  return out;
+}
+
+function qaSourceBuildingChannel(qaMask) {
+  const ch = qaChannels(qaMask);
+  if (!ch || !ch.building) return null;
+  return { building: ch.building, width: qaMask.width, height: qaMask.height };
+}
+
+function sourceBlockBoxes(qaMask, grid, minShare) {
+  const src = qaSourceBuildingChannel(qaMask);
+  if (!src) return { boxes: [], blocks: 0 };
+  const mw = src.width, mh = src.height;
+  const built = new Uint32Array(grid * grid);
+  const total = new Uint32Array(grid * grid);
+  for (let y = 0; y < mh; y++) {
+    const by = Math.min(grid - 1, Math.floor((y * grid) / mh));
+    for (let x = 0; x < mw; x++) {
+      const bx = Math.min(grid - 1, Math.floor((x * grid) / mw));
+      const bi = by * grid + bx;
+      total[bi]++;
+      if (src.building[y * mw + x] >= 128) built[bi]++;
+    }
+  }
+  const mask = new Uint8Array(grid * grid);
+  let blocks = 0;
+  for (let i = 0; i < grid * grid; i++) {
+    if (total[i] && built[i] / total[i] >= minShare) { mask[i] = 1; blocks++; }
+  }
+  const boxes = componentBoxes(mask, grid, grid, true).sort((a, b) => b.bbox - a.bbox);
+  return { boxes, blocks };
+}
+
+/**
+ * v17 isolation diagnostics: box scale inflation and border edge energy.
+ * Pure JS, style-aware via the same block structure classifier as the gate.
+ */
+export function evaluateIso3dIsolationQa({
+  renderRgb,
+  qaMask = null,
+  style = null,
+  limits = {},
+} = {}) {
+  if (!renderRgb || !renderRgb.data) throw new Error("iso3d-isolation: renderRgb required");
+  const L = { ...ISO3D_ISOLATION_LIMITS, ...limits };
+  const { width: W, height: H } = renderRgb;
+  const G = L.boxGrid;
+  const sig = analyzeIso3dBlockSignature(renderRgb, { style, grid: G });
+  const renderBoxes = componentBoxes(sig.structure, G, G, true).sort((a, b) => b.bbox - a.bbox);
+  const src = qaMask ? sourceBlockBoxes(qaMask, G, L.boxMinShare) : { boxes: [], blocks: 0 };
+  let maxBoxAreaRatio = 0;
+  let maxBoxAt = null;
+  if (src.boxes.length > 0) {
+    for (const sb of src.boxes) {
+      const pad = Math.max(0, Math.round(L.boxPadBlocks));
+      const x0 = Math.max(0, sb.x - pad), y0 = Math.max(0, sb.y - pad);
+      const x1 = Math.min(G - 1, sb.x + sb.w - 1 + pad), y1 = Math.min(G - 1, sb.y + sb.h - 1 + pad);
+      let rx0 = G, ry0 = G, rx1 = -1, ry1 = -1, count = 0;
+      for (let y = y0; y <= y1; y++) {
+        for (let x = x0; x <= x1; x++) {
+          if (!sig.structure[y * G + x]) continue;
+          count++;
+          if (x < rx0) rx0 = x;
+          if (x > rx1) rx1 = x;
+          if (y < ry0) ry0 = y;
+          if (y > ry1) ry1 = y;
+        }
+      }
+      if (!count) continue;
+      const rb = (rx1 - rx0 + 1) * (ry1 - ry0 + 1);
+      const ratio = rb / Math.max(1, sb.bbox);
+      if (ratio > maxBoxAreaRatio) {
+        maxBoxAreaRatio = ratio;
+        maxBoxAt = { source_box: [sb.w, sb.h], render_box: [rx1 - rx0 + 1, ry1 - ry0 + 1], source_blocks: sb.bbox, render_blocks: rb, structure_blocks_in_window: count };
+      }
+    }
+  } else if (renderBoxes.length) {
+    // Empty source mask: any rendered structure box is pure inflation.
+    maxBoxAreaRatio = renderBoxes[0].bbox;
+    maxBoxAt = { source_box: [0, 0], render_box: [renderBoxes[0].w, renderBoxes[0].h], source_blocks: 0, render_blocks: renderBoxes[0].bbox, structure_blocks_in_window: renderBoxes[0].px };
+  }
+  maxBoxAreaRatio = round(maxBoxAreaRatio, 3);
+
+  // Mean luminance gradient magnitude in the outer border band (and interior).
+  const luma = new Float32Array(W * H);
+  for (let p = 0; p < W * H; p++) luma[p] = 0.299 * renderRgb.data[p * 3] + 0.587 * renderRgb.data[p * 3 + 1] + 0.114 * renderRgb.data[p * 3 + 2];
+  const band = Math.max(L.minBorderBandPx, Math.round(Math.min(W, H) * L.borderBandFrac));
+  let borderSum = 0, borderN = 0, interiorSum = 0, interiorN = 0;
+  for (let y = 1; y < H - 1; y++) {
+    for (let x = 1; x < W - 1; x++) {
+      const p = y * W + x;
+      const g = Math.hypot(luma[p + 1] - luma[p - 1], luma[p + W] - luma[p - W]);
+      const d = Math.min(x, y, W - 1 - x, H - 1 - y);
+      if (d <= band) { borderSum += g; borderN++; } else { interiorSum += g; interiorN++; }
+    }
+  }
+  const borderEdgeEnergy = round(borderN ? borderSum / borderN : 0, 3);
+  const interiorEdgeEnergy = round(interiorN ? interiorSum / interiorN : 0, 3);
+  const borderEdgeRatio = round(borderEdgeEnergy / Math.max(0.001, interiorEdgeEnergy), 3);
+  const failures = [];
+  if (maxBoxAreaRatio > L.maxBoxAreaRatio) failures.push("FAIL_SCALE_CAP");
+  if (borderEdgeEnergy > L.maxBorderEdgeEnergy || (borderEdgeEnergy > L.minBorderEnergyForRatio && borderEdgeRatio > L.maxBorderInteriorRatio)) failures.push("FAIL_BORDER_BLEED");
+  const sourceMaxBoxBlocks = src.boxes.length ? src.boxes[0].bbox : 0;
+  const renderMaxBoxBlocks = renderBoxes.length ? renderBoxes[0].bbox : 0;
+  return {
+    ok: failures.length === 0,
+    style,
+    grid: G,
+    max_box_area_ratio: maxBoxAreaRatio,
+    border_edge_energy: borderEdgeEnergy,
+    border_edge_ratio: borderEdgeRatio,
+    interior_edge_energy: interiorEdgeEnergy,
+    border_band_px: band,
+    source_boxes: src.boxes.length,
+    source_built_blocks: src.blocks,
+    render_structure_blocks: sig.structureBlocks,
+    source_max_box_blocks: sourceMaxBoxBlocks,
+    render_max_box_blocks: renderMaxBoxBlocks,
+    render_boxes: renderBoxes.length,
+    max_box_at: maxBoxAt,
+    limits: L,
+    failures,
+  };
+}
+
 export function evaluateIso3dFanoutQa({
   renderRgb,
   preOverlayRgb = null,
@@ -246,6 +418,7 @@ export function evaluateIso3dFanoutQa({
   style = null,
   limits = {},
   unrenderedLimits = {},
+  isolationLimits = {},
   overlayApplied = true,
 } = {}) {
   if (!renderRgb || !renderRgb.data) throw new Error("iso3d-fanout-qa: renderRgb required");
@@ -405,7 +578,14 @@ export function evaluateIso3dFanoutQa({
     if (!unrendered.ok) failures.push("FAIL_UNRENDERED");
   }
 
-  return { style, geometry, styleMatch, seam, unrendered, ok: failures.length === 0, failures };
+  // --- v17 isolation diagnostics: box scale inflation + border edge energy ---
+  let isolation = { ok: true, skipped: true };
+  if (ch) {
+    isolation = evaluateIso3dIsolationQa({ renderRgb, qaMask, style, limits: isolationLimits });
+    if (!isolation.ok) failures.push(...isolation.failures);
+  }
+
+  return { style, geometry, styleMatch, seam, unrendered, isolation, ok: failures.length === 0, failures };
 }
 
 /**

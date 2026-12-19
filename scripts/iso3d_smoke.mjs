@@ -164,17 +164,25 @@ import {
 import {
   ISO3D_FANOUT_QA_LIMITS,
   ISO3D_UNRENDERED_LIMITS,
+  ISO3D_ISOLATION_LIMITS,
   labHistogramFromRgb,
   labHistogramDistance,
   labStatsFromRgb,
   evaluateIso3dFanoutQa,
+  evaluateIso3dIsolationQa,
   evaluateIso3dStyleDivergence,
   evaluateIso3dUnrenderedGate,
 } from "./lib/iso3d_fanout_qa.mjs";
 import {
+  ISO3D_MASK_ISOLATION_DEFAULTS,
+  applyIso3dMaskIsolationRgb,
+} from "./lib/iso3d_mask_isolation.mjs";
+import {
   ISO3D_FANOUT_STYLE_TOKENS,
   ISO3D_FANOUT_SURFACE_DIRECTIVES,
   ISO3D_FANOUT_BIOME_DIRECTIVES,
+  ISO3D_FANOUT_SCALE_LOCK_DIRECTIVE,
+  ISO3D_FANOUT_EMPTY_SCALE_LOCK_DIRECTIVE,
   ISO3D_FANOUT_PROMPT_MAX_CHARS,
   ISO3D_GEOMETRY_PASS_PROMPT,
   ISO3D_GEOMETRY_PASS_PROMPT_MAX_CHARS,
@@ -2134,6 +2142,61 @@ check("two-stage prompt: all styles stay under the 1400-char cap with render sou
   const b = buildIso3dFanoutPrompt({ style: s, promptClass: "LAND", builtFrac: 0.2, forestFrac: 0.2, densityClass: "SPARSE", route: "COASTAL_SPARSE", biomeTier: "SUBURBAN_MIXED", geometrySource: "render", strict: true });
   return a.ok && b.ok && a.prompt.length <= ISO3D_FANOUT_PROMPT_MAX_CHARS && b.prompt.length <= ISO3D_FANOUT_PROMPT_MAX_CHARS;
 }));
+// v17 scale cap + perimeter guard + mask isolation + isolation QA
+const v17Src = makeRgb([205, 198, 182]);
+paintRect(v17Src, 0, 0, 64, 48, [34, 32, 30]);
+paintRect(v17Src, 120, 120, 128, 128, [34, 32, 30]);
+paintRect(v17Src, 150, 90, 230, 170, [34, 32, 30]);
+const v17Dec = decomposeIso3dSourceRgb({ sourceRgb: v17Src, builtMask: null, waterMask: null, grid: G, cls: "LAND", builtFrac: 0.1 });
+check("v17 decompose: perimeter guard scales 16+16 px to 4+4 at 256 and erases border footprint pixels", v17Dec.stats.perimeterGuard.marginPx === 4 && v17Dec.stats.perimeterGuard.featherPx === 4 && v17Dec.stats.perimeterGuard.erasedBuildingPixels > 0 && v17Dec.activeMask[0] === 0 && v17Dec.perimeterWeight[0] === 0 && v17Dec.stats.maskIsolation.borderClipped === true && v17Dec.stats.maskIsolation.structureBaseVariance === 0, JSON.stringify(v17Dec.stats.perimeterGuard));
+check("v17 decompose: structure map border is flat ground and interior keeps the footprint fill", (() => { const d = v17Dec.structureRgb.data; const bx = (32 * SIZE + 0) * 3; const ix = (130 * SIZE + 160) * 3; return d[bx] === 238 && d[bx + 1] === 236 && d[bx + 2] === 230 && d[ix] === 226 && d[ix + 1] === 223 && d[ix + 2] === 216; })(), "border guard did not zero the structure edge");
+check("v17 decompose: sqrt(area) scale cap keeps sub-20px dots at <=1px extrusion and caps big blocks", (() => { const sc = v17Dec.stats.scaleCap; const small = v17Dec.footprintScale.filter((f) => f.side <= 10); const cappedOk = v17Dec.footprintScale.every((f) => f.maxExtrusionPx >= 1 && f.maxExtrusionPx <= sc.maxExtrusionPx); return sc.sub20Footprints > 0 && sc.sub20MaxExtrusionPx <= 1 && small.length > 0 && small.every((f) => f.maxExtrusionPx <= 1) && cappedOk && sc.maxAssignedExtrusionPx >= 2 && sc.maxAssignedExtrusionPx <= sc.maxExtrusionPx; })(), JSON.stringify(v17Dec.stats.scaleCap));
+check("v17 decompose: qa_mask building count still equals stats after perimeter clipping", (() => { const q = v17Dec.qaMaskRgb.data; let r = 0; for (let p = 0; p < SIZE * SIZE; p++) if (q[p * 3] >= 128) r++; return r === v17Dec.stats.buildingPixels && v17Dec.stats.buildingPixels > 0; })());
+const v17LockPrompt = buildIso3dFanoutPrompt({ style: "sinosphere", promptClass: "LAND", waterFrac: 0.05, builtFrac: 0.168, forestFrac: 0.296, densityClass: "SPARSE", route: "COASTAL_SPARSE", biomeTier: "SUBURBAN_MIXED", geometrySource: "structure", strict: true });
+check("v17 scale lock: sparse coastal prompt carries the exact micro-scale rule and palette-only reference", v17LockPrompt.ok === true && v17LockPrompt.scaleLock === ISO3D_FANOUT_SCALE_LOCK_DIRECTIVE && v17LockPrompt.prompt.includes("micro-scale 1-story footprints matching dot area, no multi-story villas, no towers, contained strictly inside tile edges") && v17LockPrompt.prompt.includes("input_image_1 palette/texture only") && v17LockPrompt.prompt.includes("palette, texture, linework only") && !v17LockPrompt.prompt.includes("matching the art style, colors"), v17LockPrompt.audit.failures.join(","));
+check("v17 scale lock: dense urban prompts keep multi-story wording out of the micro-scale directive", (() => { const dense = buildIso3dFanoutPrompt({ style: "cyberpunk", promptClass: "LAND", builtFrac: 0.6, densityClass: "DENSE", route: "STANDARD", biomeTier: "URBAN_DENSE", strict: true }); return dense.ok === true && dense.scaleLock === null && !dense.prompt.includes("micro-scale 1-story footprints"); })());
+check("v17 scale lock: empty plains prompt uses the zero-building scale directive", (() => { const empty = buildIso3dFanoutPrompt({ style: "isometric", promptClass: "LAND", waterFrac: 0.2, builtFrac: 0.02, densityClass: "SPARSE", route: "COASTAL_SPARSE", biomeTier: "EMPTY_PLAINS_COASTAL", geometrySource: "render", strict: true }); return empty.ok === true && empty.scaleLock === ISO3D_FANOUT_EMPTY_SCALE_LOCK_DIRECTIVE && empty.prompt.includes("no buildings, no multi-story villas, no towers") && !empty.prompt.includes("micro-scale 1-story footprints"); })());
+check("v17 scale lock: all five styles carry the micro-scale directive on a sparse coastal row", ISO3D_STYLES.every((style) => { const r = buildIso3dFanoutPrompt({ style, promptClass: "LAND", waterFrac: 0.05, builtFrac: 0.168, forestFrac: 0.296, densityClass: "SPARSE", route: "COASTAL_SPARSE", biomeTier: "SUBURBAN_MIXED", geometrySource: "render", strict: true }); return r.ok === true && r.prompt.includes(ISO3D_FANOUT_SCALE_LOCK_DIRECTIVE) && r.prompt.length <= ISO3D_FANOUT_PROMPT_MAX_CHARS; }));
+check("v17 geometry pass: prompt demands micro-scale low 1-story blocks inside tile edges and still audits", (() => { const g = buildIso3dGeometryPassPrompt({ strict: true }); return g.ok === true && g.prompt.includes("micro-scale low 1-story blocks") && g.prompt.includes("no multi-story villas or towers") && g.prompt.includes("contained strictly inside tile edges") && g.prompt.length <= ISO3D_GEOMETRY_PASS_PROMPT_MAX_CHARS; })(), JSON.stringify(buildIso3dGeometryPassPrompt({ strict: false }).audit));
+check("v17 mask isolation: border guard fills the outer band with the low-variance zone base and feathers inward", (() => {
+  const W = 64, H = 64;
+  const data = Buffer.alloc(W * H * 3);
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const i = (y * W + x) * 3; const bright = y >= 28 && y < 36 && x < 16; data[i] = bright ? 240 : 120; data[i + 1] = bright ? 240 : 110; data[i + 2] = bright ? 240 : 90; }
+  const render = { data, width: W, height: H };
+  const out = applyIso3dMaskIsolationRgb({ renderRgb: render, qaMaskRgb: { width: W, height: H, channels: { building: new Uint8Array(W * H) } }, style: "isometric", options: { borderRefSize: 64, borderMarginPx: 8, borderFeatherPx: 8 } });
+  const base = out.stats.groundBase;
+  const iHard = (32 * W + 0) * 3, iFeather = (32 * W + 13) * 3;
+  return out.applied === true && out.stats.borderHardPixels > 0 && out.stats.borderFeatherPixels > 0 && Math.abs(out.data[iHard] - base[0]) <= 1 && Math.abs(out.data[iHard + 1] - base[1]) <= 1 && Math.abs(out.data[iHard + 2] - base[2]) <= 1 && out.data[iFeather] > out.data[iHard] + 20;
+})(), "mask isolation border guard failed");
+check("v17 mask isolation: open-ground variance clamp bounds a strong outlier and leaves building pixels untouched", (() => {
+  const W = 64, H = 64;
+  const data = Buffer.alloc(W * H * 3);
+  for (let p = 0; p < W * H; p++) { data[p * 3] = 120; data[p * 3 + 1] = 110; data[p * 3 + 2] = 90; }
+  const outPx = (32 * W + 32) * 3, bldPx = (40 * W + 40) * 3;
+  data[outPx] = 250; data[outPx + 1] = 250; data[outPx + 2] = 250;
+  data[bldPx] = 200; data[bldPx + 1] = 50; data[bldPx + 2] = 50;
+  const building = new Uint8Array(W * H); building[40 * W + 40] = 255;
+  const out = applyIso3dMaskIsolationRgb({ renderRgb: { data, width: W, height: H }, qaMaskRgb: { width: W, height: H, channels: { building } }, style: "isometric", options: { borderRefSize: 64, borderMarginPx: 8, borderFeatherPx: 8, openGroundMaxDelta: 60 } });
+  return out.stats.openGroundLockedPixels > 0 && out.stats.buildingPixels === 1 && out.data[outPx] < 250 && out.data[outPx] >= 185 && out.data[outPx] <= 196 && out.data[bldPx] === 200 && out.data[bldPx + 1] === 50 && out.data[bldPx + 2] === 50 && ISO3D_MASK_ISOLATION_DEFAULTS.borderMarginPx === 16 && ISO3D_MASK_ISOLATION_DEFAULTS.borderFeatherPx === 16;
+})(), "mask isolation variance clamp failed");
+check("v17 isolation QA: existing matching QA fixture reports finite box ratio and border energy and passes", typeof fanQaOk.isolation.max_box_area_ratio === "number" && typeof fanQaOk.isolation.border_edge_energy === "number" && fanQaOk.isolation.ok === true && fanQaOk.isolation.max_box_area_ratio <= ISO3D_ISOLATION_LIMITS.maxBoxAreaRatio && fanQaOk.isolation.border_edge_energy <= ISO3D_ISOLATION_LIMITS.maxBorderEdgeEnergy, JSON.stringify(fanQaOk.isolation));
+check("v17 isolation QA: flags a small source box inflated into a large textured render box", (() => {
+  const render = makeRgb([210, 206, 196]);
+  for (let y = 32; y < 160; y++) for (let x = 32; x < 160; x++) { const dark = ((x >> 3) + (y >> 3)) & 1; paintRect(render, x, y, x + 1, y + 1, dark ? [90, 90, 90] : [230, 230, 230]); }
+  const qm = { width: SIZE, height: SIZE, channels: { building: new Uint8Array(SIZE * SIZE), roadStroke: new Uint8Array(SIZE * SIZE), waterBoundary: new Uint8Array(SIZE * SIZE) } };
+  for (let y = 48; y < 64; y++) for (let x = 48; x < 64; x++) qm.channels.building[y * SIZE + x] = 255;
+  const diag = evaluateIso3dIsolationQa({ renderRgb: render, qaMask: qm, style: "isometric" });
+  return diag.ok === false && diag.failures.includes("FAIL_SCALE_CAP") && diag.max_box_area_ratio > ISO3D_ISOLATION_LIMITS.maxBoxAreaRatio && diag.source_max_box_blocks >= 1;
+})(), "isolation QA did not flag box inflation");
+check("v17 isolation QA: flags high border edge energy on a striped tile", (() => {
+  const W = SIZE, H = SIZE;
+  const data = Buffer.alloc(W * H * 3);
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const v = (x % 4) < 2 ? 30 : 230; const i = (y * W + x) * 3; data[i] = v; data[i + 1] = v; data[i + 2] = v; }
+  const qm = { width: W, height: H, channels: { building: new Uint8Array(W * H).fill(255), roadStroke: new Uint8Array(W * H), waterBoundary: new Uint8Array(W * H) } };
+  const diag = evaluateIso3dIsolationQa({ renderRgb: { data, width: W, height: H }, qaMask: qm, style: "isometric" });
+  return diag.ok === false && diag.failures.includes("FAIL_BORDER_BLEED") && diag.border_edge_energy > ISO3D_ISOLATION_LIMITS.maxBorderEdgeEnergy && diag.max_box_area_ratio <= ISO3D_ISOLATION_LIMITS.maxBoxAreaRatio;
+})(), "isolation QA did not flag border bleed");
+check("v17 isolation QA: new limits exist without changing existing QA/unrendered limits", ISO3D_ISOLATION_LIMITS.maxBoxAreaRatio > 0 && ISO3D_ISOLATION_LIMITS.maxBorderEdgeEnergy > 0 && ISO3D_FANOUT_QA_LIMITS.minGeometryRecall === 0.35 && ISO3D_FANOUT_QA_LIMITS.minStyleDivergence === 0.08 && ISO3D_UNRENDERED_LIMITS.minLandContrastRatio === 0.45);
 console.log(fails.length
   ? `iso3d-smoke: ${pass} passed, ${fails.length} failed\n  ${fails.join("\n  ")}`
   : `iso3d-smoke: ${pass} passed, 0 failed`);
