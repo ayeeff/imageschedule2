@@ -865,3 +865,83 @@ export function evaluateIso3dConsistency({
   };
 }
 
+// ---------------------------------------------------------------------------
+// Benchmark acceptance gates carried over from the overture20 20x5 run.
+// Three gates from the previous benchmark apply unchanged to the current
+// pipeline (v11+):
+//   1. per-cell gate PASS rate (evaluateIso3dGate) >= 90%;
+//   2. OKLab L light-normalize within tolerance rate >= 90% (when enabled);
+//   3. cross-style consistency (C1, evaluateIso3dConsistency) tile rate >= 90%.
+// evaluateIso3dBenchmarkGates aggregates a finished batch report's results
+// (and its consistency block) against those targets; iso3d_batch.mjs stores
+// the returned object as report.benchmarkGates and logs iso3d-gates:.
+// ---------------------------------------------------------------------------
+export const ISO3D_BENCHMARK_GATE_TARGETS = Object.freeze({
+  perCellGatePassRate: 0.9,
+  lightNormalizeRate: 0.9,
+  consistencyTileRate: 0.9,
+});
+
+export function evaluateIso3dBenchmarkGates({ results = [], consistency = null, targets = {} } = {}) {
+  const T = { ...ISO3D_BENCHMARK_GATE_TARGETS, ...targets };
+  const cells = (Array.isArray(results) ? results : []).filter((r) => r && !r.dryRun && r.ok && r.gate);
+  const total = cells.length;
+  const cellId = (r) => r.tile || `z${r.z}/${r.x}_${r.y}`;
+  const gateFailures = cells
+    .filter((r) => !(r.gate && r.gate.ok))
+    .map((r) => ({
+      tile: cellId(r),
+      style: r.style || null,
+      failures: r.gate && Array.isArray(r.gate.failures) ? [...r.gate.failures] : ["gate-missing"],
+    }));
+  const gatePassed = total - gateFailures.length;
+  const gateRate = total ? gatePassed / total : 0;
+  const perCellGate = {
+    passed: gatePassed,
+    total,
+    rate: +gateRate.toFixed(4),
+    target: T.perCellGatePassRate,
+    ok: total > 0 && gateRate >= T.perCellGatePassRate,
+    failures: gateFailures,
+  };
+  const lightCells = cells.filter((r) => r.lightNormalize && typeof r.lightNormalize.withinTolerance === "boolean");
+  const lightApplicable = lightCells.length > 0;
+  const lightPassed = lightCells.filter((r) => r.lightNormalize.withinTolerance).length;
+  const lightRate = lightApplicable && total ? lightPassed / total : null;
+  const lightNormalize = lightApplicable
+    ? {
+        applicable: true,
+        passed: lightPassed,
+        total,
+        rate: +lightRate.toFixed(4),
+        target: T.lightNormalizeRate,
+        ok: lightRate >= T.lightNormalizeRate,
+        failures: cells
+          .filter((r) => !(r.lightNormalize && r.lightNormalize.withinTolerance))
+          .map((r) => ({ tile: cellId(r), style: r.style || null })),
+      }
+    : { applicable: false, passed: 0, total, rate: null, target: T.lightNormalizeRate, ok: true, failures: [] };
+  const cs = consistency && consistency.summary ? consistency.summary : null;
+  let consistencyGate;
+  if (cs && Number(cs.tiles) > 0) {
+    const tiles = Number(cs.tiles);
+    const passed = Number.isFinite(Number(cs.passed)) ? Number(cs.passed) : tiles;
+    const rate = tiles ? passed / tiles : 0;
+    consistencyGate = {
+      applicable: true,
+      tiles,
+      passed,
+      rate: +rate.toFixed(4),
+      target: T.consistencyTileRate,
+      ok: rate >= T.consistencyTileRate,
+      failures: (Array.isArray(consistency.tiles) ? consistency.tiles : [])
+        .filter((t) => t && t.ok === false)
+        .map((t) => ({ tile: t.tile || "", failures: Array.isArray(t.failures) ? [...t.failures] : [] })),
+    };
+  } else {
+    consistencyGate = { applicable: false, tiles: 0, passed: 0, rate: null, target: T.consistencyTileRate, ok: true, failures: [] };
+  }
+  const ok = perCellGate.ok && lightNormalize.ok && consistencyGate.ok;
+  return { targets: T, cells: total, perCellGate, lightNormalize, consistency: consistencyGate, ok };
+}
+

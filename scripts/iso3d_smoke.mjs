@@ -144,6 +144,8 @@ import {
   ISO3D_CONSISTENCY_LIMITS,
   analyzeIso3dBlockSignature,
   evaluateIso3dConsistency,
+  ISO3D_BENCHMARK_GATE_TARGETS,
+  evaluateIso3dBenchmarkGates,
 } from "./lib/iso3d_gate.mjs";
 import { compositeIso3dWaterRgb } from "./lib/iso3d_water_composite.mjs";
 import {
@@ -1448,6 +1450,28 @@ check("consistency: missing style fails", cMissing.ok === false && cMissing.fail
 const seedRenders = ISO3D_STYLES.map((style, i) => ({ style, seed: i === 0 ? 42 : 43, renderRgb: geometryRgb() }));
 const cSeed = evaluateIso3dConsistency({ tile: "t-seed", renders: seedRenders });
 check("consistency: differing seeds fail", cSeed.ok === false && cSeed.failures.some((f) => f.startsWith("C1-seed-mismatch:")), cSeed.failures.join(","));
+// Benchmark gates: all previous overture20 gates aggregated against >=90% targets
+check("benchmark gates: three prior gate targets are 90% each", ISO3D_BENCHMARK_GATE_TARGETS.perCellGatePassRate === 0.9 && ISO3D_BENCHMARK_GATE_TARGETS.lightNormalizeRate === 0.9 && ISO3D_BENCHMARK_GATE_TARGETS.consistencyTileRate === 0.9);
+const bgResults = (gatePass, lightPass, total) => Array.from({ length: total }, (_, i) => ({
+  tile: "t" + i, style: ISO3D_STYLES[i % 5], ok: true,
+  gate: { ok: i < gatePass, failures: i < gatePass ? [] : ["S3-built-growth:0.700>0.582"] },
+  lightNormalize: i < lightPass ? { withinTolerance: true } : { withinTolerance: false },
+}));
+const bgPass = evaluateIso3dBenchmarkGates({ results: bgResults(19, 20, 20), consistency: { summary: { tiles: 20, passed: 19 }, tiles: [{ tile: "t3", ok: false, failures: ["C1-structure-spread:0.200>0.08"] }] } });
+check("benchmark gates: 19/20 gate, 20/20 light and 19/20 consistency pass all three >= 90% targets", bgPass.ok === true && bgPass.perCellGate.ok === true && bgPass.perCellGate.rate === 0.95 && bgPass.lightNormalize.ok === true && bgPass.lightNormalize.rate === 1 && bgPass.consistency.ok === true && bgPass.consistency.rate === 0.95 && bgPass.perCellGate.failures.length === 1 && bgPass.consistency.failures.length === 1, JSON.stringify(bgPass).slice(0, 300));
+const bgGateFail = evaluateIso3dBenchmarkGates({ results: bgResults(17, 20, 20), consistency: { summary: { tiles: 20, passed: 20 }, tiles: [] } });
+check("benchmark gates: gate PASS below 90% fails the overall gate", bgGateFail.ok === false && bgGateFail.perCellGate.ok === false && bgGateFail.perCellGate.rate === 0.85 && bgGateFail.lightNormalize.ok === true && bgGateFail.consistency.ok === true && bgGateFail.perCellGate.failures.length === 3, JSON.stringify(bgGateFail.perCellGate).slice(0, 200));
+const bgConsFail = evaluateIso3dBenchmarkGates({ results: bgResults(20, 20, 20), consistency: { summary: { tiles: 20, passed: 17 }, tiles: [] } });
+check("benchmark gates: consistency below 90% fails the overall gate", bgConsFail.ok === false && bgConsFail.perCellGate.ok === true && bgConsFail.consistency.ok === false && bgConsFail.consistency.rate === 0.85);
+const bgLightFail = evaluateIso3dBenchmarkGates({ results: bgResults(20, 17, 20), consistency: { summary: { tiles: 20, passed: 20 }, tiles: [] } });
+check("benchmark gates: light-normalize tolerance below 90% fails the overall gate", bgLightFail.ok === false && bgLightFail.lightNormalize.applicable === true && bgLightFail.lightNormalize.ok === false && bgLightFail.lightNormalize.rate === 0.85 && bgLightFail.lightNormalize.failures.length === 3);
+const bgNoLight = evaluateIso3dBenchmarkGates({ results: bgResults(20, 0, 20).map((r) => ({ ...r, lightNormalize: undefined })), consistency: { summary: { tiles: 20, passed: 20 } } });
+check("benchmark gates: light gate is not applicable when light-normalize was not run", bgNoLight.ok === true && bgNoLight.lightNormalize.applicable === false && bgNoLight.lightNormalize.ok === true && bgNoLight.lightNormalize.rate === null);
+const bgNoCons = evaluateIso3dBenchmarkGates({ results: bgResults(20, 20, 20), consistency: null });
+check("benchmark gates: consistency gate is not applicable without a consistency block", bgNoCons.ok === true && bgNoCons.consistency.applicable === false && bgNoCons.consistency.ok === true);
+const bgEmpty = evaluateIso3dBenchmarkGates({ results: [], consistency: null });
+check("benchmark gates: empty results fail closed", bgEmpty.ok === false && bgEmpty.cells === 0 && bgEmpty.perCellGate.ok === false);
+
 const waterRenders = (extraStyle = null) => ISO3D_STYLES.map((style) => {
   const rgb = makeRgb(BEIGE);
   const hex = ISO3D_WATER_HEX[style].replace(/^#/, "");

@@ -49,6 +49,7 @@ import {
   evaluateIso3dGate,
   buildIso3dSourceMasks,
   evaluateIso3dConsistency,
+  evaluateIso3dBenchmarkGates,
   ISO3D_CONSISTENCY_LIMITS,
 } from "./lib/iso3d_gate.mjs";
 import { compositeIso3dWater } from "./lib/iso3d_water_composite.mjs";
@@ -1231,6 +1232,24 @@ if (!DRY_RUN && report.results.some((r) => r.ok && r.outPath)) {
   } catch (e) {
     console.log("iso3d-consistency: error " + String(e.message).slice(0, 160));
   }
+}
+// Benchmark gates (all three previous overture20 gates): per-cell gate PASS,
+// OKLab light-normalize tolerance and cross-style consistency each >= 90%.
+if (!DRY_RUN && report.results.some((r) => r.ok && r.gate)) {
+  const benchmarkGates = evaluateIso3dBenchmarkGates({
+    results: report.results,
+    consistency: report.consistency || null,
+  });
+  report.benchmarkGates = benchmarkGates;
+  saveReport();
+  const pctText = (v) => (v === null || v === undefined ? "n/a" : (v * 100).toFixed(1) + "%");
+  const g = benchmarkGates;
+  console.log(
+    "iso3d-gates: perCell=" + g.perCellGate.passed + "/" + g.perCellGate.total + " (" + pctText(g.perCellGate.rate) + ")" +
+    " light=" + (g.lightNormalize.applicable ? g.lightNormalize.passed + "/" + g.lightNormalize.total + " (" + pctText(g.lightNormalize.rate) + ")" : "n/a") +
+    " consistency=" + (g.consistency.applicable ? g.consistency.passed + "/" + g.consistency.tiles + " (" + pctText(g.consistency.rate) + ")" : "n/a") +
+    " overall=" + (g.ok ? "PASS" : "FAIL")
+  );
 }
 report.calls = calls;
 saveReport();
