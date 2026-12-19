@@ -12,6 +12,9 @@ import {
   denseBuiltClause,
   PARK_TREE_MIN_COVER,
   PARK_TREE_CLAUSE,
+  SPARSE_TREE_CANOPY_CLAUSE,
+  SPARSE_GROUND_LOCKS,
+  sparseGroundLockClause,
   INFILL_HOUSES_REQUIRED,
   infillHousesClause,
   PRESERVE_ONLY_CLAUSE,
@@ -312,6 +315,25 @@ check("park trees: min cover threshold is 0.05", PARK_TREE_MIN_COVER === 0.05);
 check("park trees: clause avoids forbidden pine/sakura/cherry triggers", !/\b(pine|pines|sakura|cherry)\b/i.test(PARK_TREE_CLAUSE));
 check("park trees: clause requires flat round top-down circular broadleaf canopies", /flat round top-down circular broadleaf canopies/i.test(PARK_TREE_CLAUSE) && /zero side-view tree trunks/i.test(PARK_TREE_CLAUSE));
 
+// Sparse botanical tree canopy + per-style ground lock
+for (const style of ISO3D_STYLES) {
+  const sp = buildIso3dPrompt({ style, promptClass: "LAND", waterFrac: 0, forestFrac: 0.064, builtFrac: 0.031 });
+  check(`sparse trees LAND ${style}: audited ok with botanical canopy clause`, sp.ok === true && sp.prompt.includes(SPARSE_TREE_CANOPY_CLAUSE) && !sp.prompt.includes(PARK_TREE_CLAUSE), sp.audit.failures.join(","));
+  check(`sparse trees LAND ${style}: ground lock carries the style ground description`, sp.prompt.includes(sparseGroundLockClause(style)) && sp.prompt.includes(`exactly as ${SPARSE_GROUND_LOCKS[style]}`), sp.prompt.slice(0, 200));
+  const spw = buildIso3dPrompt({ style, promptClass: "WATER_STYLE", waterFrac: 0.2, forestFrac: 0.1, builtFrac: 0.05 });
+  check(`sparse trees WATER_STYLE ${style}: audited ok with botanical clause, ground lock and green-parcel guard`, spw.ok === true && spw.prompt.includes(SPARSE_TREE_CANOPY_CLAUSE) && spw.prompt.includes(sparseGroundLockClause(style)) && spw.prompt.includes("Keep the foliage on the land parcels"), spw.audit.failures.join(","));
+  const mid = buildIso3dPrompt({ style, promptClass: "LAND", waterFrac: 0, forestFrac: 0.064, builtFrac: 0.6 });
+  check(`sparse trees ${style}: non-sparse prompt keeps park clause and no ground lock`, mid.ok === true && mid.prompt.includes(PARK_TREE_CLAUSE) && !mid.prompt.includes("GROUND LOCK:") && !mid.prompt.includes(SPARSE_TREE_CANOPY_CLAUSE), mid.audit.failures.join(","));
+  const bareSparse = buildIso3dPrompt({ style, promptClass: "LAND", waterFrac: 0, forestFrac: 0.01, builtFrac: 0.031 });
+  check(`sparse trees ${style}: canopy clause omitted without green cover, ground lock stays`, bareSparse.ok === true && !bareSparse.prompt.includes(SPARSE_TREE_CANOPY_CLAUSE) && bareSparse.prompt.includes(sparseGroundLockClause(style)), bareSparse.audit.failures.join(","));
+}
+check("sparse trees: clause names feathery leaf clusters, branching gaps, dappled shadows and soil/moss transitions", /organic, feathery leaf clusters/i.test(SPARSE_TREE_CANOPY_CLAUSE) && /visible branching gaps/i.test(SPARSE_TREE_CANOPY_CLAUSE) && /varying canopy heights/i.test(SPARSE_TREE_CANOPY_CLAUSE) && /uneven rounded crowns/i.test(SPARSE_TREE_CANOPY_CLAUSE) && /soft dappled cast shadows/i.test(SPARSE_TREE_CANOPY_CLAUSE) && /leaf litter/i.test(SPARSE_TREE_CANOPY_CLAUSE) && /wild grass tufts/i.test(SPARSE_TREE_CANOPY_CLAUSE) && /natural soil and moss transition edges/i.test(SPARSE_TREE_CANOPY_CLAUSE) && /matte foliage/i.test(SPARSE_TREE_CANOPY_CLAUSE) && /neutral overcast daylight/i.test(SPARSE_TREE_CANOPY_CLAUSE));
+check("sparse trees: clause carries inline avoidance terms", /no pixel grid/i.test(SPARSE_TREE_CANOPY_CLAUSE) && /no sharp straight borders/i.test(SPARSE_TREE_CANOPY_CLAUSE) && /no pixel art/i.test(SPARSE_TREE_CANOPY_CLAUSE) && /no blocky edges/i.test(SPARSE_TREE_CANOPY_CLAUSE) && /no square hedges/i.test(SPARSE_TREE_CANOPY_CLAUSE) && /no flat vector circles/i.test(SPARSE_TREE_CANOPY_CLAUSE) && /no glossy plastic leaves/i.test(SPARSE_TREE_CANOPY_CLAUSE) && /no synthetic turf/i.test(SPARSE_TREE_CANOPY_CLAUSE));
+check("sparse trees: clause avoids forbidden pine/sakura/cherry triggers and sparse-conflict phrases", !/\b(pine|pines|sakura|cherry)\b/i.test(SPARSE_TREE_CANOPY_CLAUSE) && !SPARSE_FORBIDDEN_RE.test(SPARSE_TREE_CANOPY_CLAUSE) && !WATER_WORDS.test(SPARSE_TREE_CANOPY_CLAUSE));
+check("sparse ground lock: five styles carry distinct ground descriptions", ISO3D_STYLES.every((s) => typeof SPARSE_GROUND_LOCKS[s] === "string" && SPARSE_GROUND_LOCKS[s].length > 10) && new Set(ISO3D_STYLES.map((s) => SPARSE_GROUND_LOCKS[s])).size === 5);
+check("sparse ground lock: clause locks ground colour and forbids re-tinting", /GROUND LOCK: keep all open ground exactly as/i.test(sparseGroundLockClause("studioghibli")) && /do not re-tint, brighten, or darken the empty lower ground/i.test(sparseGroundLockClause("studioghibli")) && /add no objects on it/i.test(sparseGroundLockClause("studioghibli")));
+check("sparse ground lock: unknown style gives empty clause", sparseGroundLockClause("nope") === "");
+
 // Sparse urban tile no longer gets the "fill the footprint with houses" wording
 const sparseLand = buildIso3dPrompt({ style: "cyberpunk", promptClass: "LAND", builtFrac: 0.01, waterFrac: 0 });
 check("sparse tile avoids dense-houses directive", !/houses|buildings|towers/i.test(sparseLand.prompt));
@@ -403,6 +425,7 @@ check("swatch sparse: unknown variant throws", badVariant);
   check("pregrain: hash stays in 0..1 and deterministic", (() => { const h1 = preGrainHash2(3, 5, 7); return h1 >= 0 && h1 <= 1 && h1 === preGrainHash2(3, 5, 7) && h1 !== preGrainHash2(5, 3, 7); })());
   // Deterministic bypass for near-empty tiles
   check("det: defaults expose maxBuilt 0.08 and grid 16", ISO3D_DETERMINISTIC_DEFAULTS.maxBuilt === 0.08 && ISO3D_DETERMINISTIC_DEFAULTS.grid === 16);
+  check("det: defaults carry forest-edge feather and irregular crown parameters", ISO3D_DETERMINISTIC_DEFAULTS.fringeMinPx === 4 && ISO3D_DETERMINISTIC_DEFAULTS.fringeMaxPx === 12 && ISO3D_DETERMINISTIC_DEFAULTS.fringeAlphaMax === 0.28 && ISO3D_DETERMINISTIC_DEFAULTS.crownLobeAmp > 0 && ISO3D_DETERMINISTIC_DEFAULTS.crownEdgeJitter > 0 && ISO3D_DETERMINISTIC_DEFAULTS.understoryShade > 0 && ISO3D_DETERMINISTIC_DEFAULTS.understoryShade < 0.7);
   check("det: eligibility only below maxBuilt on LAND/WATER_STYLE",
     isDeterministicEligible({ cls: "LAND", builtFrac: 0.031 }) === true
     && isDeterministicEligible({ cls: "LAND", builtFrac: 0 }) === true
@@ -498,6 +521,29 @@ check("swatch sparse: unknown variant throws", badVariant);
   }
   check("det: tree blocks count as treeBlocks and real block as built", treeStatsOk);
   check("det: tree-block plate passes the gate with no hallucinated structure", treeGateOk, treeDetail.join(" | "));
+  // Forest-edge feather: a fractal-noise lobe breaks the tree block boundary
+  // into the ground block below, while ground far from the forest stays
+  // byte-identical to the unfeathered plate (ground lock).
+  const edgeOff = { fringeAlphaMax: 0, fringeShadow: 0, understoryShade: 0 };
+  const plainIso = renderIso3dDeterministicRgb({ rgb: darkRgb, style: "isometric", builtMask: split.builtMask, treeMask: split.treeMask, grid, size, options: edgeOff });
+  const feathIso = renderIso3dDeterministicRgb({ rgb: darkRgb, style: "isometric", builtMask: split.builtMask, treeMask: split.treeMask, grid, size });
+  const pAt = (buf, x, y) => buf[(y * size + x) * 3] + "," + buf[(y * size + x) * 3 + 1] + "," + buf[(y * size + x) * 3 + 2];
+  let farSame = true;
+  for (let y = 190; y < 250; y++) for (let x = 4; x < 60; x++) if (pAt(plainIso.data, x, y) !== pAt(feathIso.data, x, y)) farSame = false;
+  let nearChanged = 0;
+  const reachByCol = [];
+  for (let x = 4; x < 60; x++) {
+    let depth = 0;
+    for (let y = 64; y < 110; y++) if (pAt(plainIso.data, x, y) !== pAt(feathIso.data, x, y)) { depth = Math.max(depth, y - 63); nearChanged++; }
+    reachByCol.push(depth);
+  }
+  const reachMin = Math.min(...reachByCol), reachMax = Math.max(...reachByCol);
+  check("det: forest edge feathers into neighbouring ground with a jittered reach and locks far ground", farSame && nearChanged > 30 && reachMax >= 2 && reachMax - reachMin >= 1, JSON.stringify({ farSame, nearChanged, reachMin, reachMax }));
+  const plainGhibli = renderIso3dDeterministicRgb({ rgb: darkRgb, style: "studioghibli", builtMask: split.builtMask, treeMask: split.treeMask, grid, size, options: edgeOff });
+  const feathGhibli = renderIso3dDeterministicRgb({ rgb: darkRgb, style: "studioghibli", builtMask: split.builtMask, treeMask: split.treeMask, grid, size });
+  let underChanged = 0;
+  for (let y = 4; y < 60; y++) for (let x = 4; x < 60; x++) if (pAt(plainGhibli.data, x, y) !== pAt(feathGhibli.data, x, y)) underChanged++;
+  check("det: understory base and feathered edge change the tree block interior", underChanged > 500, String(underChanged));
 }
 
 // ---------------------------------------------------------------------------

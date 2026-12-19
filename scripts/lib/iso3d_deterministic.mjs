@@ -24,10 +24,15 @@
 //   - source water pixels inside the water mask -> flat style water tone;
 //   - everything else -> a smooth ground ramp from the blurred source-block
 //     luma plus soft mottling and deterministic micro-grain.
-// Tree crowns cover their tree / canopy blocks densely enough that the block
-// reads as green cover (never structure) while a low-alpha fringe breaks the
-// block silhouette into neighbouring ground blocks without lifting them over
-// the gate's structure cv threshold. Every style palette is chosen OUTSIDE
+// Tree crowns are irregular lobed silhouettes (3/5/7 harmonics + leaf-scale
+// edge jitter) with mixed leaf-cluster tones, branch gaps and height-shaded
+// highlights, sitting on a dark understory base inside each tree / canopy
+// block. Both sides of the block boundary are feathered by a fractal-noise
+// lobe 4-12 px wide: the understory fades in behind it and a low-alpha fringe,
+// soft dappled cast shadow and leaf-litter / grass-tuft speckles fade out over
+// neighbouring ground blocks, so the rectilinear block mask never shows as a
+// straight pixel staircase and ground blocks stay under the gate's structure
+// cv threshold. Every style palette is chosen OUTSIDE
 // that style's ISO3D_WATER_ENVELOPES so no ground / roof / wall / canopy pixel
 // (or 4x4 downsample blend) counts as invented water. Same source + style ->
 // identical bytes. Zero paid calls.
@@ -53,18 +58,50 @@ export const ISO3D_DETERMINISTIC_DEFAULTS = Object.freeze({
   // Tree-crown lattice: cell spacing and radius as fractions of one gate-grid
   // block (size / grid; 64px at 1024/16). A candidate crown is planted when
   // canopyDensity + (hash - 0.5) * densityNoise >= densityThreshold.
-  treeCellFrac: 0.15,
-  treeRadiusMinFrac: 0.075,
-  treeRadiusMaxFrac: 0.125,
-  treeDensityThreshold: 0.24,
+  treeCellFrac: 0.145,
+  treeRadiusMinFrac: 0.085,
+  treeRadiusMaxFrac: 0.148,
+  treeDensityThreshold: 0.22,
   treeDensityNoise: 0.18,
   // Density value given to a tree block (dark clump block) in the canopy field.
   treeDensity: 0.72,
   // A source built block with mean luma below this and g >= r - 8, g >= b + 8
   // is tree cover, not buildings.
   treeLumaMax: 128,
-  // Max alpha of a tree crown fringe that spills into a non-canopy ground block.
+  // Crown outline: irregular organic silhouette from 3/5/7-lobe harmonics plus
+  // leaf-scale edge jitter (fractions of the crown radius) so crowns are never
+  // flat vector circles.
+  crownLobeAmp: 0.16,
+  crownEdgeJitter: 0.10,
+  // Leaf-cluster colour mixing between adjacent canopy tones (0..1) and the
+  // darkening of branching gaps inside a crown.
+  crownClusterMix: 0.55,
+  crownGapDarken: 0.80,
+  // Forest-edge feather (px at 1024, scaled with output size): a fractal-noise
+  // lobe 4-12 px wide breaks the rectilinear tree / canopy block boundary on
+  // both sides. fringeAlphaMax is the max blend alpha into a neighbouring
+  // ground block; fringeSpecklePx / fringeShadowMax are the extra reach (px at
+  // 1024) of leaf-litter and wild grass-tuft speckles and of the soft dappled
+  // cast shadow falling out of the canopy; fringeShadow is the darkening cap.
+  fringeMinPx: 4,
+  fringeMaxPx: 12,
   fringeAlphaMax: 0.28,
+  fringeSpecklePx: 8,
+  fringeShadowMax: 14,
+  fringeShadow: 0.08,
+  // Organic carve of the rectilinear block edge (px at 1024): a fractal-noise
+  // contour eats up to carveMaxPx into the tree / canopy block edge so the
+  // visible foliage boundary meanders and never reads as a straight pixel
+  // staircase; edgeFeatherPx softens that contour and the understory fade.
+  carveMaxPx: 12,
+  edgeFeatherPx: 5,
+  // Width (px at 1024) of the moss / soil rim just outside the carved foliage
+  // contour; farther out the carved gap returns to plain ground colour so no
+  // rectangular block sleeve shows.
+  mossBandPx: 5,
+  // Understory base inside tree / canopy blocks: crown gaps read as shadowed
+  // foliage and branch gaps, not bare ground. Multiplier on the canopy tones.
+  understoryShade: 0.54,
   seed: 0x51ed270b,
 });
 
@@ -151,6 +188,19 @@ function smoothNoise2(x, y, period, seed) {
   const top = a + (b - a) * u;
   const bot = c + (d - c) * u;
   return top + (bot - top) * v;
+}
+
+// Fractal (multi-octave) value noise in 0..1: organic boundary contours for
+// the forest-edge feather instead of a straight block line.
+function fbmNoise2(x, y, period, seed, octaves = 3) {
+  let amp = 0.5, sum = 0, norm = 0, p = period;
+  for (let i = 0; i < octaves; i++) {
+    sum += amp * smoothNoise2(x, y, p, seed + i * 1013);
+    norm += amp;
+    amp *= 0.5;
+    p *= 0.5;
+  }
+  return sum / norm;
 }
 
 function clampByte(v) {
@@ -283,7 +333,8 @@ function houseColor(u, v, h, pal, inkLight) {
 
 function treeColor(u, v, t, pal) {
   const dx = u - t.cx, dy = v - t.cy;
-  const rr = t.r;
+  const ang = Math.atan2(dy, dx);
+  const rr = t.r * (1 + 0.14 * Math.sin(3 * ang + t.cx * 41) + 0.08 * Math.sin(5 * ang + t.cy * 67) + 0.05 * Math.sin(7 * ang + t.cx * 113));
   if (dx * dx + dy * dy > rr * rr) return null;
   const dist = Math.sqrt(dx * dx + dy * dy) / rr;
   const base = pal.canopies[t.ci % 4];
@@ -491,10 +542,243 @@ export function renderIso3dDeterministicRgb({
     }
   }
 
+  // Pass 1.5: forest-edge treatment. The rectilinear tree / canopy block mask
+  // is warped into an organic canopy contour: a fractal-noise carve up to
+  // carveMaxPx eats into the block edge (ground bays, scalloped peninsulas, a
+  // wavy boundary instead of a straight staircase) and a dark understory base
+  // fades in behind that contour; outside, the same noise projects a feathered
+  // 4-12 px fringe, a soft dappled cast shadow and sparse leaf-litter / wild
+  // grass-tuft speckles onto neighbouring ground blocks.
+  const pxScale = size / 1024;
+  let hasTreeBlocks = false;
+  for (let i = 0; i < G * G; i++) if (isTreeKind[i]) { hasTreeBlocks = true; break; }
+  let distInMap = null, distOutMap = null;
+  const clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
+  const edgePeriod = Math.max(3, 34 * pxScale);
+  const edgeDetailPeriod = Math.max(2, 11 * pxScale);
+  // Multi-scale organic edge field (coarse canopy lobes + finer leaf lobes).
+  const edgeNoiseAt = (x, y) => {
+    const a = fbmNoise2(x, y, edgePeriod, seed ^ 0x4e17, 4);
+    const b = fbmNoise2(x + 37, y + 11, edgeDetailPeriod, seed ^ 0x4f28, 2);
+    return a * 0.7 + b * 0.3;
+  };
+  // How far inside a tree / canopy block the boundary is carved back (px).
+  const carveAt = (x, y) => {
+    const t = clamp01((edgeNoiseAt(x, y) - 0.24) / 0.5);
+    return O.carveMaxPx * pxScale * t * t * (3 - 2 * t);
+  };
+  const sampleDistMap = (map, x, y) => {
+    const gx = Math.min(size - 1.001, Math.max(0, x)), gy = Math.min(size - 1.001, Math.max(0, y));
+    const ix = Math.floor(gx), iy = Math.floor(gy), tx = gx - ix, ty = gy - iy;
+    const i00 = iy * size + ix, i10 = i00 + 1, i01 = i00 + size, i11 = i01 + 1;
+    const top = map[i00] * (1 - tx) + map[i10] * tx;
+    const bot = map[i01] * (1 - tx) + map[i11] * tx;
+    return top + (bot - top) * ty;
+  };
+  // Signed depth of the carved forest interior at a pixel (negative = outside).
+  const forestDepthAt = (x, y) => {
+    if (!distInMap) return -1;
+    const bx = Math.min(G - 1, Math.floor((x * G) / size));
+    const by = Math.min(G - 1, Math.floor((y * G) / size));
+    if (!isTreeKind[by * G + bx]) return -1;
+    return sampleDistMap(distInMap, x, y) - carveAt(x, y);
+  };
+  if (hasTreeBlocks && (O.fringeAlphaMax > 0 || O.fringeShadow > 0 || O.understoryShade > 0)) {
+    const fringeMin = Math.max(2, O.fringeMinPx * pxScale);
+    const fringeMax = Math.max(fringeMin + 1, O.fringeMaxPx * pxScale);
+    const speckleMax = fringeMax + Math.max(2, O.fringeSpecklePx * pxScale);
+    const shadowReach = Math.max(2, O.fringeShadowMax * pxScale);
+    const shadowMax = fringeMax + shadowReach;
+    const cut = Math.max(shadowMax, (O.carveMaxPx + 20) * pxScale) + 8 * pxScale + 2;
+    const INF = cut + 2;
+    const distIn = new Float32Array(size * size);
+    const distOut = new Float32Array(size * size);
+    distInMap = distIn;
+    distOutMap = distOut;
+    for (let y = 0; y < size; y++) {
+      const by = Math.min(G - 1, Math.floor((y * G) / size));
+      const row = y * size;
+      for (let x = 0; x < size; x++) {
+        const t = isTreeKind[by * G + Math.min(G - 1, Math.floor((x * G) / size))];
+        const pi = row + x;
+        distIn[pi] = t ? INF : 0;
+        distOut[pi] = t ? 0 : INF;
+      }
+    }
+    // Chamfer 3-4 distance transforms (two passes each, capped at cut): distIn
+    // = distance inside tree blocks to the nearest non-tree pixel; distOut =
+    // distance outside to the nearest tree pixel.
+    const D = 1.41421356;
+    for (let y = 0; y < size; y++) {
+      const row = y * size;
+      for (let x = 0; x < size; x++) {
+        const i = row + x;
+        let a = distIn[i];
+        if (a > 0) {
+          if (x > 0) a = Math.min(a, distIn[i - 1] + 1);
+          if (y > 0) {
+            const up = i - size;
+            a = Math.min(a, distIn[up] + 1);
+            if (x > 0) a = Math.min(a, distIn[up - 1] + D);
+            if (x < size - 1) a = Math.min(a, distIn[up + 1] + D);
+          }
+          distIn[i] = a > INF ? INF : a;
+        }
+        let b = distOut[i];
+        if (b > 0) {
+          if (x > 0) b = Math.min(b, distOut[i - 1] + 1);
+          if (y > 0) {
+            const up = i - size;
+            b = Math.min(b, distOut[up] + 1);
+            if (x > 0) b = Math.min(b, distOut[up - 1] + D);
+            if (x < size - 1) b = Math.min(b, distOut[up + 1] + D);
+          }
+          distOut[i] = b > INF ? INF : b;
+        }
+      }
+    }
+    for (let y = size - 1; y >= 0; y--) {
+      const row = y * size;
+      for (let x = size - 1; x >= 0; x--) {
+        const i = row + x;
+        let a = distIn[i];
+        if (a > 0) {
+          if (x < size - 1) a = Math.min(a, distIn[i + 1] + 1);
+          if (y < size - 1) {
+            const dn = i + size;
+            a = Math.min(a, distIn[dn] + 1);
+            if (x > 0) a = Math.min(a, distIn[dn - 1] + D);
+            if (x < size - 1) a = Math.min(a, distIn[dn + 1] + D);
+          }
+          distIn[i] = a > INF ? INF : a;
+        }
+        let b = distOut[i];
+        if (b > 0) {
+          if (x < size - 1) b = Math.min(b, distOut[i + 1] + 1);
+          if (y < size - 1) {
+            const dn = i + size;
+            b = Math.min(b, distOut[dn] + 1);
+            if (x > 0) b = Math.min(b, distOut[dn - 1] + D);
+            if (x < size - 1) b = Math.min(b, distOut[dn + 1] + D);
+          }
+          distOut[i] = b > INF ? INF : b;
+        }
+      }
+    }
+    const undA = pal.canopies[3], undB = pal.canopies[1];
+    const toneA = pal.canopies[1], toneB = pal.canopies[3];
+    const edgeFeatherPx = Math.max(2, O.edgeFeatherPx * pxScale);
+    const carveFull = O.carveMaxPx * pxScale + edgeFeatherPx;
+    for (let y = 0; y < size; y++) {
+      const by = Math.min(G - 1, Math.floor((y * G) / size));
+      for (let x = 0; x < size; x++) {
+        const bx = Math.min(G - 1, Math.floor((x * G) / size));
+        const pi = y * size + x;
+        const o = pi * 3;
+        const kind = kinds[by * G + bx];
+        if (kind === "tree" || kind === "canopy") {
+          if (O.understoryShade <= 0) continue;
+          const d = distIn[pi];
+          if (d <= 0) continue;
+          // Carve the rectilinear block edge back along the organic contour:
+          // pixels inside the carved zone keep their ground base colour.
+          let a;
+          if (d >= carveFull) a = 1;
+          else {
+            const edge = d - carveAt(x, y);
+            if (edge <= 0) {
+              // Carved gap: a narrow moss / soil rim just outside the organic
+              // foliage contour (natural ground-moss transition); farther out
+              // the gap stays plain ground colour so the block rectangle never
+              // shows as a tinted sleeve.
+              const mossT = clamp01(1 + edge / Math.max(2, O.mossBandPx * pxScale));
+              if (mossT <= 0) continue;
+              const m0 = pal.canopies[2];
+              const gm = 0.42 * mossT;
+              out[o] = clampByte(out[o] * (1 - gm) + m0[0] * 0.86 * gm);
+              out[o + 1] = clampByte(out[o + 1] * (1 - gm) + m0[1] * 0.86 * gm);
+              out[o + 2] = clampByte(out[o + 2] * (1 - gm) + m0[2] * 0.86 * gm);
+              continue;
+            }
+            const reach = clamp01(edge / edgeFeatherPx);
+            a = reach * reach * (3 - 2 * reach);
+          }
+          if (a <= 0) continue;
+          const n1 = smoothNoise2(x, y, Math.max(3, 16 * pxScale), seed ^ 0x6b11);
+          const n2 = smoothNoise2(x + 5, y + 3, Math.max(2, 6.5 * pxScale), seed ^ 0x7c22);
+          const tone = clamp01(n1 * 0.65 + n2 * 0.35);
+          const uk = O.understoryShade * (0.88 + 0.24 * n2);
+          const ur = (undA[0] + (undB[0] - undA[0]) * tone) * uk;
+          const ug = (undA[1] + (undB[1] - undA[1]) * tone) * uk;
+          const ub = (undA[2] + (undB[2] - undA[2]) * tone) * uk;
+          out[o] = clampByte(out[o] * (1 - a) + ur * a);
+          out[o + 1] = clampByte(out[o + 1] * (1 - a) + ug * a);
+          out[o + 2] = clampByte(out[o + 2] * (1 - a) + ub * a);
+          continue;
+        }
+        if (kind !== "ground" || waterOut[pi]) continue;
+        const dOut = distOut[pi];
+        if (dOut <= 0 || dOut > shadowMax) continue;
+        // Distance from the carved organic canopy contour, not from the
+        // rectilinear block edge, so fringe / shadow / speckles follow the
+        // meandering foliage line.
+        const d = dOut + carveAt(x, y);
+        if (d > shadowMax) continue;
+        const fn = edgeNoiseAt(x, y);
+        const R = fringeMin + (fringeMax - fringeMin) * clamp01((fn - 0.18) / 0.64);
+        // 1) soft dappled cast shadow falling from the canopy edge onto ground.
+        if (O.fringeShadow > 0 && d <= R + shadowReach) {
+          const dap = smoothNoise2(x + 17, y + 5, Math.max(2, 11 * pxScale), seed ^ 0xa47d);
+          const sh = 1 - clamp01(d / (R + shadowReach));
+          const k = 1 - O.fringeShadow * sh * Math.max(0, (dap - 0.30) / 0.70);
+          if (k < 1) {
+            out[o] = clampByte(out[o] * k);
+            out[o + 1] = clampByte(out[o + 1] * k);
+            out[o + 2] = clampByte(out[o + 2] * k);
+          }
+        }
+        // 2) feathered understory fringe with a lobed, leaf-speckled alpha.
+        if (O.fringeAlphaMax > 0 && d < R + 1) {
+          const reach = clamp01(1 - d / (R + 1));
+          const feather = reach * reach * (3 - 2 * reach);
+          const leafN = smoothNoise2(x + 11, y + 7, Math.max(1.5, 4.5 * pxScale), seed ^ 0x5f28);
+          const a = feather * O.fringeAlphaMax * (0.55 + 0.45 * leafN);
+          if (a > 0) {
+            const toneMix = smoothNoise2(x, y, Math.max(2, 9 * pxScale), seed ^ 0x6039);
+            const k = 0.74 + 0.20 * leafN;
+            const fr = (toneA[0] + (toneB[0] - toneA[0]) * toneMix) * k;
+            const fg = (toneA[1] + (toneB[1] - toneA[1]) * toneMix) * k;
+            const fb = (toneA[2] + (toneB[2] - toneA[2]) * toneMix) * k;
+            out[o] = clampByte(out[o] * (1 - a) + fr * a);
+            out[o + 1] = clampByte(out[o + 1] * (1 - a) + fg * a);
+            out[o + 2] = clampByte(out[o + 2] * (1 - a) + fb * a);
+          }
+          continue;
+        }
+        // 3) sparse leaf litter / wild grass-tuft speckles just outside the lobe.
+        if (O.fringeAlphaMax > 0 && d <= speckleMax) {
+          const h = detHash2(x, y, seed ^ 0x714a);
+          const patch = smoothNoise2(x + 3, y + 9, Math.max(2, 10 * pxScale), seed ^ 0x825b);
+          if (h < 0.06 + 0.07 * patch) {
+            const a = 0.10 + 0.10 * detHash2(x + 1, y + 1, seed ^ 0x936c);
+            const g0 = pal.canopies[2];
+            out[o] = clampByte(out[o] * (1 - a) + g0[0] * 0.92 * a);
+            out[o + 1] = clampByte(out[o + 1] * (1 - a) + g0[1] * 0.92 * a);
+            out[o + 2] = clampByte(out[o + 2] * (1 - a) + g0[2] * 0.92 * a);
+          }
+        }
+      }
+    }
+  }
+
   // Pass 2: tree crowns on a jittered lattice driven by the canopy density.
+  // Each crown is an irregular lobed silhouette (3/5/7 harmonics + leaf-scale
+  // edge jitter) with mixed leaf-cluster tones, branch-gap darkening and a
+  // height-driven highlight, so no crown reads as a flat vector circle.
   const crowns = [];
   const cell = Math.max(4, bs * O.treeCellFrac);
   const cols = Math.ceil(size / cell) + 1, rows = Math.ceil(size / cell) + 1;
+  const maxLobe = 1 + O.crownLobeAmp + 0.05 + O.crownEdgeJitter;
   for (let gy = 0; gy < rows; gy++) {
     for (let gx = 0; gx < cols; gx++) {
       const h = detHash2(gx, gy, seed ^ 0x1f2e);
@@ -505,25 +789,48 @@ export function renderIso3dDeterministicRgb({
       if (dv <= 0.005) continue;
       if (dv + (h - 0.5) * O.treeDensityNoise < O.treeDensityThreshold) continue;
       const rad = bs * (O.treeRadiusMinFrac + detHash2(gx + 5, gy + 9, seed ^ 0x4c6d) * (O.treeRadiusMaxFrac - O.treeRadiusMinFrac));
-      // The whole crown must fit inside the tree / canopy block union so no
-      // crown is sliced straight along a block boundary; the forest edge is
-      // then the round silhouette of the outermost crowns.
+      // The whole lobed crown must fit inside the carved forest contour (when
+      // the edge pass runs) or the tree / canopy block union otherwise, so no
+      // crown is sliced straight along a block boundary; the forest edge is the
+      // scalloped silhouette of the outermost crowns plus the carved understory
+      // contour and feathered fringe painted in pass 1.5.
       let fits = true;
-      for (let k = 0; k < 12; k++) {
-        const ang = (k / 12) * Math.PI * 2;
-        const qx = Math.min(size - 1, Math.max(0, px + Math.cos(ang) * rad * 1.02));
-        const qy = Math.min(size - 1, Math.max(0, py + Math.sin(ang) * rad * 1.02));
-        const qbi = Math.min(G - 1, Math.floor((qy * G) / size)) * G + Math.min(G - 1, Math.floor((qx * G) / size));
-        if (!isTreeKind[qbi]) { fits = false; break; }
+      if (distInMap) {
+        if (forestDepthAt(px, py) < rad * 0.2) fits = false;
+        for (let k = 0; fits && k < 16; k++) {
+          const ang = (k / 16) * Math.PI * 2;
+          const qx = Math.min(size - 1.001, Math.max(0, px + Math.cos(ang) * rad * maxLobe * 1.02));
+          const qy = Math.min(size - 1.001, Math.max(0, py + Math.sin(ang) * rad * maxLobe * 1.02));
+          if (forestDepthAt(qx, qy) < 0.5) fits = false;
+        }
+      } else {
+        for (let k = 0; k < 16; k++) {
+          const ang = (k / 16) * Math.PI * 2;
+          const qx = Math.min(size - 1, Math.max(0, px + Math.cos(ang) * rad * maxLobe * 1.02));
+          const qy = Math.min(size - 1, Math.max(0, py + Math.sin(ang) * rad * maxLobe * 1.02));
+          const qbi = Math.min(G - 1, Math.floor((qy * G) / size)) * G + Math.min(G - 1, Math.floor((qx * G) / size));
+          if (!isTreeKind[qbi]) { fits = false; break; }
+        }
       }
       if (!fits) continue;
-      crowns.push({ x: px, y: py, r: rad, ci: Math.floor(h * 4) % 4, ph: detHash2(gx + 2, gy + 7, seed ^ 0x5d7e) });
+      const ci = Math.floor(h * 4) % 4;
+      crowns.push({
+        x: px, y: py, r: rad, ci,
+        ci2: (ci + 1 + (Math.floor(detHash2(gx + 8, gy + 4, seed ^ 0x6e8f) * 3) % 3)) % 4,
+        ph: detHash2(gx + 2, gy + 7, seed ^ 0x5d7e),
+        ph2: detHash2(gx + 4, gy + 1, seed ^ 0x6e8f),
+        ph3: detHash2(gx + 9, gy + 3, seed ^ 0x7f90),
+        hgt: 0.88 + 0.18 * detHash2(gx + 6, gy + 8, seed ^ 0x81a1),
+      });
     }
   }
-  const shDx = Math.round(bs * 0.045), shDy = Math.round(bs * 0.055);
+  // Paint lower crowns first, taller crowns on top (varying canopy heights).
+  crowns.sort((a, b) => a.hgt - b.hgt || a.x - b.x || a.y - b.y);
+  const shDx = Math.round(bs * 0.04), shDy = Math.round(bs * 0.05);
   // Contact shadows first (only inside tree / canopy blocks and on land).
   for (const c of crowns) {
-    const sx0 = c.x + shDx, sy0 = c.y + shDy;
+    const off = 1 + (c.hgt - 0.88) * 1.2;
+    const sx0 = c.x + shDx * off, sy0 = c.y + shDy * off;
     const x0 = Math.max(0, Math.floor(sx0 - c.r)), x1 = Math.min(size - 1, Math.ceil(sx0 + c.r));
     const y0 = Math.max(0, Math.floor(sy0 - c.r)), y1 = Math.min(size - 1, Math.ceil(sy0 + c.r));
     for (let py = y0; py <= y1; py++) {
@@ -536,34 +843,51 @@ export function renderIso3dDeterministicRgb({
         const bi = Math.min(G - 1, Math.floor((py * G) / size)) * G + Math.min(G - 1, Math.floor((px * G) / size));
         if (!isTreeKind[bi]) continue;
         const o = pi * 3;
-        out[o] = clampByte(out[o] * 0.82);
-        out[o + 1] = clampByte(out[o + 1] * 0.82);
-        out[o + 2] = clampByte(out[o + 2] * 0.82);
+        out[o] = clampByte(out[o] * 0.80);
+        out[o + 1] = clampByte(out[o + 1] * 0.80);
+        out[o + 2] = clampByte(out[o + 2] * 0.80);
       }
     }
   }
-  // Crowns (full inside tree / canopy blocks, soft fringe into other ground).
+  // Crowns (full inside tree / canopy blocks, on top of the understory base).
   for (const c of crowns) {
-    const baseC = pal.canopies[c.ci];
-    const x0 = Math.max(0, Math.floor(c.x - c.r)), x1 = Math.min(size - 1, Math.ceil(c.x + c.r));
-    const y0 = Math.max(0, Math.floor(c.y - c.r)), y1 = Math.min(size - 1, Math.ceil(c.y + c.r));
+    const baseA = pal.canopies[c.ci];
+    const baseB = pal.canopies[c.ci2];
+    const bound = c.r * maxLobe;
+    const x0 = Math.max(0, Math.floor(c.x - bound)), x1 = Math.min(size - 1, Math.ceil(c.x + bound));
+    const y0 = Math.max(0, Math.floor(c.y - bound)), y1 = Math.min(size - 1, Math.ceil(c.y + bound));
+    const lobeK = (c.r * O.crownEdgeJitter);
     for (let py = y0; py <= y1; py++) {
       const dy = py + 0.5 - c.y;
       for (let px = x0; px <= x1; px++) {
-        const dx = px + 0.5 - c.x;
-        const d2 = dx * dx + dy * dy;
-        if (d2 > c.r * c.r) continue;
         const pi = py * size + px;
         if (waterOut[pi]) continue;
         const bi = Math.min(G - 1, Math.floor((py * G) / size)) * G + Math.min(G - 1, Math.floor((px * G) / size));
         if (!isTreeKind[bi]) continue;
-        const dist = Math.sqrt(d2) / c.r;
-        const light = (-dx - dy) / (c.r * 1.4142);
-        let k = 0.95 + 0.14 * light;
-        if (dist > 0.80) k *= 0.84;
-        else if (light > 0.35 && dist < 0.5) k *= 1.06;
-        k = Math.max(0.72, Math.min(1.12, k));
-        const cr = clampByte(baseC[0] * k), cg = clampByte(baseC[1] * k), cb = clampByte(baseC[2] * k);
+        const dx = px + 0.5 - c.x;
+        const d2 = dx * dx + dy * dy;
+        if (d2 > bound * bound) continue;
+        const rr = Math.sqrt(d2);
+        const ang = Math.atan2(dy, dx);
+        const lobes = 1
+          + O.crownLobeAmp * (0.62 * Math.sin(3 * ang + c.ph * 6.2832) + 0.38 * Math.sin(5 * ang + c.ph2 * 6.2832))
+          + 0.05 * Math.sin(7 * ang + c.ph3 * 6.2832);
+        const edgeN = smoothNoise2(px + c.ph * 23, py + c.ph2 * 31, Math.max(1.5, 3.2 * pxScale), seed ^ 0x92b2);
+        const rEff = c.r * lobes + (edgeN - 0.5) * 2 * lobeK;
+        if (rr > rEff) continue;
+        const dist = rr / rEff;
+        const light = (-dx - dy) / (rEff * 1.4142);
+        let k = c.hgt * (0.94 + 0.13 * light);
+        // Branching gaps and sunlit leaf clusters break the flat disc.
+        const gapN = smoothNoise2(px + 13, py + 3, Math.max(2, 5.5 * pxScale), seed ^ 0xb4d4);
+        if (gapN > 0.62 && dist > 0.22) k *= O.crownGapDarken;
+        else if (gapN < 0.36 && light > 0.05) k *= 1.07;
+        if (dist > 0.84) k *= 0.80;
+        k = Math.max(0.56, Math.min(1.16, k));
+        const mixT = Math.max(0, Math.min(1, (edgeN - 0.5) * 1.3 + 0.5)) * O.crownClusterMix;
+        const cr = clampByte((baseA[0] + (baseB[0] - baseA[0]) * mixT) * k);
+        const cg = clampByte((baseA[1] + (baseB[1] - baseA[1]) * mixT) * k);
+        const cb = clampByte((baseA[2] + (baseB[2] - baseA[2]) * mixT) * k);
         const o = pi * 3;
         out[o] = cr; out[o + 1] = cg; out[o + 2] = cb;
       }

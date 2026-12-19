@@ -75,6 +75,34 @@ export const PARK_TREE_MIN_COVER = 0.05;
 export const PARK_TREE_CLAUSE =
   "PARK TREES: every green park, lawn, or vegetated parcel visible in input_image_0 must be filled with clusters of flat round top-down circular tree canopies in the style foliage palette; do not leave green parcels as bare flat lawn, empty green fill, or treeless grass; use strictly flat round top-down circular broadleaf canopies with zero side-view tree trunks and zero conifer spires.";
 
+// Sparse-tile botanical tree clause. A sparse built tile keeps the rectilinear
+// tree / shrub mask of input_image_0; FLUX.2 [klein] reads hard rectilinear
+// edges literally at low denoise and drifts into flat colour fills or synthetic
+// blobs at high denoise. This describes irregular botanical silhouettes, canopy
+// physics and the ground transition explicitly, with inline avoidance terms
+// (the endpoint has no negative-prompt field). Kept free of water words, built
+// nouns, pine/sakura/cherry triggers and SPARSE_FORBIDDEN_RE phrases.
+export const SPARSE_TREE_CANOPY_CLAUSE =
+  "SPARSE TREE CANOPY: render the trees and shrubs visible in input_image_0 as an aerial orthographic view of natural deciduous trees, dense irregular shrubs, and wild understory foliage matched to the surrounding lighting: organic, feathery leaf clusters, visible branching gaps, varying canopy heights, and uneven rounded crowns of mixed olive, deep forest green, and muted sage leaves; add soft dappled cast shadows falling onto the ground, scattered leaf litter, small wild grass tufts, and natural soil and moss transition edges fading into the open ground; matte foliage under neutral overcast daylight, no pixel grid, no sharp straight borders, no pixel art, no blocky edges, no square hedges, no flat vector circles, no glossy plastic leaves, no synthetic turf.";
+
+// Per-style open-ground description for sparse tiles. The five styles drift
+// across sage green, slate blue-grey, warm tan, taupe and saturated green; the
+// exact ground surface is stated so the foliage wording never re-tints the
+// empty lower ground.
+export const SPARSE_GROUND_LOCKS = Object.freeze({
+  studioghibli: "dry muted olive-sage pasture grass",
+  cyberpunk: "medium cool-gray compacted open ground",
+  sinosphere: "pale warm beige-olive open ground",
+  isometric: "warm sandy-beige open ground",
+  rainforest: "lush medium-green tropical grass",
+});
+
+export function sparseGroundLockClause(style) {
+  const desc = SPARSE_GROUND_LOCKS[style];
+  if (!desc) return "";
+  return `GROUND LOCK: keep all open ground exactly as ${desc}, with the same brightness, hue and tonal balance as input_image_0; do not re-tint, brighten, or darken the empty lower ground, and add no objects on it.`;
+}
+
 // Explicit inventory-infill clause for mid-density built tiles: names the
 // bottom-right quadrant, the empty beige interstitial lots and CONCRETE house
 // geometry (sharp-edged rectangular gable roofs, pitched eaves, sunlit vs
@@ -488,8 +516,15 @@ export function buildIso3dPrompt({
   const lifeClause = lifeAllowed ? tileLifeClause(cls, hasBuilt) : "";
   const greenCover = Math.max(0, Number(forestFrac) || 0);
   const parkTrees = greenCover >= PARK_TREE_MIN_COVER
-    ? " " + PARK_TREE_CLAUSE + (cls === "WATER_STYLE" ? " Keep the canopies on the green land parcels, not as a fringe along the water's edge." : "")
+    ? " " + (sparseBuilt ? SPARSE_TREE_CANOPY_CLAUSE : PARK_TREE_CLAUSE) + (cls === "WATER_STYLE"
+        ? (sparseBuilt
+          ? " Keep the foliage on the land parcels shown in input_image_0, not as a fringe along the water's edge."
+          : " Keep the canopies on the green land parcels, not as a fringe along the water's edge.")
+        : "")
     : "";
+  // Sparse tiles lock the open-ground surface per style so the foliage wording
+  // never re-tints the empty lower ground.
+  const groundLock = sparseBuilt ? " " + sparseGroundLockClause(style) : "";
   let prompt;
   if (cls === "LAND") {
     prompt = [
@@ -503,6 +538,7 @@ export function buildIso3dPrompt({
       retryClause.trim(),
       denseClause.trim(),
       parkTrees.trim(),
+      groundLock.trim(),
       "The entire tile is dry solid ground.",
       PRESERVE_ONLY_CLAUSE,
       anchor.trim(),
@@ -566,6 +602,7 @@ export function buildIso3dPrompt({
       retryClause.trim(),
       denseClause.trim(),
       parkTrees.trim(),
+      groundLock.trim(),
       `CRITICAL: ${pct} of input_image_0 is verified open water marked as blue rippled water — keep all blue water areas 100% calm, open, flat stylized water with ZERO structures inside. Keep water covering that same ${pct} share in the same location: never shrink, widen, or add water.`,
       bridgeRule.trim(),
       UNIFIED_WATER_RULE,
