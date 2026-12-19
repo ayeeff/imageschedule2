@@ -73,6 +73,14 @@ import {
   applyIso3dPreGrainRgb,
 } from "./lib/iso3d_pregrain.mjs";
 import {
+  ISO3D_DETERMINISTIC_DEFAULTS,
+  DET_STYLE_PALETTES,
+  isDeterministicEligible,
+  detHash2,
+  renderIso3dDeterministicRgb,
+} from "./lib/iso3d_deterministic.mjs";
+import { pixelIsForest } from "./lib/post_render.mjs";
+import {
   ISO3D_GATE_LIMITS,
   ISO3D_WATER_ENVELOPES,
   pixelIsIso3dWater,
@@ -392,6 +400,73 @@ check("swatch sparse: unknown variant throws", badVariant);
   const gr3 = applyIso3dPreGrainRgb({ rgb: { data: grainBuf, width: W, height: H }, seed: 999 });
   check("pregrain: different seed gives a different grain", Buffer.compare(Buffer.from(gr.rgb.data), Buffer.from(gr3.rgb.data)) !== 0);
   check("pregrain: hash stays in 0..1 and deterministic", (() => { const h1 = preGrainHash2(3, 5, 7); return h1 >= 0 && h1 <= 1 && h1 === preGrainHash2(3, 5, 7) && h1 !== preGrainHash2(5, 3, 7); })());
+  // Deterministic bypass for near-empty tiles
+  check("det: defaults expose maxBuilt 0.08 and grid 16", ISO3D_DETERMINISTIC_DEFAULTS.maxBuilt === 0.08 && ISO3D_DETERMINISTIC_DEFAULTS.grid === 16);
+  check("det: eligibility only below maxBuilt on LAND/WATER_STYLE",
+    isDeterministicEligible({ cls: "LAND", builtFrac: 0.031 }) === true
+    && isDeterministicEligible({ cls: "LAND", builtFrac: 0 }) === true
+    && isDeterministicEligible({ cls: "WATER_STYLE", builtFrac: 0.05 }) === true
+    && isDeterministicEligible({ cls: "LAND", builtFrac: 0.079 }) === true
+    && isDeterministicEligible({ cls: "LAND", builtFrac: 0.08 }) === false
+    && isDeterministicEligible({ cls: "LAND", builtFrac: 0.081 }) === false
+    && isDeterministicEligible({ cls: "LAND", builtFrac: 0.06, maxBuilt: 0.05 }) === false
+    && isDeterministicEligible({ cls: "FOREST", builtFrac: 0.02 }) === false
+    && isDeterministicEligible({ cls: "WATER_ONLY", builtFrac: 0.02 }) === false);
+  check("det: palettes cover every style; water reads as style water, other colours and blends do not",
+    ISO3D_STYLES.every((s) => {
+      const pal = DET_STYLE_PALETTES[s];
+      if (!pal) return false;
+      const nonWater = [pal.ink, ...pal.roofs, ...pal.walls, ...pal.canopies, ...pal.ground];
+      const clean = nonWater.every((c) => !pixelIsStyleWater(s, c[0], c[1], c[2]))
+        && nonWater.every((c, i) => nonWater.slice(i + 1).every((d) => !pixelIsStyleWater(s, (c[0] + d[0]) / 2, (c[1] + d[1]) / 2, (c[2] + d[2]) / 2)));
+      const waterOk = pixelIsStyleWater(s, pal.water[0], pal.water[1], pal.water[2]);
+      const canopyOk = pal.canopies.every((c) => c[1] >= c[0] + 5 && c[1] >= c[2] + 12 && pixelIsForest(c[0], c[1], c[2]) && !pixelIsStyleWater(s, c[0], c[1], c[2]));
+      return nonWater.length === 17 && clean && waterOk && canopyOk;
+    }));
+  check("det: hash stays in 0..1 and deterministic", (() => { const h1 = detHash2(3, 5, 7); return h1 >= 0 && h1 <= 1 && h1 === detHash2(3, 5, 7) && h1 !== detHash2(5, 3, 7); })());
+  // synthetic 4x4 block source (64px): (0,0) built, (1,0) canopy, (2,2),(3,2),(2,3),(3,3) water, rest ground
+  const grid = 4, sw = 64, size = 256;
+  const srcBuf = Buffer.alloc(sw * sw * 3);
+  for (let y = 0; y < sw; y++) for (let x = 0; x < sw; x++) {
+    const bx = Math.floor(x / 16), by = Math.floor(y / 16);
+    const o = (y * sw + x) * 3;
+    let r = 200, g = 194, b = 178;
+    if (by === 0 && bx === 1) { r = 86; g = 140; b = 78; }
+    if (by >= 2 && bx >= 2) { r = 15; g = 211; b = 231; }
+    if (by === 0 && bx === 0) { r = 205; g = 196; b = 180; }
+    srcBuf[o] = r; srcBuf[o + 1] = g; srcBuf[o + 2] = b;
+  }
+  const srcRgb = { data: srcBuf, width: sw, height: sw };
+  const builtData = new Uint8Array(grid * grid); builtData[0] = 255;
+  const waterData = new Uint8Array(grid * grid);
+  for (const i of [2 + 2 * grid, 3 + 2 * grid, 2 + 3 * grid, 3 + 3 * grid]) waterData[i] = 255;
+  const builtMask = { grid, data: builtData };
+  const waterMask = { grid, data: waterData };
+  let allGateOk = true, allStatsOk = true, allRepeat = true;
+  const details = [];
+  for (const style of ISO3D_STYLES) {
+    const det = renderIso3dDeterministicRgb({ rgb: srcRgb, style, builtMask, waterMask, grid, size });
+    const det2 = renderIso3dDeterministicRgb({ rgb: srcRgb, style, builtMask, waterMask, grid, size });
+    if (Buffer.compare(det.data, det2.data) !== 0) allRepeat = false;
+    if (det.stats.builtBlocks !== 1 || det.stats.canopyBlocks !== 1 || det.stats.waterBlocks !== 4 || det.stats.groundBlocks !== 10) allStatsOk = false;
+    const gate = evaluateIso3dGate({ renderRgb: { data: det.data, width: size, height: size }, sourceWaterFrac: 0.25, sourceWaterVerified: true, sourceBuiltFrac: 0.0625, waterMask, builtMask, forestFrac: 0.0625, style, grid });
+    const m = gate.metrics || {};
+    const ok = gate.ok === true && m.renderStructureFrac === 0.0625 && Math.abs(m.renderWaterFrac - 0.25) < 1e-6 && m.hallucinatedBuiltFrac === 0 && m.hallucinatedBuiltFracHalo === 0 && m.hallucinatedWaterFrac === 0;
+    if (!ok) { allGateOk = false; details.push(style + ":" + gate.failures.join(",") + ":" + JSON.stringify(m)); }
+  }
+  check("det: renders 1 built, 1 canopy, 4 water and 10 ground blocks deterministically", allRepeat && allStatsOk);
+  check("det: synthetic plate passes the gate with source-exact structure/water and zero hallucination", allGateOk, details.join(" | "));
+  let detThrows = false;
+  try { renderIso3dDeterministicRgb({ rgb: srcRgb, style: "nope", builtMask, waterMask, grid, size }); } catch { detThrows = true; }
+  let gridThrows = false;
+  try { renderIso3dDeterministicRgb({ rgb: srcRgb, style: "isometric", builtMask: { grid: 8, data: new Uint8Array(64) }, grid, size }); } catch { gridThrows = true; }
+  let sizeThrows = false;
+  try { renderIso3dDeterministicRgb({ rgb: srcRgb, style: "isometric", builtMask, grid, size: 4 }); } catch { sizeThrows = true; }
+  check("det: unknown style, mask grid mismatch and too-small size throw", detThrows && gridThrows && sizeThrows);
+  const iso = renderIso3dDeterministicRgb({ rgb: srcRgb, style: "isometric", builtMask, waterMask, grid, size });
+  const px = (x, y) => [iso.data[(y * size + x) * 3], iso.data[(y * size + x) * 3 + 1], iso.data[(y * size + x) * 3 + 2]];
+  const wpx = px(150, 150), gpx = px(20, 150);
+  check("det: water block wears the style water tone and ground is not water", pixelIsStyleWater("isometric", wpx[0], wpx[1], wpx[2]) === true && pixelIsStyleWater("isometric", gpx[0], gpx[1], gpx[2]) === false && wpx[2] > wpx[0] + 40 && gpx[0] > gpx[2], JSON.stringify({ wpx, gpx }));
 }
 
 // ---------------------------------------------------------------------------

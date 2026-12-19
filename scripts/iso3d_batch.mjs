@@ -60,6 +60,11 @@ import { classRefSuffix } from "./lib/style_class_refs.mjs";
 import { iso3dSwatchName, renderIso3dSwatch } from "./lib/iso3d_swatches.mjs";
 import { applyIso3dPreGrain } from "./lib/iso3d_pregrain.mjs";
 import {
+  isDeterministicEligible,
+  renderIso3dDeterministicRgb,
+  ISO3D_DETERMINISTIC_DEFAULTS,
+} from "./lib/iso3d_deterministic.mjs";
+import {
   stampInfillHouses,
   isInfillEligible,
   infillGroundColor,
@@ -113,13 +118,17 @@ const INFILL_MAX = parseInt(arg("infill-max", String(ISO3D_INFILL_DEFAULTS.maxHo
 if (!Number.isFinite(INFILL_MAX) || INFILL_MAX < 1 || INFILL_MAX > 60) { console.error("bad --infill-max: " + arg("infill-max", "")); process.exit(2); }
 const INFILL_TREES = argv.includes("--infill-trees");
 const PRE_GRAIN = argv.includes("--pre-grain");
+const DETERMINISTIC_SPARSE = argv.includes("--deterministic-sparse");
+const DET_MAX_BUILT = parseFloat(arg("deterministic-max-built", String(ISO3D_DETERMINISTIC_DEFAULTS.maxBuilt)));
+if (!Number.isFinite(DET_MAX_BUILT) || DET_MAX_BUILT <= 0 || DET_MAX_BUILT > 1) { console.error("bad --deterministic-max-built: " + arg("deterministic-max-built", "")); process.exit(2); }
 const INFILL_TREES_MAX = parseInt(arg("infill-trees-max", String(ISO3D_INFILL_TREE_DEFAULTS.maxTrees)), 10);
 if (!Number.isFinite(INFILL_TREES_MAX) || INFILL_TREES_MAX < 1 || INFILL_TREES_MAX > 120) { console.error("bad --infill-trees-max: " + arg("infill-trees-max", "")); process.exit(2); }
 const SEED = parseInt(arg("seed", "42"), 10);
 if (!Number.isFinite(SEED)) { console.error("bad --seed: " + arg("seed", "")); process.exit(2); }
 const RETRY_FROM = arg("retry-from", "");
 if (argv.includes("--help") || argv.includes("-h")) {
-  console.log("usage: node scripts/iso3d_batch.mjs --tiles <z<z>/<x>_<y>.png[::CLASS],...> --out <dir> [--styles all|a,b] [--input-size 1024] [--out-size 1024] [--guidance 1.0] [--seed 42] [--water-composite] [--light-normalize] [--infill-houses [--infill-max 24]] [--infill-trees [--infill-trees-max 48]] [--pre-grain] [--dry-run] [--max-calls 25]");
+  console.log("usage: node scripts/iso3d_batch.mjs --tiles <z<z>/<x>_<y>.png[::CLASS],...> --out <dir> [--styles all|a,b] [--input-size 1024] [--out-size 1024] [--guidance 1.0] [--seed 42] [--water-composite] [--light-normalize] [--infill-houses [--infill-max 24]] [--infill-trees [--infill-trees-max 48]] [--pre-grain] [--deterministic-sparse [--deterministic-max-built 0.08]] [--dry-run] [--max-calls 25]");
+  console.log("       --deterministic-sparse routes LAND/WATER_STYLE tiles with source built < --deterministic-max-built straight to the deterministic 2.5D vector plate (lib/iso3d_deterministic.mjs) with zero FLUX calls; dense, FOREST and WATER_ONLY tiles stay on the model path.");
   console.log("       node scripts/iso3d_batch.mjs --retry-from <report.json> --out <dir> [--seed 43] [--water-composite] [--light-normalize] [--dry-run]");
   console.log("       every produced render also writes a reference pair <out>/pairs/<style>/z<z>/<x>_<y>.png (ORIGINAL SAT | AI RENDER); --light-normalize adds <out>/pairs-light/.");
   process.exit(0);
@@ -232,18 +241,18 @@ if (RETRY_FROM) {
   const tile = { z: Number(m[1]), x: Number(m[2]), y: Number(m[3]), srcPath, forcedClass: forcedClass || null, label: `z${m[1]}/${m[2]}_${m[3]}` };
   for (const style of STYLES) tasks.push({ tile, style });
 }
-if (!DRY_RUN && tasks.length > MAX_CALLS) {
+if (!DRY_RUN && !DETERMINISTIC_SPARSE && tasks.length > MAX_CALLS) {
   console.error(`refusing ${tasks.length} paid calls (cap ${MAX_CALLS}); raise --max-calls to proceed`);
   process.exit(2);
 }
-if (!DRY_RUN && (!ACCOUNT_ID || !API_TOKEN)) {
+if (!DRY_RUN && !DETERMINISTIC_SPARSE && (!ACCOUNT_ID || !API_TOKEN)) {
   console.error("missing Cloudflare credentials (workers_ai in .env)");
   process.exit(2);
 }
 
 fs.mkdirSync(OUT, { recursive: true });
 const REPORT = path.join(OUT, "report.json");
-let report = { startedAt: new Date().toISOString(), model: MODEL, inputSize: INPUT_SIZE, outSize: OUT_SIZE, guidance: GUIDANCE, seed: SEED, infill: INFILL_HOUSES || INFILL_TREES ? { maxHouses: INFILL_HOUSES ? INFILL_MAX : 0, maxTrees: INFILL_TREES ? INFILL_TREES_MAX : 0 } : null, retryFrom: RETRY_FROM ? path.resolve(RETRY_FROM) : null, results: [] };
+let report = { startedAt: new Date().toISOString(), model: MODEL, inputSize: INPUT_SIZE, outSize: OUT_SIZE, guidance: GUIDANCE, seed: SEED, deterministic: DETERMINISTIC_SPARSE ? { enabled: true, maxBuilt: DET_MAX_BUILT } : null, infill: INFILL_HOUSES || INFILL_TREES ? { maxHouses: INFILL_HOUSES ? INFILL_MAX : 0, maxTrees: INFILL_TREES ? INFILL_TREES_MAX : 0 } : null, retryFrom: RETRY_FROM ? path.resolve(RETRY_FROM) : null, results: [] };
 if (fs.existsSync(REPORT)) {
   try {
     const prev = JSON.parse(fs.readFileSync(REPORT, "utf8"));
@@ -288,6 +297,27 @@ async function sourceInfo(t) {
   const info = { srcBuf, rgb, a, masks: { ...masks, waterMask }, cls, routedClass, waterTruth, waterVerified, infillEligible, treeInfillEligible, sparseBuilt, sparseAnchor, inputJpeg };
   sourceCache.set(t.srcPath, info);
   return info;
+}
+
+// Deterministic bypass eligibility (--deterministic-sparse): near-empty LAND /
+// WATER_STYLE tiles skip FLUX entirely and never count against --max-calls.
+function detEligibleFor(si) {
+  return DETERMINISTIC_SPARSE && isDeterministicEligible({ cls: si.cls, builtFrac: si.a.structureFrac, maxBuilt: DET_MAX_BUILT });
+}
+if (!DRY_RUN && DETERMINISTIC_SPARSE) {
+  let paidTasks = 0;
+  for (const task of tasks) {
+    const si = await sourceInfo(task.tile);
+    if (!detEligibleFor(si)) paidTasks++;
+  }
+  if (paidTasks > MAX_CALLS) {
+    console.error(`refusing ${paidTasks} paid calls (cap ${MAX_CALLS}); raise --max-calls to proceed`);
+    process.exit(2);
+  }
+  if (paidTasks > 0 && (!ACCOUNT_ID || !API_TOKEN)) {
+    console.error("missing Cloudflare credentials (workers_ai in .env)");
+    process.exit(2);
+  }
 }
 
 // Deterministic candidate-house (--infill-houses) and park-tree (--infill-trees)
@@ -415,6 +445,7 @@ for (const task of tasks) {
   const si = await sourceInfo(tile);
   const { inputJpeg: modelInputJpeg, infill, treeInfill } = await infillInput(si, tile, style);
   const { inputJpeg: finalInputJpeg, preGrain } = await preGrainInput(si, modelInputJpeg, tile);
+  const detEligible = detEligibleFor(si);
   const pct = Math.round(si.waterTruth * 100);
   const built = buildIso3dPrompt({
     style,
@@ -451,26 +482,43 @@ for (const task of tasks) {
     infill,
     treeInfill,
     preGrain,
+    deterministicEligible: DETERMINISTIC_SPARSE ? detEligible : null,
     prompt: built.prompt,
   };
   if (DRY_RUN) {
-    console.log(`[dry] ${tile.label} ${style} class=${si.cls}${tile.forcedClass ? '(forced)' : ''} ref=${refChoice.refName} built=${built.hasBuilt} waterTruth=${si.waterTruth.toFixed(3)} forest=${si.a.forestFrac.toFixed(3)} struct=${si.a.structureFrac.toFixed(3)} infill=${infill.applied ? infill.houses + "houses" : "off"} trees=${treeInfill.applied ? treeInfill.trees + "trees" : "off"} sparse=${si.sparseBuilt ? 1 : 0} grain=${preGrain.applied ? preGrain.pixels : 0} retryLock=${RETRY_FROM ? 1 : 0}`);
+    console.log(`[dry] ${tile.label} ${style} class=${si.cls}${tile.forcedClass ? '(forced)' : ''} ref=${refChoice.refName} built=${built.hasBuilt} waterTruth=${si.waterTruth.toFixed(3)} forest=${si.a.forestFrac.toFixed(3)} struct=${si.a.structureFrac.toFixed(3)} infill=${infill.applied ? infill.houses + "houses" : "off"} trees=${treeInfill.applied ? treeInfill.trees + "trees" : "off"} sparse=${si.sparseBuilt ? 1 : 0} grain=${preGrain.applied ? preGrain.pixels : 0} det=${detEligible ? 1 : 0} retryLock=${RETRY_FROM ? 1 : 0}`);
     report.results.push({ ...baseRec, dryRun: true });
     continue;
   }
-  const ref = await swatchBuf(style, refKind, swatchVariant);
   const t0 = Date.now();
   try {
-    const outBuf = await callFlux({
-      prompt: built.prompt,
-      inputBuf: finalInputJpeg,
-      inputName: tile.label.replace(/\//g, "-") + "-iso3d.jpg",
-      refBuf: ref.buf,
-      refName: ref.name,
-      guidance: GUIDANCE,
-      seed: SEED,
-    });
-    calls++;
+    let outBuf = null;
+    let deterministic = null;
+    if (detEligible) {
+      // Near-empty tile: bypass diffusion and render the deterministic 2.5D plate.
+      const det = renderIso3dDeterministicRgb({
+        rgb: si.rgb,
+        style,
+        builtMask: si.masks.builtMask,
+        waterMask: si.masks.waterMask,
+        grid: GRID,
+        size: OUT_SIZE,
+      });
+      outBuf = await sharp(det.data, { raw: { width: det.width, height: det.height, channels: 3 } }).png().toBuffer();
+      deterministic = det.stats;
+    } else {
+      const ref = await swatchBuf(style, refKind, swatchVariant);
+      outBuf = await callFlux({
+        prompt: built.prompt,
+        inputBuf: finalInputJpeg,
+        inputName: tile.label.replace(/\//g, "-") + "-iso3d.jpg",
+        refBuf: ref.buf,
+        refName: ref.name,
+        guidance: GUIDANCE,
+        seed: SEED,
+      });
+      calls++;
+    }
     let finalBuf = outBuf;
     let waterComposite = null;
     if (WATER_COMPOSITE) {
@@ -544,6 +592,8 @@ for (const task of tasks) {
     const rec = {
       ...baseRec,
       ok: true,
+      renderMode: deterministic ? "deterministic" : "flux",
+      ...(deterministic ? { deterministic } : {}),
       outPath,
       outDims: `${meta.width}x${meta.height}`,
       cellId: tile.label + "|" + style,
