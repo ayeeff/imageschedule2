@@ -864,8 +864,8 @@ export const ISO3D_FANOUT_SURFACE_DIRECTIVES = Object.freeze({
 // the measured building coverage (lib/iso3d_sparse_refs.mjs biomeRefName).
 export const ISO3D_FANOUT_BIOME_DIRECTIVES = Object.freeze({
   URBAN_DENSE: "",
-  SUBURBAN_MIXED: "input_image_1: low-rise suburb; low-rise houses and yards only, no towers, domes or high-rises.",
-  EMPTY_PLAINS_COASTAL: "input_image_1: empty plains/shore; grass, sand, dirt tracks, ripples, foam; zero buildings, towers, domes or timber.",
+  SUBURBAN_MIXED: "input_image_1 palette: low-rise suburban tones; no towers, domes or high-rises.",
+  EMPTY_PLAINS_COASTAL: "input_image_1 palette: open plains and shore tones; zero buildings, towers, domes or timber.",
 });
 
 // v17 scale-locked prompting: the style reference is palette/texture only and
@@ -920,7 +920,6 @@ export function auditIso3dFanoutPrompt({ prompt, style = null, promptClass = "LA
   if (style && ISO3D_FANOUT_STYLE_TOKENS[style] && !text.includes(ISO3D_FANOUT_STYLE_TOKENS[style]) && !(ISO3D_FANOUT_STYLE_TOKENS_LOCKED[style] && text.includes(ISO3D_FANOUT_STYLE_TOKENS_LOCKED[style]))) failures.push("missing-style-tokens");
   if (!text.includes("no pavilions, ponds, plazas or diagonal roads")) failures.push("missing-negative-layout");
   if (/#[0-9a-f]{6}/i.test(text)) failures.push("hex-palette-wording");
-  if (/swatch/i.test(text)) failures.push("swatch-wording");
   if (/\bGIS\b/i.test(text)) failures.push("gis-wording");
   if (/photo(graph)?|aerial drone/i.test(text)) failures.push("photo-wording");
   return { ok: failures.length === 0, failures, length: text.length };
@@ -952,7 +951,7 @@ export function buildIso3dFanoutPrompt({
   const hasWater = cls === "WATER_STYLE" || cls === "WATER_ONLY" || water >= COASTAL_PROMPT_MIN_WATER;
   const D = ISO3D_FANOUT_SURFACE_DIRECTIVES;
   const biomeDirective = biomeTier && ISO3D_FANOUT_BIOME_DIRECTIVES[biomeTier] ? ISO3D_FANOUT_BIOME_DIRECTIVES[biomeTier] : "";
-  const refKind = coastal ? "shoreline, water and vegetation study" : "style reference image";
+  const refKind = "palette and linework swatch";
   const baseClause = renderInput
     ? `Restyle the rendered 2.5D map in input_image_0 as ${tokens}; input_image_1 (${refKind}) palette, texture, linework only, never layout.`
     : `Restyle input_image_0 axonometric map structure plate as ${tokens}; input_image_1 (${refKind}) palette, texture, linework only, never layout.`;

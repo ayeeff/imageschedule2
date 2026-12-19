@@ -83,6 +83,8 @@ import {
   iso3dSwatchPalette,
   iso3dSwatchName,
   renderIso3dSwatchSvg,
+  renderIso3dSwatch,
+  chooseIso3dSwatch,
 } from "./lib/iso3d_swatches.mjs";
 import {
   ISO3D_PRE_GRAIN_DEFAULTS,
@@ -142,6 +144,10 @@ import {
   decomposeIso3dSourceRgb,
   resolveNonOverlappingFootprints,
 } from "./lib/iso3d_decompose.mjs";
+import {
+  ISO3D_GEOMETRY_BASE_DEFAULTS,
+  renderIso3dGeometryBaseRgb,
+} from "./lib/iso3d_geometry_base.mjs";
 import {
   ISO3D_COASTAL_REF_CROPS,
   coastalRefName,
@@ -1928,9 +1934,9 @@ check("fanout prompt: every style builds a short audited prompt naming both inpu
   const r = fanoutPrompts[style];
   return r.ok === true && r.prompt.length <= ISO3D_FANOUT_PROMPT_MAX_CHARS && r.prompt.includes("input_image_0") && r.prompt.includes("input_image_1") && r.prompt.includes(ISO3D_FANOUT_STYLE_TOKENS[style]) && r.audit.ok === true;
 }), "fanout prompt missing input/style tokens");
-check("fanout prompt: stripped of GIS/swatch/hex/photo wording", ISO3D_STYLES.every((style) => {
+check("fanout prompt: describes input_image_1 as palette/linework swatch and is stripped of GIS/hex/photo wording", ISO3D_STYLES.every((style) => {
   const p = fanoutPrompts[style].prompt;
-  return !/#[0-9a-f]{6}/i.test(p) && !/swatch/i.test(p) && !/\bGIS\b/i.test(p) && !/photo(graph)?|aerial drone/i.test(p);
+  return p.includes("palette and linework swatch") && !/style reference image|shoreline, water and vegetation study/i.test(p) && !/#[0-9a-f]{6}/i.test(p) && !/\bGIS\b/i.test(p) && !/photo(graph)?|aerial drone/i.test(p);
 }), "legacy wording leaked into fanout prompt");
 check("fanout prompt: style tokens and prompts are distinct across the five styles", ISO3D_STYLES.every((a, i) => ISO3D_STYLES.slice(i + 1).every((b) => ISO3D_FANOUT_STYLE_TOKENS[a] !== ISO3D_FANOUT_STYLE_TOKENS[b] && fanoutPrompts[a].prompt !== fanoutPrompts[b].prompt)));
 check("fanout prompt: dense vs sparse and water clauses activate per tile", (() => {
@@ -1939,10 +1945,10 @@ check("fanout prompt: dense vs sparse and water clauses activate per tile", (() 
   const water = fanoutPrompts.cyberpunk.prompt;
   return dense.includes("dense built tile") && sparse.includes("sparse tile") && sparse.includes("do not add new building clusters") && water.includes("marked water areas open, calm and free of buildings");
 })(), "density/water clause missing");
-check("fanout prompt audit: rejects swatch/hex/too-long prompts", (() => {
-  const bad1 = auditIso3dFanoutPrompt({ prompt: "swatch card #aabbcc input_image_0 input_image_1", style: "isometric" });
+check("fanout prompt audit: rejects hex/too-long prompts but allows palette swatch wording", (() => {
+  const bad1 = auditIso3dFanoutPrompt({ prompt: "palette swatch card #aabbcc input_image_0 input_image_1", style: "isometric" });
   const bad2 = auditIso3dFanoutPrompt({ prompt: "x".repeat(ISO3D_FANOUT_PROMPT_MAX_CHARS + 5) + " input_image_0 input_image_1", style: "isometric" });
-  return bad1.ok === false && bad1.failures.includes("swatch-wording") && bad1.failures.includes("hex-palette-wording") && bad2.ok === false && bad2.failures.includes("too-long");
+  return bad1.ok === false && bad1.failures.includes("hex-palette-wording") && !bad1.failures.includes("swatch-wording") && bad2.ok === false && bad2.failures.includes("too-long");
 })(), "fanout prompt audit did not reject bad prompts");
 const fanSrc = makeRgb([201, 194, 178]);
 paintRect(fanSrc, 40, 40, 72, 64, [30, 28, 26]);
@@ -2066,9 +2072,9 @@ check("fanout prompt: COASTAL_SPARSE route adds surface directives and dry-land 
   const wet = buildIso3dFanoutPrompt({ style: "studioghibli", promptClass: "LAND", waterFrac: 0.2, builtFrac: 0.15, densityClass: "SPARSE", route: "COASTAL_SPARSE", strict: true });
   const std = buildIso3dFanoutPrompt({ style: "isometric", promptClass: "LAND", waterFrac: 0, builtFrac: 0.35, densityClass: "DENSE", route: "STANDARD", strict: true });
   const allCoastal = ISO3D_STYLES.every((s) => { const r = buildIso3dFanoutPrompt({ style: s, promptClass: "LAND", waterFrac: 0.2, builtFrac: 0.2, densityClass: "SPARSE", route: "COASTAL_SPARSE", strict: true }); return r.ok === true && r.route === "COASTAL_SPARSE" && r.prompt.length <= ISO3D_FANOUT_PROMPT_MAX_CHARS; });
-  return dry.ok === true && dry.route === "COASTAL_SPARSE" && dry.prompt.includes(ISO3D_FANOUT_SURFACE_DIRECTIVES.openLand) && dry.prompt.includes(ISO3D_FANOUT_SURFACE_DIRECTIVES.dry) && dry.prompt.includes(ISO3D_FANOUT_SURFACE_DIRECTIVES.texture) && dry.prompt.includes("shoreline, water and vegetation study") && !dry.prompt.includes(ISO3D_FANOUT_SURFACE_DIRECTIVES.water)
-    && wet.ok === true && wet.prompt.includes(ISO3D_FANOUT_SURFACE_DIRECTIVES.water) && wet.prompt.includes(ISO3D_FANOUT_SURFACE_DIRECTIVES.openLand)
-    && std.ok === true && std.route === "STANDARD" && !std.prompt.includes("shoreline, water and vegetation study") && allCoastal;
+  return dry.ok === true && dry.route === "COASTAL_SPARSE" && dry.prompt.includes(ISO3D_FANOUT_SURFACE_DIRECTIVES.openLand) && dry.prompt.includes(ISO3D_FANOUT_SURFACE_DIRECTIVES.dry) && dry.prompt.includes(ISO3D_FANOUT_SURFACE_DIRECTIVES.texture) && dry.prompt.includes("palette and linework swatch") && !dry.prompt.includes("shoreline, water and vegetation study") && !dry.prompt.includes("style reference image") && !dry.prompt.includes(ISO3D_FANOUT_SURFACE_DIRECTIVES.water)
+    && wet.ok === true && wet.prompt.includes(ISO3D_FANOUT_SURFACE_DIRECTIVES.water) && wet.prompt.includes(ISO3D_FANOUT_SURFACE_DIRECTIVES.openLand) && wet.prompt.includes("palette and linework swatch")
+    && std.ok === true && std.route === "STANDARD" && std.prompt.includes("palette and linework swatch") && !std.prompt.includes("shoreline, water and vegetation study") && !std.prompt.includes("style reference image") && allCoastal;
 })(), "coastal surface directives missing");
 const wlRender = { width: 32, height: 32, data: Buffer.alloc(32 * 32 * 3) };
 for (let p = 0; p < 32 * 32; p++) { wlRender.data[p * 3] = 210; wlRender.data[p * 3 + 1] = 180; wlRender.data[p * 3 + 2] = 140; }
@@ -2398,6 +2404,65 @@ paintRect(v19IntegRender, 150, 150, 220, 220, [111, 165, 165]);
 const v19IntegQa = evaluateIso3dFanoutQa({ renderRgb: v19IntegRender, preOverlayRgb: v19IntegRender, qaMask: v19MakeMask([[40, 40, 72, 64]]), refRgb: makeRgb([226, 223, 216]), style: "isometric" });
 check("v19 hallucination QA: integrate into fanout QA and propagate FAIL_HALLUCINATED_WATER", v19IntegQa.hallucination && v19IntegQa.hallucination.ok === false && v19IntegQa.failures.includes("FAIL_HALLUCINATED_WATER") && v19IntegQa.ok === false && fanQaOk.hallucination && fanQaOk.hallucination.ok === true);
 check("v19 hallucination limits: new limits are positive and existing gate/QA/unrendered/isolation limits stay unchanged", ISO3D_HALLUCINATION_LIMITS.maxHallucinatedRoadFrac > 0 && ISO3D_HALLUCINATION_LIMITS.maxHallucinatedWaterFrac > 0 && ISO3D_HALLUCINATION_LIMITS.maxHeroAreaRatio > 0 && ISO3D_FANOUT_QA_LIMITS.minGeometryRecall === 0.35 && ISO3D_UNRENDERED_LIMITS.minLandContrastRatio === 0.45 && ISO3D_ISOLATION_LIMITS.maxBoxAreaRatio === 4 && ISO3D_ALIGNMENT_LIMITS.maxRoadCrossings === 0);
+// v20 palette-only Stage-2 swatch selection + deterministic geometry base + QA attribution/erosion fixes
+const v20Sw = {
+  forest: chooseIso3dSwatch({ style: "sinosphere", promptClass: "FOREST", builtFrac: 0.4, densityClass: "DENSE", route: "STANDARD" }),
+  water: chooseIso3dSwatch({ style: "studioghibli", promptClass: "WATER_ONLY", waterFrac: 0.8, builtFrac: 0.1, densityClass: "SPARSE", route: "COASTAL_SPARSE" }),
+  coastSparse: chooseIso3dSwatch({ style: "cyberpunk", promptClass: "LAND", waterTruth: 0.01, builtFrac: 0.4, densityClass: "SPARSE", route: "STANDARD" }),
+  coastDense: chooseIso3dSwatch({ style: "cyberpunk", promptClass: "LAND", waterTruth: 0.01, builtFrac: 0.4, densityClass: "DENSE", route: "STANDARD" }),
+  landDense: chooseIso3dSwatch({ style: "isometric", promptClass: "LAND", builtFrac: 0.6, densityClass: "DENSE", route: "STANDARD" }),
+  landSparse: chooseIso3dSwatch({ style: "rainforest", promptClass: "LAND", builtFrac: 0.1, densityClass: "DENSE", route: "STANDARD" }),
+};
+check("v20 swatch selection: palette-only kind/variant rules pick flat swatch cards", v20Sw.forest.kind === "forest" && v20Sw.forest.variant === null && v20Sw.forest.name === "iso3d_swatch_sinosphere_forest.png"
+  && v20Sw.water.kind === "water" && v20Sw.water.variant === null && v20Sw.water.name === "iso3d_swatch_studioghibli_water.png"
+  && v20Sw.coastSparse.kind === "coast" && v20Sw.coastSparse.variant === "sparse" && v20Sw.coastSparse.name === "iso3d_swatch_cyberpunk_coast_sparse.png"
+  && v20Sw.coastDense.kind === "coast" && v20Sw.coastDense.variant === null && v20Sw.coastDense.name === "iso3d_swatch_cyberpunk_coast.png"
+  && v20Sw.landDense.kind === "land" && v20Sw.landDense.variant === null && v20Sw.landDense.name === "iso3d_swatch_isometric_land.png"
+  && v20Sw.landSparse.kind === "land" && v20Sw.landSparse.variant === "sparse" && v20Sw.landSparse.name === "iso3d_swatch_rainforest_land_sparse.png", JSON.stringify(v20Sw));
+check("v20 swatch selection: unknown style throws", (() => { try { chooseIso3dSwatch({ style: "watercolor", promptClass: "LAND" }); return false; } catch (e) { return /Unknown iso3d style/.test(e.message); } })());
+const v20BaseArgs = {
+  width: v18Dec.width, height: v18Dec.height, qaMaskRgb: v18Dec.qaMaskRgb, channels: v18Dec.channels,
+  waterMask: v18Dec.channels.water, footprintBoxes: v18Dec.footprintBoxes, activeMask: v18Dec.activeMask,
+  scaleCap: v18Dec.stats.scaleCap,
+  options: { ...ISO3D_GEOMETRY_BASE_DEFAULTS, borderClearPx: Math.ceil(Math.min(v18Dec.width, v18Dec.height) * 0.035) },
+};
+const v20Base = renderIso3dGeometryBaseRgb(v20BaseArgs);
+const v20Base2 = renderIso3dGeometryBaseRgb(v20BaseArgs);
+check("v20 geometry base: local deterministic render with border clear, roof/wall/outline pixels and stable rerender", v20Base.stats.deterministic === true
+  && v20Base.width === 256 && v20Base.height === 256 && v20Base.stats.borderClearPx === 9
+  && v20Base.stats.footprintBoxes === v18Dec.footprintBoxes.length && v20Base.stats.activeBoxes >= 1
+  && v20Base.stats.roofPixels > 0 && v20Base.stats.wallPixels > 0 && v20Base.stats.outlinePixels > 0 && v20Base.stats.groundPixels > 0
+  && Math.abs(v20Base.data[0] - 238) <= 7 && Math.abs(v20Base.data[1] - 236) <= 7 && Math.abs(v20Base.data[2] - 230) <= 7
+  && Buffer.compare(Buffer.from(v20Base.data), Buffer.from(v20Base2.data)) === 0
+  && ISO3D_GEOMETRY_BASE_DEFAULTS.borderClearPx === 0 && ISO3D_GEOMETRY_BASE_DEFAULTS.grainAmp > 0, JSON.stringify(v20Base.stats));
+const v20BaseRgb = { width: v20Base.width, height: v20Base.height, data: v20Base.data };
+const v20BaseQa = ISO3D_STYLES.map((style) => ({
+  style,
+  alignment: evaluateIso3dFootprintAlignmentQa({ renderRgb: v20BaseRgb, qaMask: v18Dec.qaMaskRgb, style }),
+  isolation: evaluateIso3dIsolationQa({ renderRgb: v20BaseRgb, qaMask: v18Dec.qaMaskRgb, style }),
+  hallucination: evaluateIso3dStructureHallucinationQa({ renderRgb: v20BaseRgb, qaMask: v18Dec.qaMaskRgb, waterMask: null, maskWidth: v18Dec.width, maskHeight: v18Dec.height, style }),
+}));
+check("v20 geometry base: passes alignment, isolation and hallucination QA for all five styles with zero paid geometry calls", v20BaseQa.every((r) => r.alignment.ok === true && r.isolation.ok === true && r.hallucination.ok === true
+  && r.alignment.road_crossings === 0 && r.alignment.edge_iou_min >= ISO3D_ALIGNMENT_LIMITS.minEdgeIou && r.alignment.corner_iou_min >= ISO3D_ALIGNMENT_LIMITS.minCornerIou
+  && r.isolation.max_box_area_ratio <= ISO3D_ISOLATION_LIMITS.maxBoxAreaRatio && r.hallucination.merged_components === 0 && r.hallucination.hero_buildings === 0), JSON.stringify(v20BaseQa.map((r) => ({ style: r.style, align: r.alignment.ok, edge: r.alignment.edge_iou_min, iso: r.isolation.ok, box: r.isolation.max_box_area_ratio, hal: r.hallucination.ok, fails: [...r.alignment.failures, ...r.isolation.failures, ...r.hallucination.failures] }))));
+// v20 isolation attribution: a tiny source box next to a larger box (1-block gap) must not absorb its neighbour rendered blocks
+const v20IsoMask = { width: SIZE, height: SIZE, channels: { building: new Uint8Array(SIZE * SIZE), roadStroke: new Uint8Array(SIZE * SIZE), waterBoundary: new Uint8Array(SIZE * SIZE) } };
+for (let y = 80; y < 96; y++) for (let x = 80; x < 96; x++) v20IsoMask.channels.building[y * SIZE + x] = 255;
+for (let y = 80; y < 112; y++) for (let x = 112; x < 144; x++) v20IsoMask.channels.building[y * SIZE + x] = 255;
+const v20IsoRender = makeRgb([226, 223, 216]);
+for (const [x0, y0, x1, y1] of [[80, 80, 96, 96], [112, 80, 144, 112]]) {
+  for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) paintRect(v20IsoRender, x, y, x + 1, y + 1, (((x >> 1) + (y >> 1)) & 1) ? [170, 130, 90] : [210, 170, 120]);
+}
+const v20Iso = evaluateIso3dIsolationQa({ renderRgb: v20IsoRender, qaMask: v20IsoMask, style: "isometric" });
+check("v20 isolation QA attribution: rendered blocks are assigned to the nearest source box within the pad window", v20Iso.ok === true && v20Iso.failures.length === 0 && v20Iso.max_box_area_ratio === 1 && v20Iso.max_box_at && v20Iso.max_box_at.render_blocks === 4 && v20Iso.max_box_at.source_blocks === 4, JSON.stringify(v20Iso));
+// v20 alignment erosion: a 2px neutral dark ink band on a building border is not a road crossing
+const v20EdgeMask = { width: SIZE, height: SIZE, channels: { building: new Uint8Array(SIZE * SIZE), roadStroke: new Uint8Array(SIZE * SIZE), waterBoundary: new Uint8Array(SIZE * SIZE) } };
+for (let y = 100; y < 140; y++) for (let x = 100; x < 140; x++) v20EdgeMask.channels.building[y * SIZE + x] = 255;
+const v20EdgeRender = makeRgb([226, 223, 216]);
+for (let y = 100; y < 140; y++) for (let x = 100; x < 140; x++) paintRect(v20EdgeRender, x, y, x + 1, y + 1, (((x >> 1) + (y >> 1)) & 1) ? [235, 229, 214] : [214, 202, 184]);
+paintRect(v20EdgeRender, 100, 100, 140, 102, [90, 90, 90]);
+const v20Edge = evaluateIso3dFootprintAlignmentQa({ renderRgb: v20EdgeRender, qaMask: v20EdgeMask, style: "isometric" });
+check("v20 alignment QA erosion: a 2px neutral dark outline band inside a building is ignored by the road-crossing detector", v20Edge.ok === true && v20Edge.road_crossings === 0 && v20Edge.render_road_crossings === 0 && !v20Edge.failures.includes("FAIL_ROAD_CROSSING") && v20Edge.edge_iou_min >= ISO3D_ALIGNMENT_LIMITS.minEdgeIou, JSON.stringify({ road: v20Edge.road_crossings, edge: v20Edge.edge_iou_min, failures: v20Edge.failures }));
 console.log(fails.length
   ? `iso3d-smoke: ${pass} passed, ${fails.length} failed\n  ${fails.join("\n  ")}`
   : `iso3d-smoke: ${pass} passed, 0 failed`);

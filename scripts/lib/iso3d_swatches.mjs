@@ -211,4 +211,30 @@ export async function renderIso3dSwatch(style, kind, variant = null) {
   return sharp(Buffer.from(svg)).png().toBuffer();
 }
 
+/**
+ * v20 palette-only Stage-2 selection: pick the flat palette/linework swatch
+ * card for a tile without any scene reference. Forest/water classes keep their
+ * canopy/water cards; wet land tiles get the coast card; dry land gets land.
+ * Sparse land/coast tiles (SPARSE density, COASTAL_SPARSE route or builtFrac
+ * below 0.3) use the sparse 8-chip variant.
+ */
+export function chooseIso3dSwatch({
+  style,
+  promptClass = "LAND",
+  waterTruth = 0,
+  waterFrac = 0,
+  waterPixels = 0,
+  densityClass = null,
+  route = "STANDARD",
+  builtFrac = 0,
+} = {}) {
+  if (!ISO3D_STYLES.includes(style)) throw new Error("Unknown iso3d style: " + style);
+  let kind = "land";
+  if (promptClass === "FOREST") kind = "forest";
+  else if (promptClass === "WATER_ONLY") kind = "water";
+  else if (promptClass === "WATER_STYLE" || Number(waterTruth) > 0 || Number(waterFrac) > 0 || Number(waterPixels) > 0) kind = "coast";
+  const variant = (kind === "land" || kind === "coast") && (densityClass === "SPARSE" || route === "COASTAL_SPARSE" || Number(builtFrac) < 0.3) ? "sparse" : null;
+  return { kind, variant, name: iso3dSwatchName(style, kind, variant) };
+}
+
 export { HEX_RE };

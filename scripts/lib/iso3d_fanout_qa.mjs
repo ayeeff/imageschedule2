@@ -375,31 +375,51 @@ export function evaluateIso3dIsolationQa({
   const G = L.boxGrid;
   const sig = analyzeIso3dBlockSignature(renderRgb, { style, grid: G });
   const renderBoxes = componentBoxes(sig.structure, G, G, true).sort((a, b) => b.bbox - a.bbox);
-  const src = qaMask ? sourceBlockBoxes(qaMask, G, L.boxMinShare) : { boxes: [], blocks: 0 };
+  // v20: any footprint pixel in a block counts as a source block (effective
+  // 2% share) so tiny footprints are represented instead of being folded into
+  // a neighbour's pad window. The exported boxMinShare limit stays unchanged.
+  const src = qaMask ? sourceBlockBoxes(qaMask, G, Math.min(L.boxMinShare, 0.02)) : { boxes: [], blocks: 0 };
   let maxBoxAreaRatio = 0;
   let maxBoxAt = null;
   if (src.boxes.length > 0) {
-    for (const sb of src.boxes) {
-      const pad = Math.max(0, Math.round(L.boxPadBlocks));
-      const x0 = Math.max(0, sb.x - pad), y0 = Math.max(0, sb.y - pad);
-      const x1 = Math.min(G - 1, sb.x + sb.w - 1 + pad), y1 = Math.min(G - 1, sb.y + sb.h - 1 + pad);
-      let rx0 = G, ry0 = G, rx1 = -1, ry1 = -1, count = 0;
-      for (let y = y0; y <= y1; y++) {
-        for (let x = x0; x <= x1; x++) {
-          if (!sig.structure[y * G + x]) continue;
-          count++;
-          if (x < rx0) rx0 = x;
-          if (x > rx1) rx1 = x;
-          if (y < ry0) ry0 = y;
-          if (y > ry1) ry1 = y;
+    const pad = Math.max(0, Math.round(L.boxPadBlocks));
+    // v20 attribution fix: assign each rendered structure block to its nearest
+    // source box (within the existing pad window) before measuring a box's
+    // rendered bounding box, so neighbouring footprints inside a small box's
+    // pad window are not counted as inflation of that box.
+    const assigned = new Map();
+    for (let i = 0; i < G * G; i++) {
+      if (!sig.structure[i]) continue;
+      const x = i % G, y = (i - x) / G;
+      let best = -1, bestDist = 1e9, bestBbox = 1e9;
+      for (let bi = 0; bi < src.boxes.length; bi++) {
+        const b = src.boxes[bi];
+        const dx = x < b.x ? b.x - x : (x > b.x + b.w - 1 ? x - (b.x + b.w - 1) : 0);
+        const dy = y < b.y ? b.y - y : (y > b.y + b.h - 1 ? y - (b.y + b.h - 1) : 0);
+        const dist = Math.max(dx, dy);
+        if (dist > pad) continue;
+        if (dist < bestDist || (dist === bestDist && b.bbox < bestBbox)) {
+          best = bi; bestDist = dist; bestBbox = b.bbox;
         }
       }
-      if (!count) continue;
-      const rb = (rx1 - rx0 + 1) * (ry1 - ry0 + 1);
+      if (best < 0) continue;
+      let box = assigned.get(best);
+      if (!box) { box = { rx0: G, ry0: G, rx1: -1, ry1: -1, count: 0 }; assigned.set(best, box); }
+      box.count++;
+      if (x < box.rx0) box.rx0 = x;
+      if (x > box.rx1) box.rx1 = x;
+      if (y < box.ry0) box.ry0 = y;
+      if (y > box.ry1) box.ry1 = y;
+    }
+    for (let bi = 0; bi < src.boxes.length; bi++) {
+      const sb = src.boxes[bi];
+      const ab = assigned.get(bi);
+      if (!ab || !ab.count) continue;
+      const rb = (ab.rx1 - ab.rx0 + 1) * (ab.ry1 - ab.ry0 + 1);
       const ratio = rb / Math.max(1, sb.bbox);
       if (ratio > maxBoxAreaRatio) {
         maxBoxAreaRatio = ratio;
-        maxBoxAt = { source_box: [sb.w, sb.h], render_box: [rx1 - rx0 + 1, ry1 - ry0 + 1], source_blocks: sb.bbox, render_blocks: rb, structure_blocks_in_window: count };
+        maxBoxAt = { source_box: [sb.w, sb.h], render_box: [ab.rx1 - ab.rx0 + 1, ab.ry1 - ab.ry0 + 1], source_blocks: sb.bbox, render_blocks: rb, structure_blocks_in_window: ab.count };
       }
     }
   } else if (renderBoxes.length) {
@@ -643,11 +663,27 @@ export function evaluateIso3dFootprintAlignmentQa({
   // building polygons. A crossing band is neutral/low-chroma, spans >= 55% of
   // the component box in one direction, stays narrow (<= 50%) in the other,
   // and covers at most 65% of the polygon area (a uniformly grey roof is not a
-  // crossing).
+  // crossing). v20: ignore a 2px (at 256) boundary band so dark ink outlines
+  // along footprint edges are not misread as asphalt crossings.
+  const eroR = Math.max(1, Math.round(2 * scale));
+  const buildingEroded = new Uint8Array(W * H);
+  for (let y = eroR; y < H - eroR; y++) {
+    for (let x = eroR; x < W - eroR; x++) {
+      const p = y * W + x;
+      if (!building[p]) continue;
+      let inside = true;
+      for (let dy = -eroR; dy <= eroR && inside; dy++) {
+        for (let dx = -eroR; dx <= eroR; dx++) {
+          if (!building[(y + dy) * W + (x + dx)]) { inside = false; break; }
+        }
+      }
+      if (inside) buildingEroded[p] = 1;
+    }
+  }
   const roadInside = new Uint8Array(W * H);
   let renderRoadLike = 0;
   for (let p = 0; p < W * H; p++) {
-    if (!building[p]) continue;
+    if (!building[p] || !buildingEroded[p]) continue;
     const i = p * 3;
     const r = renderRgb.data[i], g = renderRgb.data[i + 1], b = renderRgb.data[i + 2];
     const mx = Math.max(r, g, b), mn = Math.min(r, g, b);

@@ -67,6 +67,8 @@ import {
 } from "./lib/iso3d_pairs.mjs";
 import { classRefSuffix } from "./lib/style_class_refs.mjs";
 import { decomposeIso3dSourceRgb, classifyIso3dDensityClass, classifyIso3dTileRoute, ISO3D_DECOMPOSE_DEFAULTS, ISO3D_TILE_ROUTE_DEFAULTS } from "./lib/iso3d_decompose.mjs";
+import { renderIso3dGeometryBaseRgb, ISO3D_GEOMETRY_BASE_DEFAULTS } from "./lib/iso3d_geometry_base.mjs";
+import { renderIso3dSwatch, iso3dSwatchName, chooseIso3dSwatch, ISO3D_SWATCH_KINDS } from "./lib/iso3d_swatches.mjs";
 import { compositeIso3dVectorOverlayRgb, composeIso3dContourOverlayRgb, lockIso3dWaterRgb, ISO3D_VECTOR_OVERLAY_DEFAULTS, ISO3D_WATER_LOCK_DEFAULTS, ISO3D_CONTOUR_OVERLAY_DEFAULTS } from "./lib/iso3d_vector_composite.mjs";
 import { evaluateIso3dFanoutQa, evaluateIso3dStyleDivergence, ISO3D_FANOUT_QA_LIMITS, ISO3D_UNRENDERED_LIMITS, ISO3D_ISOLATION_LIMITS, ISO3D_ALIGNMENT_LIMITS, ISO3D_HALLUCINATION_LIMITS } from "./lib/iso3d_fanout_qa.mjs";
 import { applyIso3dMaskIsolationRgb, ISO3D_MASK_ISOLATION_DEFAULTS } from "./lib/iso3d_mask_isolation.mjs";
@@ -225,15 +227,16 @@ if (TWO_STAGE) console.warn("iso3d-batch: --two-stage/--base-renders are depreca
 // structure_map.png with no reference (input_image_1 omitted), then Stage 2
 // restyles that geometry-pass render against the style/biome reference.
 const TWO_STAGE_PASS = !argv.includes("--no-two-stage-pass");
-if (TWO_STAGE_PASS) console.log("iso3d-batch: structure-first geometry pass enabled by default (disable with --no-two-stage-pass): Stage 1 geometry-only FLUX pass (structure_map.png individual footprints, no ref) -> Stage 2 style/biome ref restyle (input_image_0 = geometry-pass render, input_image_1 = style/biome ref), 2 paid calls per cell");
+if (TWO_STAGE_PASS) console.log("iso3d-batch: v20 deterministic geometry base + palette-only Stage-2 conditioning enabled by default (disable geometry base with --no-two-stage-pass): Stage 1 deterministic geometry base (local, no paid call; structure_map.png individual footprints) -> Stage 2 palette swatch card restyle (input_image_0 = geometry-base render, input_image_1 = palette swatch card, no scene ref), 1 paid call per cell");
 if (argv.includes("--help") || argv.includes("-h")) {
   console.log("usage: node scripts/iso3d_batch.mjs --tiles <z<z>/<x>_<y>.png[::CLASS],...> --out <dir> [--styles all|a,b] [--input-size 1024] [--out-size 1024] [--guidance 1.0] [--seed 42] [--water-composite] [--light-normalize] [--overlay-opacity 0.55] [--no-vector-overlay] [--deterministic-sparse [--deterministic-max-built 0.08]] [--dry-run] [--max-calls 25]");
   console.log("       4-stage decoupled fan-out pipeline:");
   console.log("       Stage 1 (lib/iso3d_decompose.mjs): every tile is decomposed into structure_map.png (soft low-contrast flat ground + thin road centerlines + footprint outlines + pale water/boundary, no dark fills), qa_mask.png (R=building fill, G=road centerline, B=water boundary; QA/composite only, never sent to FLUX) and density.json (SPARSE vs DENSE). Written under <out>/decompose/z<z>/<x>_<y>/. A tile router classifies low-built, high-water and sparse open-land tiles as COASTAL_SPARSE and dense urban tiles as STANDARD.");
-  console.log("       Stage 2: per-style FLUX fan-out: one FLUX.2 Klein 4B call per style, input_image_0 = structure_map.png, input_image_1 = the style's own *_ref.jpg (isometric_ref.jpg, studioghibli_ref.jpg, cyberpunk_ref.jpg, sinosphere_ref.jpg, rainforest_ref.jpg), short style-native fan-out prompt. Every style logs its own inferenceId. COASTAL_SPARSE tiles swap input_image_1 for a deterministic shoreline/open-land crop of the same style reference (<style>_coastal_ref.jpg, saved under <out>/decompose/refs/) and add explicit water/open-land surface directives.");
+  console.log("       Stage 2: per-style FLUX fan-out: one FLUX.2 Klein 4B call per style, input_image_0 = deterministic geometry-base render (or structure_map.png with --no-two-stage-pass), input_image_1 = deterministic flat palette/linework swatch card (lib/iso3d_swatches.mjs: land/coast/forest/water, sparse variant on sparse land/coast), short style-native fan-out prompt. No full-scene style/biome/coastal reference is sent to FLUX; the style master reference is only used by Stage 4 style QA. Every style logs its own inferenceId.");
   console.log("       Stage 3 (lib/iso3d_vector_composite.mjs): water mask lock (the source water interior is re-applied with clean edge feathering in the style water tone, keeping generated ripple/foam texture; --no-water-lock disables) followed by selective post-diffusion vector overlay of only crisp road centerline and water boundary strokes from qa_mask.png at --overlay-opacity (default 0.55); roofs, facades and foliage are left untouched.");
   console.log("       Stage 4 (lib/iso3d_fanout_qa.mjs): per-cell QA - geometry edge/contour overlap vs qa_mask.png, style LAB histogram/mean distance vs the style *_ref.jpg, seam LAB mean/std of overlay strokes vs surrounding render, FAIL_UNRENDERED when LAND/WATER local contrast or LAB chroma drops below style-specific floors derived from the master style reference, v17 box-scale/border isolation diagnostics, v18 edge/corner IoU per region + zero road/asphalt crossings inside enclosed building polygons - plus pairwise inter-style LAB histogram divergence (too-close columns flag FAIL_STYLE_COLLAPSE even when building IoU is 1.0). A STANDARD tile that fails FAIL_UNRENDERED is re-run once with the COASTAL_SPARSE reference when the call cap allows.");
   console.log("       v19: Stage 1 removes courtyard/lot parcels entirely from structure_map.png and qa_mask R, resolves footprint bbox overlaps, and writes only a diagnostic parcel_mask.png (never sent to FLUX); the structure-first geometry pass is on by default; sparse/coastal/suburban prompts use locked style tokens with no hero-complex layout terms; Stage 3 per-component masked compositing runs before water lock/vector overlay; Stage 4 checks edge/corner IoU, footprint merges, hallucinated roads/water and hero buildings; every render writes <out>/overlays/<style>/z<z>/<x>_<y>.png (source contours at 30% opacity).");
+  console.log("       v20: Stage 1 builds a deterministic geometry base (lib/iso3d_geometry_base.mjs: source water fill, road lanes, individual footprint roofs/walls/outlines, aligned to qa_mask.png) with zero paid calls; Stage 2 is palette-only (no scene/biome/coastal refs), so each cell is 1 paid call; Stage 4 style QA still compares against the style master reference.");
   console.log("       Legacy flags --two-stage, --base-renders, --geometry-proxy, --infill-houses, --infill-trees, --pre-grain are accepted as deprecated no-ops; --photo-grade/--detail-refine still post-grade the render, --water-composite and --light-normalize still apply post-passes.");
   console.log("       node scripts/iso3d_batch.mjs --retry-from <report.json> --out <dir> [--seed 43] [--dry-run]");
   console.log("       every produced render also writes a reference pair <out>/pairs/<style>/z<z>/<x>_<y>.png (ORIGINAL SAT | AI RENDER); --light-normalize adds <out>/pairs-light/.");
@@ -317,6 +320,22 @@ async function biomeRefFor(style, tier, biome) {
   }
   const entry = { buf, name, path: outPath, kind: "biome_ref", source: name, tier, reason: biome ? biome.reason : null };
   biomeRefCache.set(key, entry);
+  return entry;
+}
+const paletteSwatchCache = new Map();
+async function swatchRefFor(style, kind, variant = null) {
+  const key = style + "|" + kind + "|" + (variant || "");
+  if (paletteSwatchCache.has(key)) return paletteSwatchCache.get(key);
+  const buf = await renderIso3dSwatch(style, kind, variant);
+  const name = iso3dSwatchName(style, kind, variant);
+  const dir = path.join(OUT, "decompose", "refs");
+  const outPath = path.join(dir, name);
+  if (!DRY_RUN) {
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(outPath, buf);
+  }
+  const entry = { buf, name, path: outPath, kind: "palette_swatch", source: "iso3d_swatches", swatchKind: kind, swatchVariant: variant || null };
+  paletteSwatchCache.set(key, entry);
   return entry;
 }
 async function refRgbForEntry(entry) {
@@ -409,7 +428,7 @@ if (RETRY_FROM) {
   for (const style of STYLES) tasks.push({ tile, style });
 }
 const paidTaskList = tasks;
-const CALLS_PER_TASK = TWO_STAGE_PASS ? 2 : 1;
+const CALLS_PER_TASK = 1; // v20: deterministic geometry base replaced the paid Stage-1 FLUX call
 if (!DRY_RUN && !REUSE_BASE && !DETERMINISTIC_SPARSE && paidTaskList.length * CALLS_PER_TASK > MAX_CALLS) {
   console.error(`refusing ${paidTaskList.length * CALLS_PER_TASK} paid calls (cap ${MAX_CALLS}); raise --max-calls to proceed`);
   process.exit(2);
@@ -432,13 +451,13 @@ let report = {
   deterministic: DETERMINISTIC_SPARSE ? { enabled: true, maxBuilt: DET_MAX_BUILT } : null,
   fanout: {
     enabled: true,
-    stage1: { structureMap: true, qaMask: true, densityClass: true, densityThreshold: ISO3D_DECOMPOSE_DEFAULTS.sparseMaxBuilt, tileRoute: true, routeThresholds: ISO3D_TILE_ROUTE_DEFAULTS, perimeterGuardPx: { margin: ISO3D_DECOMPOSE_DEFAULTS.borderMarginPx, feather: ISO3D_DECOMPOSE_DEFAULTS.borderFeatherPx, refSize: ISO3D_DECOMPOSE_DEFAULTS.borderMarginRef }, scaleCap: { extrusionK: ISO3D_DECOMPOSE_DEFAULTS.scaleCapExtrusionK, minExtrusionPx: ISO3D_DECOMPOSE_DEFAULTS.scaleCapMinExtrusionPx, maxExtrusionPx: ISO3D_DECOMPOSE_DEFAULTS.scaleCapMaxExtrusionPx }, footprintParcelSplit: { parcelMinSidePx: ISO3D_DECOMPOSE_DEFAULTS.parcelMinSidePx, parcelMaxFill: ISO3D_DECOMPOSE_DEFAULTS.parcelMaxFill, parcelRefSize: ISO3D_DECOMPOSE_DEFAULTS.parcelRefSize, primaryGeometryParcels: 0, overlapResolved: true, overlapMinRetain: ISO3D_DECOMPOSE_DEFAULTS.footprintOverlapMinRetain } },
-    stage2: { perStyleFlux: true, input0: "structure_map.png", input1: "style_ref", styleRefs: Object.fromEntries(STYLES.map((s) => [s, THEMES[s].styleRef])), coastalRefs: Object.fromEntries(STYLES.map((s) => [s, coastalRefName(s)])), biomeTiers: ISO3D_BIOME_TIERS, biomeTierThresholds: ISO3D_BIOME_TIER_DEFAULTS, biomeRefs: Object.fromEntries(STYLES.map((s) => [s, { SUBURBAN_MIXED: biomeRefName(s, "SUBURBAN_MIXED"), EMPTY_PLAINS_COASTAL: biomeRefName(s, "EMPTY_PLAINS_COASTAL") }])), layoutLock: ISO3D_FANOUT_LAYOUT_LOCK_DIRECTIVE, styleRefLayoutInfluence: "palette_texture_linework_only" },
+    stage1: { structureMap: true, geometryBase: { deterministic: true, module: "lib/iso3d_geometry_base.mjs", borderClearFrac: 0.035 }, qaMask: true, densityClass: true, densityThreshold: ISO3D_DECOMPOSE_DEFAULTS.sparseMaxBuilt, tileRoute: true, routeThresholds: ISO3D_TILE_ROUTE_DEFAULTS, perimeterGuardPx: { margin: ISO3D_DECOMPOSE_DEFAULTS.borderMarginPx, feather: ISO3D_DECOMPOSE_DEFAULTS.borderFeatherPx, refSize: ISO3D_DECOMPOSE_DEFAULTS.borderMarginRef }, scaleCap: { extrusionK: ISO3D_DECOMPOSE_DEFAULTS.scaleCapExtrusionK, minExtrusionPx: ISO3D_DECOMPOSE_DEFAULTS.scaleCapMinExtrusionPx, maxExtrusionPx: ISO3D_DECOMPOSE_DEFAULTS.scaleCapMaxExtrusionPx }, footprintParcelSplit: { parcelMinSidePx: ISO3D_DECOMPOSE_DEFAULTS.parcelMinSidePx, parcelMaxFill: ISO3D_DECOMPOSE_DEFAULTS.parcelMaxFill, parcelRefSize: ISO3D_DECOMPOSE_DEFAULTS.parcelRefSize, primaryGeometryParcels: 0, overlapResolved: true, overlapMinRetain: ISO3D_DECOMPOSE_DEFAULTS.footprintOverlapMinRetain } },
+    stage2: { perStyleFlux: true, input0: TWO_STAGE_PASS ? "deterministic_geometry_base.png" : "structure_map.png", input1: "palette_swatch_card", sceneRefsSent: false, styleConditioning: "palette_only_swatch_card", paletteSwatches: { source: "iso3d_swatches", kinds: ISO3D_SWATCH_KINDS, sparseVariant: "sparse", sparseRule: "land/coast when densityClass=SPARSE or route=COASTAL_SPARSE or builtFrac<0.3" }, styleQaRefs: Object.fromEntries(STYLES.map((s) => [s, THEMES[s].styleRef])), layoutLock: ISO3D_FANOUT_LAYOUT_LOCK_DIRECTIVE, styleRefLayoutInfluence: "palette_texture_linework_only" },
     stage3: { maskIsolation: MASK_ISOLATION, maskIsolationDefaults: ISO3D_MASK_ISOLATION_DEFAULTS, componentComposite: COMPONENT_COMPOSITE, componentCompositeDefaults: ISO3D_COMPONENT_COMPOSITE_DEFAULTS, contourOverlay: { enabled: true, opacity: CONTOUR_OVERLAY_OPACITY }, vectorOverlay: VECTOR_OVERLAY, opacity: OVERLAY_OPACITY, waterLock: WATER_LOCK, waterLockOpacity: ISO3D_WATER_LOCK_DEFAULTS.opacity, waterLockFeatherPx: ISO3D_WATER_LOCK_DEFAULTS.featherPx, road: "qa_mask.G", waterBoundary: "qa_mask.B" },
     stage4: { geometry: true, styleRef: true, seam: true, unrendered: true, isolation: true, alignment: true, hallucination: true, unrenderedLimits: ISO3D_UNRENDERED_LIMITS, isolationLimits: ISO3D_ISOLATION_LIMITS, alignmentLimits: ISO3D_ALIGNMENT_LIMITS, hallucinationLimits: ISO3D_HALLUCINATION_LIMITS, styleDivergenceThreshold: ISO3D_FANOUT_QA_LIMITS.minStyleDivergence },
   },
   twoStage: TWO_STAGE ? { deprecated: true, ignored: true } : null,
-  twoStagePass: TWO_STAGE_PASS ? { enabled: true, default: true, stage1: "geometry_only (structure_map.png individual footprints, no ref)", stage2: "style/biome ref restyle over geometry-pass render", callsPerCell: 2 } : null,
+  twoStagePass: TWO_STAGE_PASS ? { enabled: true, default: true, stage1: "deterministic_geometry_base (local, no paid call)", stage2: "palette_swatch_card restyle over geometry base", callsPerCell: 1, paletteOnly: true, sceneRefsSent: false } : null,
   retryFrom: RETRY_FROM ? path.resolve(RETRY_FROM) : null,
   photo: {
     plate: PHOTO_PLATE ? { deprecated: true, ignoredInput: true } : { enabled: false },
@@ -731,6 +750,19 @@ async function fanoutStage1(si, tile) {
   const structurePngBuf = await sharp(dec.structureRgb.data, rawAt).png().toBuffer();
   const structureJpegBuf = await sharp(dec.structureRgb.data, rawAt).jpeg({ quality: 95, chromaSubsampling: "4:4:4" }).toBuffer();
   const qaMaskPngBuf = await sharp(dec.qaMaskRgb.data, rawAt).png().toBuffer();
+  const geometryBase = renderIso3dGeometryBaseRgb({
+    width: dec.width,
+    height: dec.height,
+    qaMaskRgb: dec.qaMaskRgb,
+    channels: dec.channels,
+    waterMask: dec.channels.water,
+    footprintBoxes: dec.footprintBoxes,
+    activeMask: dec.activeMask,
+    scaleCap: dec.stats.scaleCap,
+    options: { ...ISO3D_GEOMETRY_BASE_DEFAULTS, borderClearPx: Math.ceil(Math.min(dec.width, dec.height) * 0.035) },
+  });
+  const geometryBasePngBuf = await sharp(geometryBase.data, rawAt).png().toBuffer();
+  const geometryBaseJpegBuf = await sharp(geometryBase.data, rawAt).jpeg({ quality: 95, chromaSubsampling: "4:4:4" }).toBuffer();
   const parcelBytes = new Uint8Array(dec.width * dec.height);
   for (let p = 0; p < parcelBytes.length; p++) parcelBytes[p] = dec.channels.parcel[p] ? 255 : 0;
   const parcelMaskPngBuf = await sharp(parcelBytes, { raw: { width: dec.width, height: dec.height, channels: 1 } }).png().toBuffer();
@@ -738,10 +770,12 @@ async function fanoutStage1(si, tile) {
   const structureMapPath = path.join(dir, "structure_map.png");
   const qaMaskPath = path.join(dir, "qa_mask.png");
   const parcelMaskPath = path.join(dir, "parcel_mask.png");
+  const geometryBasePath = path.join(dir, "geometry_base.png");
   const densityPath = path.join(dir, "density.json");
   if (!DRY_RUN) {
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(structureMapPath, structurePngBuf);
+    fs.writeFileSync(geometryBasePath, geometryBasePngBuf);
     fs.writeFileSync(qaMaskPath, qaMaskPngBuf);
     fs.writeFileSync(parcelMaskPath, parcelMaskPngBuf);
     fs.writeFileSync(densityPath, JSON.stringify({ tile: tile.label, sourceClass: si.cls, ...dec.density, route: routeInfo, stats: dec.stats }, null, 1));
@@ -752,14 +786,19 @@ async function fanoutStage1(si, tile) {
     structurePngBuf,
     structureJpegBuf,
     qaMaskPngBuf,
+    geometryBasePngBuf,
+    geometryBaseJpegBuf,
+    geometryBaseStats: geometryBase.stats,
     parcelMaskPngBuf,
     artifacts: {
       structureMap: structureMapPath,
+      geometryBase: geometryBasePath,
       qaMask: qaMaskPath,
       parcelMask: parcelMaskPath,
       density: densityPath,
       densityClass: dec.densityClass,
       footprintLayers: dec.stats.footprintLayers,
+      geometryBaseStats: geometryBase.stats,
       saved: !DRY_RUN,
     },
   };
@@ -995,19 +1034,19 @@ for (const task of tasks) {
       refEntry,
       refChoice: {
         refName: refEntry.name,
-        refKind: refEntry.kind || "style_ref",
-        refVariant: refEntry.rect ? `crop:${refEntry.rect.left},${refEntry.rect.top},${refEntry.rect.width},${refEntry.rect.height}` : (refEntry.tier ? `biome:${refEntry.tier}` : null),
+        refKind: refEntry.kind || "palette_swatch",
+        refVariant: refEntry.swatchVariant || null,
+        refSwatchKind: refEntry.swatchKind || null,
         refPath: refEntry.path,
-        refSource: refEntry.source || THEMES[style].styleRef,
+        refSource: refEntry.source || "iso3d_swatches",
       },
     };
   };
-  let planRef = masterRef;
-  if (!detEligible) {
-    const biomeEntry = biome.tier !== "URBAN_DENSE" ? await biomeRefFor(style, biome.tier, biome) : null;
-    if (biomeEntry) planRef = biomeEntry;
-    else if (routeInfo.route === "COASTAL_SPARSE") planRef = await coastalRefFor(style);
-  }
+  const swatchChoice = chooseIso3dSwatch({ style, promptClass: si.cls, waterTruth: si.waterTruth, waterFrac: si.a.waterFrac, waterPixels: stage1 ? stage1.stats.waterPixels : 0, densityClass: stage1 ? stage1.density.densityClass : null, route: routeInfo.route, builtFrac: si.a.structureFrac });
+  const swatchKind = swatchChoice.kind;
+  const swatchVariant = swatchChoice.variant;
+  const paletteRef = detEligible ? null : await swatchRefFor(style, swatchKind, swatchVariant);
+  let planRef = detEligible ? masterRef : paletteRef;
   let plan = planFor(routeInfo.route, planRef);
   const makeBaseRec = () => {
     const built = plan.built;
@@ -1015,7 +1054,7 @@ for (const task of tasks) {
     return {
       tile: tile.label, z: tile.z, x: tile.x, y: tile.y, srcPath: tile.srcPath, style, guidance: GUIDANCE, seed: SEED,
       promptClass: si.cls, routedClass: si.routedClass, forcedClass: tile.forcedClass,
-      refName: refChoice.refName, refKind: refChoice.refKind, refVariant: refChoice.refVariant, refPath: refChoice.refPath, refSource: refChoice.refSource,
+      refName: refChoice.refName, refKind: refChoice.refKind, refVariant: refChoice.refVariant, refSwatchKind: refChoice.refSwatchKind || null, refPath: refChoice.refPath, refSource: refChoice.refSource,
       hasBuilt: built.hasBuilt, hasWater: built.hasWater, waterTruth: +si.waterTruth.toFixed(4),
       sparseBuilt: si.sparseBuilt, sparseAnchor: si.sparseAnchor || null, retryLock: !!RETRY_FROM,
       source: {
@@ -1032,7 +1071,7 @@ for (const task of tasks) {
       pipeline: "fanout-4stage",
       styleDispatch: detEligible ? "deterministic" : "flux-fanout",
       tileRoute: { ...routeInfo, selected: plan.route },
-      twoStagePass: TWO_STAGE_PASS ? { stage1: "geometry_only", stage2: "style_ref_over_geometry_pass" } : null,
+      twoStagePass: TWO_STAGE_PASS ? { stage1: "deterministic_geometry_base", stage2: "palette_swatch_only_restyle", callsPerCell: 1, sceneRefsSent: false } : null,
       biomeTier: { tier: biome.tier, reason: biome.reason, builtFrac: biome.builtFrac, waterFrac: biome.waterFrac, thresholds: biome.thresholds },
       densityClass: stage1 ? stage1.density.densityClass : null,
       decomposition: stage1 ? stage1.artifacts : null,
@@ -1041,7 +1080,7 @@ for (const task of tasks) {
   };
   if (DRY_RUN) {
     const rc = plan.refChoice;
-    console.log(`[dry] ${tile.label} ${style} class=${si.cls}${tile.forcedClass ? "(forced)" : ""} route=${plan.route} tier=${biome.tier} ref=${rc.refName} passes=${CALLS_PER_TASK} density=${stage1 ? stage1.density.densityClass : "-"} footprints=${stage1 ? stage1.stats.footprintCount : 0} individual=${stage1 ? stage1.stats.individualFootprintCount : 0} parcels=${stage1 ? stage1.stats.parcelCount : 0} roadCenter=${stage1 ? stage1.stats.roadCenterlinePixels : 0} waterBoundary=${stage1 ? stage1.stats.waterBoundaryPixels : 0} guard=${stage1 ? stage1.stats.perimeterGuard.marginPx + "+" + stage1.stats.perimeterGuard.featherPx : "-"} extrusionCap=${stage1 ? stage1.stats.scaleCap.maxExtrusionPx : "-"} scaleLock=${plan.built && plan.built.scaleLock ? 1 : 0} layoutLock=${stage1 ? 1 : 0} componentComposite=${COMPONENT_COMPOSITE ? 1 : 0} promptLen=${plan.prompt.length} det=${detEligible ? 1 : 0}`);
+    console.log(`[dry] ${tile.label} ${style} class=${si.cls}${tile.forcedClass ? "(forced)" : ""} route=${plan.route} tier=${biome.tier} ref=${rc.refName} refKind=${rc.refKind}${rc.refSwatchKind ? ":" + rc.refSwatchKind : ""} passes=${CALLS_PER_TASK} density=${stage1 ? stage1.density.densityClass : "-"} footprints=${stage1 ? stage1.stats.footprintCount : 0} individual=${stage1 ? stage1.stats.individualFootprintCount : 0} parcels=${stage1 ? stage1.stats.parcelCount : 0} roadCenter=${stage1 ? stage1.stats.roadCenterlinePixels : 0} waterBoundary=${stage1 ? stage1.stats.waterBoundaryPixels : 0} guard=${stage1 ? stage1.stats.perimeterGuard.marginPx + "+" + stage1.stats.perimeterGuard.featherPx : "-"} extrusionCap=${stage1 ? stage1.stats.scaleCap.maxExtrusionPx : "-"} scaleLock=${plan.built && plan.built.scaleLock ? 1 : 0} layoutLock=${stage1 ? 1 : 0} componentComposite=${COMPONENT_COMPOSITE ? 1 : 0} promptLen=${plan.prompt.length} det=${detEligible ? 1 : 0}`);
     report.results.push({ ...makeBaseRec(), dryRun: true });
     continue;
   }
@@ -1098,30 +1137,15 @@ for (const task of tasks) {
       let geometryPass = null;
       if (TWO_STAGE_PASS) {
         if (!geometryPassCache) {
-          const geoPrompt = buildIso3dGeometryPassPrompt({ strict: true });
-          console.log(`geometry-pass: ${tile.label} style=${style} input=structure_map.png ref=none promptLen=${geoPrompt.prompt.length}`);
-          const geoRes = await callFlux({
-            prompt: geoPrompt.prompt,
-            inputBuf: stage1.structureJpegBuf,
-            inputName: tile.label.replace(/\//g, "-") + "-structure.jpg",
-            guidance: GUIDANCE,
-            seed: SEED,
-          });
-          calls++;
-          const geoJpeg = await sharp(geoRes.buf).resize(INPUT_SIZE, INPUT_SIZE, { fit: "fill" }).jpeg({ quality: 95, chromaSubsampling: "4:4:4" }).toBuffer();
-          const geoDir = path.join(OUT, "geometry-pass", style, "z" + tile.z);
-          fs.mkdirSync(geoDir, { recursive: true });
-          const geoPath = path.join(geoDir, `${tile.x}_${tile.y}.png`);
-          await sharp(geoJpeg).png().toFile(geoPath);
-          geometryPassCache = { buf: geoJpeg, inferenceId: geoRes.inferenceId, prompt: geoPrompt.prompt, audit: geoPrompt.audit, path: geoPath };
-          console.log(`geometry-pass: ${tile.label} style=${style} inferenceId=${geoRes.inferenceId} -> ${geoPath}`);
+          geometryPassCache = { buf: stage1.geometryBaseJpegBuf, inferenceId: null, deterministic: true, prompt: null, audit: { ok: true, failures: [] }, path: stage1.artifacts.geometryBase, stats: stage1.geometryBaseStats };
+          console.log(`geometry-base: ${tile.label} style=${style} input=deterministic_base footprints=${stage1.geometryBaseStats.footprintBoxes} path=${stage1.artifacts.geometryBase}`);
         }
         geometryPass = geometryPassCache;
         styleInputBuf = geometryPass.buf;
-        styleInputName = tile.label.replace(/\//g, "-") + "-geometry-pass.jpg";
+        styleInputName = tile.label.replace(/\//g, "-") + "-geometry-base.jpg";
       }
       const ref = attemptPlan.refEntry;
-      console.log(`style-fanout: ${tile.label} style=${style} route=${attemptPlan.route} input=${TWO_STAGE_PASS ? "geometry-pass" : "structure_map.png"} ref=${ref.name} promptLen=${attemptPlan.prompt.length}`);
+      console.log(`style-fanout: ${tile.label} style=${style} route=${attemptPlan.route} input=${TWO_STAGE_PASS ? "geometry-base" : "structure_map.png"} ref=${ref.name} refKind=${ref.kind} promptLen=${attemptPlan.prompt.length}`);
       const callRes = await callFlux({
         prompt: attemptPlan.prompt,
         inputBuf: styleInputBuf,
@@ -1132,7 +1156,7 @@ for (const task of tasks) {
         seed: SEED,
       });
       a.outBuf = callRes.buf;
-      a.fluxMeta = { inferenceId: callRes.inferenceId, model: MODEL, input: TWO_STAGE_PASS ? "geometry_pass.png" : "structure_map.png", ref: ref.name, route: attemptPlan.route, ...(geometryPass ? { stage1: { inferenceId: geometryPass.inferenceId, prompt: geometryPass.prompt, audit: geometryPass.audit, path: geometryPass.path } } : {}) };
+      a.fluxMeta = { inferenceId: callRes.inferenceId, model: MODEL, input: TWO_STAGE_PASS ? "deterministic_geometry_base.png" : "structure_map.png", ref: ref.name, refKind: ref.kind, refSource: ref.source || null, route: attemptPlan.route, input1: "palette_swatch_card", styleConditioning: "palette_only_swatch_card", sceneRefsSent: false, ...(geometryPass ? { stage1: { inferenceId: geometryPass.inferenceId, deterministic: true, prompt: geometryPass.prompt, audit: geometryPass.audit, path: geometryPass.path, stats: geometryPass.stats } } : {}) };
       calls++;
       console.log(`style-fanout: ${tile.label} style=${style} inferenceId=${callRes.inferenceId} ref=${ref.name}`);
       let outBuf = a.outBuf;
@@ -1242,7 +1266,7 @@ for (const task of tasks) {
       let fanoutQa = null;
       if (!detEligible) {
         const pre256 = attempt.preOverlayBuf ? await loadIso3dRgb(attempt.preOverlayBuf, 256) : null;
-        const ref256 = await refRgbForEntry(attemptPlan.refEntry);
+        const ref256 = masterRefRgb; // v20: style QA compares against the style master reference, not the palette-only swatch card
         fanoutQa = evaluateIso3dFanoutQa({
           renderRgb,
           preOverlayRgb: pre256,
@@ -1260,9 +1284,14 @@ for (const task of tasks) {
           hallucinationLimits: ISO3D_HALLUCINATION_LIMITS,
           overlayApplied: !!(attempt.vectorOverlay && attempt.vectorOverlay.applied),
         });
-        fanoutQa.styleRef = attemptPlan.refChoice.refName;
-        fanoutQa.styleRefSource = attemptPlan.refChoice.refSource;
-        fanoutQa.refKind = attemptPlan.refChoice.refKind;
+        fanoutQa.styleRef = masterRef.name;
+        fanoutQa.styleRefSource = masterRef.source;
+        fanoutQa.refKind = masterRef.kind;
+        fanoutQa.styleInputRef = attemptPlan.refChoice.refName;
+        fanoutQa.styleInputRefKind = attemptPlan.refChoice.refKind;
+        fanoutQa.styleInputSwatchKind = attemptPlan.refChoice.refSwatchKind || null;
+        fanoutQa.styleConditioning = "palette_only_swatch_card";
+        fanoutQa.sceneRefsSent = false;
         fanoutQa.qaMask = stage1.artifacts.qaMask;
       }
       return { renderRgb, gate, fanoutQa };
@@ -1273,7 +1302,7 @@ for (const task of tasks) {
     // A tile that collapsed to an unrendered plate on the STANDARD reference
     // is re-run once with the COASTAL_SPARSE reference when the call cap allows.
     if (!detEligible && evalRes.fanoutQa && (evalRes.fanoutQa.failures || []).includes("FAIL_UNRENDERED") && plan.route !== "COASTAL_SPARSE" && calls < MAX_CALLS) {
-      const retryRef = await coastalRefFor(style);
+      const retryRef = await swatchRefFor(style, swatchKind, swatchVariant);
       const retryPlan = planFor("COASTAL_SPARSE", retryRef);
       console.log(`style-fanout: ${tile.label} style=${style} FAIL_UNRENDERED -> retry route=COASTAL_SPARSE ref=${retryRef.name}`);
       const retryAttempt = await runAttempt(retryPlan);
