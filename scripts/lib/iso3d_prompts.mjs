@@ -465,6 +465,16 @@ export const ISO3D_PROXY_STYLE_TOKENS = Object.freeze({
   rainforest: ISO3D_PHOTO_STYLE_TOKENS.rainforest.replace("photograph of a tropical town", "photograph with a tropical palette"),
 });
 
+// Proxy rows on sparse built tiles keep the layout-neutral proxy tokens but
+// scope cyberpunk's whole-frame ground override to the existing built
+// surfaces: the sparse audit (SPARSE_FORBIDDEN_RE) rejects "across the whole
+// frame" on sparse tiles, and proxy + sparse tiles (built < 0.30, e.g.
+// z15/16349_10925 at 0.293) route through both paths at once.
+export const ISO3D_PROXY_SPARSE_STYLE_TOKENS = Object.freeze({
+  ...ISO3D_PROXY_STYLE_TOKENS,
+  cyberpunk: ISO3D_SPARSE_STYLE_TOKENS.cyberpunk,
+});
+
 // Target open-water colour per style. Aligned with the palette swatch cards
 // (lib/iso3d_swatches.mjs) and the gate's per-style water envelopes. Cyberpunk
 // uses a brighter cyan-teal (#1c9aa6, hue ~185) so the water tone separates
@@ -599,7 +609,7 @@ export function buildIso3dPrompt({
   const hasBuilt = built >= ISO3D_BUILT_MIN_FRAC && (cls === "LAND" || cls === "WATER_STYLE");
   const sparseBuilt = hasBuilt && built < SPARSE_BUILT_MAX_FRAC;
   const styleTokenTable = proxyGeometry
-    ? ISO3D_PROXY_STYLE_TOKENS
+    ? (sparseBuilt ? ISO3D_PROXY_SPARSE_STYLE_TOKENS : ISO3D_PROXY_STYLE_TOKENS)
     : (sparseBuilt ? ISO3D_SPARSE_STYLE_TOKENS : ISO3D_PHOTO_STYLE_TOKENS);
   const tokens = `Match the palette and surface swatch card in input_image_1 (${styleTokenTable[style]}).`;
   const proxyClause = proxyGeometry

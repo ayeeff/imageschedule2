@@ -63,6 +63,7 @@ import {
   countLockClause,
   ISO3D_PHOTO_STYLE_TOKENS,
   ISO3D_PROXY_STYLE_TOKENS,
+  ISO3D_PROXY_SPARSE_STYLE_TOKENS,
   PHOTOREAL_AERIAL_CLAUSE,
   PHOTOREAL_LAND_MATERIAL_CLAUSE,
   PHOTOREAL_EMPTY_LAND_MATERIAL_CLAUSE,
@@ -384,6 +385,15 @@ check("sparse trees: clause avoids forbidden pine/sakura/cherry triggers and spa
 check("sparse ground lock: five styles carry distinct ground descriptions", ISO3D_STYLES.every((s) => typeof SPARSE_GROUND_LOCKS[s] === "string" && SPARSE_GROUND_LOCKS[s].length > 10) && new Set(ISO3D_STYLES.map((s) => SPARSE_GROUND_LOCKS[s])).size === 5);
 check("sparse ground lock: clause locks ground colour and forbids re-tinting", /GROUND LOCK: keep all open ground exactly as/i.test(sparseGroundLockClause("studioghibli")) && /do not re-tint, brighten, or darken the empty lower ground/i.test(sparseGroundLockClause("studioghibli")) && /add no objects on it/i.test(sparseGroundLockClause("studioghibli")));
 check("sparse ground lock: unknown style gives empty clause", sparseGroundLockClause("nope") === "");
+
+// Proxy + sparse built rows: layout-neutral proxies with sparse-safe tokens
+check("proxy sparse tokens: cyberpunk ground override scoped to built surfaces, other styles keep proxy palette tokens", !ISO3D_PROXY_SPARSE_STYLE_TOKENS.cyberpunk.includes("across the whole frame") && ISO3D_PROXY_SPARSE_STYLE_TOKENS.cyberpunk.includes("limited to the existing built surfaces") && ISO3D_PROXY_SPARSE_STYLE_TOKENS.sinosphere.includes("East Asian palette") && ISO3D_PROXY_SPARSE_STYLE_TOKENS.rainforest.includes("tropical palette") && ISO3D_PROXY_SPARSE_STYLE_TOKENS.isometric === ISO3D_PROXY_STYLE_TOKENS.isometric && ISO3D_PROXY_SPARSE_STYLE_TOKENS.studioghibli === ISO3D_PROXY_STYLE_TOKENS.studioghibli);
+for (const style of ISO3D_STYLES) {
+  const spProxy = buildIso3dPrompt({ style, promptClass: "LAND", waterFrac: 0, forestFrac: 0.2, builtFrac: 0.293, proxyGeometry: true, proxyFootprintCount: 40 });
+  check(`proxy sparse LAND ${style}: audited ok with sparse token, footprint lock and roof synthesis`, spProxy.ok === true && spProxy.prompt.includes(ISO3D_PROXY_SPARSE_STYLE_TOKENS[style]) && spProxy.prompt.includes("FOOTPRINT LOCK:") && spProxy.prompt.includes(proxyRoofClause(style, { footprintCount: 40 })) && !SPARSE_FORBIDDEN_RE.test(spProxy.prompt), spProxy.audit.failures.join(","));
+  const spProxyW = buildIso3dPrompt({ style, promptClass: "WATER_STYLE", waterFrac: 0.2, forestFrac: 0.1, builtFrac: 0.1, proxyGeometry: true, proxyFootprintCount: 20 });
+  check(`proxy sparse WATER_STYLE ${style}: audited ok with sparse token`, spProxyW.ok === true && spProxyW.prompt.includes(ISO3D_PROXY_SPARSE_STYLE_TOKENS[style]) && !SPARSE_FORBIDDEN_RE.test(spProxyW.prompt), spProxyW.audit.failures.join(","));
+}
 
 // Framing vegetation directives for studioghibli and cyberpunk built rows
 check("fringe vegetation: directives cover only studioghibli and cyberpunk", Object.keys(STYLE_FRINGE_VEGETATION).sort().join(",") === "cyberpunk,studioghibli" && styleFringeVegetationClause("isometric") === "" && styleFringeVegetationClause("nope") === "");
