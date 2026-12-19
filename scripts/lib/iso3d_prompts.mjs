@@ -73,7 +73,7 @@ export const PARK_TREE_MIN_COVER = 0.05;
 // Kept free of water nouns so dry LAND audits (W5) stay clean, and free of
 // the forbidden pine/sakura/cherry triggers.
 export const PARK_TREE_CLAUSE =
-  "PARK TREES: every green park, lawn, or vegetated parcel visible in input_image_0 must be filled with clusters of flat round top-down circular tree canopies in the style foliage palette; do not leave green parcels as bare flat lawn, empty green fill, or treeless grass; use strictly flat round top-down circular broadleaf canopies with zero side-view tree trunks and zero conifer spires.";
+  "PARK TREES: every green park, lawn, or vegetated parcel visible in input_image_0 must be filled with organic clusters of top-down aerial broadleaf tree canopies in the style foliage palette, with visible branching gaps, varied canopy heights and matte leafy texture; do not leave green parcels as bare turf, empty green fill, or treeless grass; use strictly top-down aerial crowns with zero side-view tree trunks and zero conifer spires; no flat vector circles and no synthetic plastic foliage.";
 
 // Sparse-tile botanical tree clause. A sparse built tile keeps the rectilinear
 // tree / shrub mask of input_image_0; FLUX.2 [klein] reads hard rectilinear
@@ -126,9 +126,9 @@ export const TILE_PEDESTRIANS_WATER_CLAUSE =
 export const TILE_BOATS_CLAUSE =
   "On any open water bodies present, place a few small, distinct boats and watercraft aligned with the shoreline and channel direction with soft ripples and contact shadows, styled to match the scene and kept well clear of land and bridges.";
 export const TILE_SHARP_TAIL_BUILT =
-  "Keep all outlines, edges, and textures sharp and consistent in scale with the existing buildings.";
+  "Keep surface edges and material textures crisp and consistent in scale with the existing buildings.";
 export const TILE_SHARP_TAIL_GROUND =
-  "Keep all outlines, edges, and textures sharp and consistent in scale with the existing map features.";
+  "Keep surface edges and material textures crisp and consistent in scale with the existing map features.";
 
 export function tileLifeClause(cls, hasBuilt = true) {
   const tail = hasBuilt ? TILE_SHARP_TAIL_BUILT : TILE_SHARP_TAIL_GROUND;
@@ -138,20 +138,30 @@ export function tileLifeClause(cls, hasBuilt = true) {
   return "";
 }
 
+// Photographic 2.5D prefix/suffix for built LAND rows (dense + non-sparse).
+// Kept local to iso3d so the shared prompts.mjs illustration wording used by
+// other pipelines stays untouched; the audit anchor is EXTRUSION_CLAUSE and
+// the dense-sparse guards, not this wording.
+export const ISO3D_PHOTO_BUILT_PREFIX =
+  "High-angle 65-to-75-degree 2.5D axonometric top-down city aerial photograph preserving exact ground-plan footprint alignment, street grid coordinates, and color regions of input_image_0. Extrude ONLY urban buildings on land parcels with natural rooftop materials and short shaded side facades scaled proportionally to footprint area and block density without vertical stretching or perspective vanishing points.";
+
+export const ISO3D_PHOTO_BUILT_SUFFIX =
+  "Photographic 2.5D axonometric tile, high-angle rooftop and short side-facade extrusion confined strictly to urban parcels, continuous edge-to-edge street alignment.";
+
 // 2.5D prefixes/suffixes without any building noun, used on tiles with no
 // building footprint (sparse LAND, FOREST) and on open water. Keeping them
 // noun-free is what makes S3-built-noun-without-footprint enforceable.
 export const AXONOMETRIC_25D_GROUND_PREFIX =
-  "High-angle 65-to-75-degree 2.5D axonometric top-down map illustration preserving exact ground-plan footprint alignment, street grid coordinates, and color regions of input_image_0. Keep all ground surfaces flat at ground level with zero extruded structures.";
+  "High-angle 65-to-75-degree 2.5D aerial photograph preserving exact ground-plan footprint alignment, street layout coordinates and color regions of input_image_0. Keep all ground surfaces at ground level with zero extruded structures.";
 
 export const AXONOMETRIC_25D_GROUND_SUFFIX =
-  "Crisp 2.5D axonometric map illustration, high-angle plan-aligned ground surfaces, continuous edge-to-edge street alignment.";
+  "Natural 2.5D aerial photograph, high-angle plan-aligned ground surfaces with matte photographic surface texture, continuous edge-to-edge coverage.";
 
 export const AXONOMETRIC_25D_WATER_PREFIX =
-  "High-angle 65-to-75-degree 2.5D axonometric top-down map illustration preserving exact ground-plan footprint alignment and color regions of input_image_0. Keep the entire frame at flat water level with zero extruded structures.";
+  "High-angle 65-to-75-degree 2.5D aerial photograph preserving exact shoreline alignment and color regions of input_image_0. Keep the entire frame at water level with zero extruded structures.";
 
 export const AXONOMETRIC_25D_WATER_SUFFIX =
-  "Crisp 2.5D axonometric map illustration, high-angle plan-aligned open water surface, continuous edge-to-edge coverage.";
+  "Natural 2.5D aerial photograph, high-angle plan-aligned open water surface with fine wave texture and sky-fill reflections, continuous edge-to-edge coverage.";
 
 // Sparse built-fabric template (0 < built < SPARSE_BUILT_MAX_FRAC). On a tile
 // that is only a few percent built, the dense-city style wording ("clean
@@ -163,13 +173,13 @@ export const AXONOMETRIC_25D_WATER_SUFFIX =
 // palette / outlines / lighting only, and use style tokens and surfaces with
 // the grid and whole-frame terrain claims removed.
 export const AXONOMETRIC_25D_SPARSE_PREFIX =
-  "High-angle 65-to-75-degree 2.5D axonometric top-down map illustration preserving exact ground-plan footprint alignment and color regions of input_image_0. Most of the frame is open ground; extrude short 2.5D blocks ONLY on the few existing building footprints, scaled proportionally to footprint area, and keep every other parcel open.";
+  "High-angle 65-to-75-degree 2.5D aerial photograph preserving exact ground-plan footprint alignment and color regions of input_image_0. Most of the frame is open ground; extrude short 2.5D blocks ONLY on the few existing footprints, scaled proportionally to footprint area, with natural roof planes and short shaded side walls, and keep every other parcel open.";
 
 export const AXONOMETRIC_25D_SPARSE_SUFFIX =
-  "Crisp 2.5D axonometric map illustration, high-angle rooftop and short side-facade extrusion confined strictly to the existing footprints, preserving the open ground around them exactly as in input_image_0; keep the style to palette, outlines and lighting only.";
+  "Natural 2.5D aerial photograph, high-angle rooftop and short side-facade extrusion confined strictly to the existing footprints, preserving the open ground around them exactly as in input_image_0; keep the style to palette, surface materials and lighting only.";
 
 export const SPARSE_STYLE_SCOPE_CLAUSE =
-  "STYLE SCOPE: the art style affects palette, ink outlines, and lighting only; it does not change building count, building size, placement, road layout, or the terrain type of open ground.";
+  "STYLE SCOPE: the art style affects palette, surface materials, and lighting only; it does not change building count, building size, placement, road layout, or the terrain type of open ground.";
 
 // Cross-style COUNT LOCK shared by every style. The five styles are independent
 // FLUX generations, so any density / architecture / vegetation-quantity noun in
@@ -179,13 +189,13 @@ export const SPARSE_STYLE_SCOPE_CLAUSE =
 // nouns on WATER_ONLY) and pins counts/size/position to input_image_0.
 export const COUNT_LOCK_CLAUSES = Object.freeze({
   LAND:
-    "COUNT LOCK: keep the exact number, footprint size and position of every structure, road, parcel, park and vegetation feature visible in input_image_0 unchanged; the art style affects palette, ink outlines and lighting only and must not add, remove, enlarge, shrink or relocate any structure, road, parcel or vegetation.",
+    "COUNT LOCK: keep the exact number, footprint size and position of every structure, road, parcel, park and vegetation feature visible in input_image_0 unchanged; the art style affects palette, surface materials and lighting only and must not add, remove, enlarge, shrink or relocate any structure, road, parcel or vegetation.",
   FOREST:
-    "COUNT LOCK: keep the exact number, footprint size, position and extent of every canopy cluster, clearing, ridge and ground feature visible in input_image_0 unchanged; the art style affects palette, ink outlines and lighting only and must not add, remove, enlarge, shrink or relocate any foliage or terrain.",
+    "COUNT LOCK: keep the exact number, footprint size, position and extent of every canopy cluster, clearing, ridge and ground feature visible in input_image_0 unchanged; the art style affects palette, surface materials and lighting only and must not add, remove, enlarge, shrink or relocate any foliage or terrain.",
   WATER_STYLE:
-    "COUNT LOCK: keep the exact number, footprint size and position of every structure, road, parcel, vegetation feature and shoreline visible in input_image_0 unchanged; the art style affects palette, ink outlines and lighting only and must not add, remove, enlarge, shrink or relocate any structure, vegetation or shoreline.",
+    "COUNT LOCK: keep the exact number, footprint size and position of every structure, road, parcel, vegetation feature and shoreline visible in input_image_0 unchanged; the art style affects palette, surface materials and lighting only and must not add, remove, enlarge, shrink or relocate any structure, vegetation or shoreline.",
   WATER_ONLY:
-    "COUNT LOCK: keep the exact number, size, position and extent of every shoreline, channel, open-water area and ripple pattern visible in input_image_0 unchanged; the art style affects palette, ink outlines and lighting only and must not add, remove, enlarge, shrink or relocate any shoreline or open-water feature.",
+    "COUNT LOCK: keep the exact number, size, position and extent of every shoreline, channel, open-water area and ripple pattern visible in input_image_0 unchanged; the art style affects palette, surface materials and lighting only and must not add, remove, enlarge, shrink or relocate any shoreline or open-water feature.",
 });
 
 export function countLockClause(cls) {
@@ -194,7 +204,7 @@ export function countLockClause(cls) {
 
 export const SPARSE_LOCK_REQUIRED = /FOOTPRINT LOCK:/;
 export const SPARSE_SCOPE_REQUIRED =
-  /STYLE SCOPE: the art style affects palette, ink outlines,? and lighting only/i;
+  /STYLE SCOPE: the art style affects palette, surface materials,? and lighting only/i;
 export const SPARSE_FORBIDDEN_RE =
   /\b(clean street grids?|across the whole frame|warm stone streets?|street alignment|edge-to-edge street alignment)\b/i;
 
@@ -263,14 +273,14 @@ export const EXTRUSION_REQUIRED =
 // forbidden water objects in negation, so auditIso3dPrompt strips this exact
 // sentence before the W5 noun scan. Any water noun outside it still fails W5.
 export const DRY_LAND_CLAUSE =
-  "Use input_image_1 (palette and linework swatch card) ONLY for art style, dry palette, shading and linework; it is a colour and ink swatch with no scene, so NEVER copy or invent layout or geometry from it. Do not paint any water, sea, bay, harbour, river, lake, pond, shoreline, beach, or blue-teal wet patch anywhere on the tile.";
+  "Use input_image_1 (palette and surface swatch card) ONLY for dry palette, surface materials and lighting; it is a colour and material swatch with no scene, so NEVER copy or invent layout or geometry from it. Do not paint any water, sea, bay, harbour, river, lake, pond, shoreline, beach, or blue-teal wet patch anywhere on the tile.";
 
 // Proxy-mask variant of DRY_LAND_CLAUSE used when input_image_1 is the aligned
 // building footprint mask instead of the palette swatch (--proxy-mask-input):
 // same water negation (stripped by auditIso3dPrompt before the W5 scan) and no
 // swatch-card claim that would contradict the mask channel.
 export const DRY_LAND_MASK_CLAUSE =
-  "Use input_image_1 ONLY as the aligned building footprint mask for footprint positions and roof count; it carries no colour or style. Do not paint any water, sea, bay, harbour, river, lake, pond, shoreline, beach, or blue-teal wet patch anywhere on the tile.";
+  "Use input_image_1 ONLY as the aligned building footprint mask for footprint positions and roof count; it carries no colour, material or lighting style. Do not paint any water, sea, bay, harbour, river, lake, pond, shoreline, beach, or blue-teal wet patch anywhere on the tile.";
 
 // Per-style roof material hints for the proxy roof-plane synthesis clause.
 export const PROXY_ROOF_HINTS = Object.freeze({
@@ -309,27 +319,81 @@ export const EXTRUSION_WORDS =
 export const FLAT2D_WORDS =
   /\b(flat 2D|2D map|flat map|flat top-down|flat nadir|strictly nadir|strict 90-degree|2D surface styling|zero 3D tilt|zero isometric projection)\b/i;
 
+// ---------------------------------------------------------------------------
+// Photoreal aerial vocabulary. The source plates are flat colour vector
+// renders, so abstract words like "lifelike/realistic/detailed" do not give
+// Klein physical cues. These class-safe clauses describe an actual aerial
+// drone orthophoto: late-afternoon sunlight, atmospheric haze, physically
+// based matte materials, neutral highlights with cool blue-grey sky fill in
+// shadows, warm sunlit planes, contact AO and no flat vector fills / black
+// outlines / plastic sheen. Material clauses are split by class so LAND and
+// FOREST stay free of water nouns (W5), WATER_ONLY stays free of land/object
+// nouns (W6) and footprint-free tiles carry no built nouns.
+export const PHOTOREAL_AERIAL_CLAUSE =
+  "High-resolution aerial drone orthophoto in natural late-afternoon sunlight, slight atmospheric haze, physically based matte materials, neutral daylight highlights with cooler blue-grey sky fill in shadows and slightly warmer sunlit planes, natural contact ambient occlusion, subtle color variation across adjacent surfaces, soft lens roll-off; no flat vector fills, no black outlines, no plastic sheen.";
+
+export const PHOTOREAL_LAND_MATERIAL_CLAUSE =
+  "Textured weathered asphalt roads with faint tire wear, painted lane markings and curb drainage; uneven residential roofs in terracotta tile, standing-seam metal and weathered slate with visible ridge lines, eaves, HVAC units and skylights; organic deciduous trees and irregular hedgerows with varied olive and deep forest canopy tones, visible branching gaps, and soft dappled shadows across patchy grass, dirt paths and manicured lawns; natural contact ambient occlusion where structures meet the ground and subtle color variation across adjacent roofs and yards.";
+
+export const PHOTOREAL_EMPTY_LAND_MATERIAL_CLAUSE =
+  "Textured weathered asphalt road surfaces with faint tire wear, painted lane markings and curb drainage; organic deciduous trees and irregular hedgerows with varied olive and deep forest canopy tones, visible branching gaps, and soft dappled shadows across patchy grass, dirt paths, manicured lawns and exposed soil; natural contact ambient occlusion where surfaces meet the ground and subtle color variation across adjacent parcels.";
+
+export const PHOTOREAL_FOREST_MATERIAL_CLAUSE =
+  "Organic deciduous and broadleaf trees and irregular hedgerows with varied olive and deep forest canopy tones, visible branching gaps, soft dappled shadows across patchy grass, ferns, mossy ground, dirt paths and rocky ridges; natural contact ambient occlusion where surfaces meet the ground and subtle color variation across adjacent canopies.";
+
+export const PHOTOREAL_WATER_MATERIAL_CLAUSE =
+  "Natural open water with subtle wind ripples, fine wave texture, soft sun glitter and sky-fill reflections, varied deep teal and turquoise tones; natural contact shading along the edges and subtle color variation across the surface.";
+
+export function photorealClause({ cls = "LAND", hasBuilt = false } = {}) {
+  let material;
+  if (cls === "WATER_ONLY") material = PHOTOREAL_WATER_MATERIAL_CLAUSE;
+  else if (cls === "FOREST") material = PHOTOREAL_FOREST_MATERIAL_CLAUSE;
+  else if (cls === "WATER_STYLE") {
+    material = (hasBuilt ? PHOTOREAL_LAND_MATERIAL_CLAUSE : PHOTOREAL_EMPTY_LAND_MATERIAL_CLAUSE) + " " + PHOTOREAL_WATER_MATERIAL_CLAUSE;
+  } else material = hasBuilt ? PHOTOREAL_LAND_MATERIAL_CLAUSE : PHOTOREAL_EMPTY_LAND_MATERIAL_CLAUSE;
+  return PHOTOREAL_AERIAL_CLAUSE + " " + material;
+}
+
+// Photographic style tokens used across every class. They keep the five style
+// palettes and lighting identities (warm daylight, cool cyberpunk overcast,
+// etc.) while using physical material/lighting vocabulary only; no SimCity /
+// pixel-art / cel-shaded illustration, ink-outline or flat-color wording.
+// Kept free of water words, built nouns and land-object nouns so the class
+// audits (W5/W6/S3-built-noun-without-footprint) stay clean on every class.
+export const ISO3D_PHOTO_STYLE_TOKENS = Object.freeze({
+  isometric:
+    "natural late-afternoon aerial drone photograph, neutral daylight, warm sandy-beige and pale limestone tones, weathered terracotta and slate tones, weathered grey lanes, muted olive-green parkland, physically based matte materials",
+  studioghibli:
+    "soft warm late-afternoon aerial photograph, cream-white plaster tones, mossy meadow-green, terracotta and weathered clay tones, sandy-beige paths, gentle golden sunlight with cool sky-fill shadows",
+  cyberpunk:
+    "bright overcast-daylight Cyberpunk aerial photograph, full-visibility overcast daylight with lifted open shadows and zero crushed blacks, desaturated slate-gray roadways, muted teal-green parkland, medium cool-gray ground across the whole frame with no beige or tan terrain, medium slate-blue and gunmetal (#3b4c5e, #54687a) upper surfaces with bright cyan (#00e5ff), magenta (#ff3385), and amber (#ffaa2b) accents restricted to upper surfaces, trim and window strips; preserve the overall brightness and contrast of input_image_0; do not darken the terrain or foliage",
+  sinosphere:
+    "bright late-afternoon aerial photograph of an East Asian city, dark-slate, lapis-teal, imperial-gold, warm stone and emerald-jade tones, physically based matte materials",
+  rainforest:
+    "warm late-afternoon aerial photograph of a tropical town, warm timber, terracotta, emerald foliage, coral-red blossom accents and warm stone tones, humid atmospheric depth",
+});
+
 // 2.5D surfaces per style. `built` is used only when the tile has building
 // footprints; `empty` never names a building, tower, roof, or facade.
 export const ISO3D_SURFACES = Object.freeze({
   isometric: {
-    built: "sunlit 2.5D rooftops with short shaded side facades, sandy-beige road surfaces, muted green park surfaces, and flat treetop canopies in the isometric palette",
-    empty: "sandy-beige open ground, pale road surfaces, muted green park surfaces, and flat treetop canopies in the isometric palette",
+    built: "sunlit terracotta tile and weathered slate rooftops with visible ridge lines and short shaded side walls, pale limestone and sandy-beige paving, weathered grey lanes with faint tire wear, muted olive-green parkland and natural tree canopies in late-afternoon light",
+    empty: "pale limestone and sandy-beige open ground, weathered grey lanes with faint tire wear, muted olive-green grass and wild scrub with natural soft shadows",
   },
   studioghibli: {
-    built: "crisp sunlit 2.5D rooftops with short shaded side facades, calm sandy-beige road surfaces, soft green park surfaces, and hand-painted flat treetops in the studio ghibli palette",
-    empty: "sandy-beige open ground, calm sandy-beige road surfaces, soft green park surfaces, and hand-painted flat treetops in the studio ghibli palette",
+    built: "warm late-afternoon terracotta clay and weathered timber rooftops with visible ridge lines and short shaded side walls, cream-white plaster walls, sandy-beige lanes and path edges, mossy meadow-green parkland and soft deciduous canopies",
+    empty: "cream-white and sandy-beige open ground, mossy meadow-green grass, weathered sandy paths and soft deciduous foliage",
   },
   cyberpunk: {
-    built: "sunlit 2.5D rooftops with short sunlit and shaded side facades over medium cool-gray open ground matching the restyled upper districts (no beige or tan terrain), desaturated slate-gray roadways (#4f5a68) matching input_image_0, muted teal-green parks, flat treetop clusters, and bright cyan, amber and magenta accents restricted to rooftops, trim and window strips",
-    empty: "medium cool-gray open ground, desaturated slate-gray roadways (#4f5a68) matching input_image_0, muted teal-green parks, and flat treetop clusters",
+    built: "bright overcast-daylight slate-blue and gunmetal rooftops with short sunlit and shaded side facades over medium cool-gray open ground matching the restyled upper districts (no beige or tan terrain), desaturated slate-gray roadways (#4f5a68) matching input_image_0, muted teal-green parkland, deep olive-teal tree clusters, and bright cyan, amber and magenta accents restricted to rooftops, trim and window strips",
+    empty: "medium cool-gray open ground, desaturated slate-gray roadways (#4f5a68) matching input_image_0, muted teal-green parkland and deep olive-teal tree clusters",
   },
   sinosphere: {
-    built: "dark-slate and glazed 2.5D rooftops with short shaded side facades, warm stone paving, grey paved roads matching input_image_0, and green tree canopies in the sinosphere palette",
-    empty: "warm stone open ground, warm stone paving, grey paved roads matching input_image_0, and green tree canopies in the sinosphere palette",
+    built: "bright late-afternoon dark-slate and glazed charcoal-grey rooftops with short shaded side facades, warm stone paving, weathered grey paved lanes matching input_image_0, and emerald-jade tree canopies",
+    empty: "warm stone open ground and paving, weathered grey paved lanes matching input_image_0, emerald-jade grass and tree canopies",
   },
   rainforest: {
-    built: "warm timber and terracotta 2.5D rooftops with short shaded side facades, emerald foliage accents, coral-red blossom accents, and warm stone paths matching input_image_0",
+    built: "warm late-afternoon timber and terracotta rooftops with short shaded side facades, emerald tropical foliage accents, coral-red blossom accents, and warm stone paths matching input_image_0",
     empty: "warm stone paths and open ground matching input_image_0, with emerald tropical foliage accents and coral-red blossom accents",
   },
 });
@@ -339,15 +403,15 @@ export const ISO3D_SURFACES = Object.freeze({
 // claims that contradict a sparse source tile.
 export const ISO3D_SPARSE_SURFACES = Object.freeze({
   isometric:
-    "sunlit 2.5D rooftops with short shaded side facades, sandy-beige roads, muted green vegetation, and flat treetop canopies in the isometric palette",
+    "sunlit terracotta and weathered slate rooftops with visible ridge lines and short shaded side walls, weathered grey lanes, muted olive-green vegetation and natural tree canopies in late-afternoon light",
   studioghibli:
-    "crisp sunlit 2.5D rooftops with short shaded side facades, calm sandy-beige roads, soft green vegetation, and hand-painted flat treetops in the studio ghibli palette",
+    "warm late-afternoon terracotta clay and weathered timber rooftops with visible ridge lines and short shaded side walls, sandy-beige lanes, mossy green vegetation and soft deciduous canopies",
   cyberpunk:
-    "sunlit 2.5D rooftops with short sunlit and shaded side facades, desaturated slate-gray roadways (#4f5a68) on the existing roads, muted teal-green vegetation, flat treetop clusters, and bright cyan, amber and magenta accents restricted to rooftops, trim and window strips; medium cool-gray ground only on existing built surfaces, keeping open ground in input_image_0's natural colors",
+    "bright overcast-daylight slate-blue and gunmetal rooftops with short sunlit and shaded side facades, desaturated slate-gray roadways (#4f5a68) on the existing roads, muted teal-green vegetation, deep olive-teal tree clusters, and bright cyan, amber and magenta accents restricted to rooftops, trim and window strips; medium cool-gray ground only on existing built surfaces, keeping open ground in input_image_0's natural colors",
   sinosphere:
-    "dark-slate and glazed 2.5D rooftops with short shaded side facades, grey paved roads, and green tree canopies in the sinosphere palette",
+    "bright late-afternoon dark-slate and glazed charcoal-grey rooftops with short shaded side facades, weathered grey paved lanes, and emerald-jade tree canopies",
   rainforest:
-    "warm timber and terracotta 2.5D rooftops with short shaded side facades, emerald tropical foliage accents with coral-red blossom accents, and warm stone paths in the rainforest palette",
+    "warm late-afternoon timber and terracotta rooftops with short shaded side facades, emerald tropical foliage accents with coral-red blossom accents, and warm stone paths",
 });
 
 // Sparse-tile style tokens: GLOBAL_STYLE_TOKENS with the cyberpunk whole-frame
@@ -359,11 +423,11 @@ export const ISO3D_SPARSE_STYLE_TOKENS = Object.freeze(
     ISO3D_STYLES.map((style) => [
       style,
       style === "cyberpunk"
-        ? GLOBAL_STYLE_TOKENS.cyberpunk.replace(
+        ? ISO3D_PHOTO_STYLE_TOKENS.cyberpunk.replace(
             "medium cool-gray ground across the whole frame with no beige or tan terrain",
             "medium cool-gray ground limited to the existing built surfaces (no beige or tan on built blocks; keep fields, scrub and vegetation in input_image_0's natural tones)"
           )
-        : GLOBAL_STYLE_TOKENS[style],
+        : ISO3D_PHOTO_STYLE_TOKENS[style],
     ])
   )
 );
@@ -383,11 +447,11 @@ export const ISO3D_WATER_HEX = Object.freeze({
 });
 
 export const ISO3D_WATER_SURFACES = Object.freeze({
-  isometric: `calm uniform teal-blue open water (${ISO3D_WATER_HEX.isometric})`,
-  studioghibli: `calm uniform aqua-teal open water (${ISO3D_WATER_HEX.studioghibli})`,
-  cyberpunk: `calm steel-teal open water (${ISO3D_WATER_HEX.cyberpunk})`,
-  sinosphere: `clear jade-teal open water (${ISO3D_WATER_HEX.sinosphere})`,
-  rainforest: `calm uniform turquoise-jade open water (${ISO3D_WATER_HEX.rainforest})`,
+  isometric: `calm uniform teal-blue open water (${ISO3D_WATER_HEX.isometric}) with subtle wind ripples, fine wave texture and soft sky-fill reflections`,
+  studioghibli: `calm uniform aqua-teal open water (${ISO3D_WATER_HEX.studioghibli}) with subtle wind ripples, fine wave texture and soft sky-fill reflections`,
+  cyberpunk: `calm steel-teal open water (${ISO3D_WATER_HEX.cyberpunk}) with subtle wind ripples, fine wave texture and soft sky-fill reflections`,
+  sinosphere: `clear jade-teal open water (${ISO3D_WATER_HEX.sinosphere}) with subtle wind ripples, fine wave texture and soft sky-fill reflections`,
+  rainforest: `calm uniform turquoise-jade open water (${ISO3D_WATER_HEX.rainforest}) with subtle wind ripples, fine wave texture and soft sky-fill reflections`,
 });
 
 /**
@@ -501,10 +565,11 @@ export function buildIso3dPrompt({
   const hasBuilt = built >= ISO3D_BUILT_MIN_FRAC && (cls === "LAND" || cls === "WATER_STYLE");
   const sparseBuilt = hasBuilt && built < SPARSE_BUILT_MAX_FRAC;
   const tokens = proxyGeometry && proxyMaskInput
-    ? `input_image_1 is the aligned building footprint mask (white polygons = building footprints, black = open ground): use it only to lock footprint positions and roof count, and take the palette and linework style from this prompt (${(sparseBuilt ? ISO3D_SPARSE_STYLE_TOKENS : GLOBAL_STYLE_TOKENS)[style]}).`
-    : `Match the palette and linework swatch card in input_image_1 (${(sparseBuilt ? ISO3D_SPARSE_STYLE_TOKENS : GLOBAL_STYLE_TOKENS)[style]}).`;
+    ? `input_image_1 is the aligned building footprint mask (white polygons = building footprints, black = open ground): use it only to lock footprint positions and roof count, and take the palette, surface materials and lighting style from this prompt (${(sparseBuilt ? ISO3D_SPARSE_STYLE_TOKENS : ISO3D_PHOTO_STYLE_TOKENS)[style]}).`
+    : `Match the palette and surface swatch card in input_image_1 (${(sparseBuilt ? ISO3D_SPARSE_STYLE_TOKENS : ISO3D_PHOTO_STYLE_TOKENS)[style]}).`;
   const proxyClause = proxyGeometry ? proxyRoofClause(style, { maskInput: proxyMaskInput }) : "";
   const dryLandClause = proxyGeometry && proxyMaskInput ? DRY_LAND_MASK_CLAUSE : DRY_LAND_CLAUSE;
+  const photoClause = photorealClause({ cls, hasBuilt });
   const anchor = spatialAnchor ? ` ${String(spatialAnchor).trim()}` : "";
   const pct = pctLabel(water, waterPctLabel);
   const bridgesOverWaterVerified = bridgesLabel === "yes";
@@ -512,8 +577,8 @@ export function buildIso3dPrompt({
     ? " Preserve ONLY the real bridges, piers, or causeways explicitly visible in input_image_0."
     : "";
 
-  const prefix = hasBuilt ? (sparseBuilt ? AXONOMETRIC_25D_SPARSE_PREFIX : AXONOMETRIC_25D_PREFIX) : AXONOMETRIC_25D_GROUND_PREFIX;
-  const suffix = hasBuilt ? (sparseBuilt ? AXONOMETRIC_25D_SPARSE_SUFFIX : AXONOMETRIC_25D_SUFFIX) : AXONOMETRIC_25D_GROUND_SUFFIX;
+  const prefix = hasBuilt ? (sparseBuilt ? AXONOMETRIC_25D_SPARSE_PREFIX : ISO3D_PHOTO_BUILT_PREFIX) : AXONOMETRIC_25D_GROUND_PREFIX;
+  const suffix = hasBuilt ? (sparseBuilt ? AXONOMETRIC_25D_SPARSE_SUFFIX : ISO3D_PHOTO_BUILT_SUFFIX) : AXONOMETRIC_25D_GROUND_SUFFIX;
   const surface = hasBuilt ? (sparseBuilt ? ISO3D_SPARSE_SURFACES[style] : ISO3D_SURFACES[style].built) : ISO3D_SURFACES[style].empty;
   const footprintLock = sparseBuilt ? sparseFootprintLock(built, cls === "WATER_STYLE" ? "open ground, fields, vegetation and water" : "open ground, fields and vegetation") : "";
   const styleScope = sparseBuilt ? SPARSE_STYLE_SCOPE_CLAUSE : "";
@@ -566,7 +631,8 @@ export function buildIso3dPrompt({
       prefix,
       footprintLock.trim(),
       tokens,
-      `2.5D axonometric surface styling: ${surface}.`,
+      `2.5D photographic surface materials: ${surface}.`,
+      photoClause,
       styleScope.trim(),
       builtClause.trim(),
       sparseClause.trim(),
@@ -593,14 +659,15 @@ export function buildIso3dPrompt({
     prompt = [
       AXONOMETRIC_25D_GROUND_PREFIX,
       tokens,
-      `2.5D axonometric surface styling: ${surface}.`,
-      "Render all green regions strictly as dense, unbroken, flat round top-down circular tree canopies with natural dirt clearings and rocky ridges; zero structures, zero side-view trunks, zero conifer spires.",
+      `2.5D photographic surface materials: ${surface}.`,
+      photoClause,
+      "Render all green regions as dense, unbroken top-down aerial broadleaf tree canopies with matte leafy texture, natural dirt clearings and rocky ridges; zero structures, zero side-view trunks, zero conifer spires.",
       waterClause.trim(),
       "Solid dry ground everywhere outside any marked blue area.",
       PRESERVE_ONLY_CLAUSE,
       countLock,
       anchor.trim(),
-      "Use input_image_1 (palette and linework swatch card) ONLY for tree linework, foliage palette and canopy tones; it is a colour and ink swatch with no scene, so NEVER copy or invent layout or geometry from it.",
+      "Use input_image_1 (palette and surface swatch card) ONLY for canopy structure, foliage palette and surface tones; it is a colour and material swatch with no scene, so NEVER copy or invent layout or geometry from it.",
       AXONOMETRIC_25D_GROUND_SUFFIX,
       FULL_BLEED_CLAUSE,
     ]
@@ -613,14 +680,15 @@ export function buildIso3dPrompt({
     prompt = [
       AXONOMETRIC_25D_WATER_PREFIX,
       tokens,
-      `2.5D axonometric surface styling: ${waterSurface} filling the regions marked as water in input_image_0, with clean natural stylized shoreline edges matching input_image_0.`,
+      `2.5D photographic surface materials: ${waterSurface} filling the regions marked as water in input_image_0, with natural shoreline edges matching input_image_0.`,
+      photoClause,
       waterClause.trim(),
       "Keep all open water calm and open, with no structures on it.",
       bridgeRule.trim(),
       PRESERVE_ONLY_CLAUSE,
       countLock,
       anchor.trim(),
-      "Use input_image_1 (palette and linework swatch card) ONLY for water colour, ripple linework, and ink style; it is a colour and ink swatch with no scene, so NEVER copy or invent layout or geometry from it. Do not widen or decorate the shoreline: no beach, no sand, no rocks, no trees, no land strip along the water's edge.",
+      "Use input_image_1 (palette and surface swatch card) ONLY for water colour, surface texture and lighting style; it is a colour and material swatch with no scene, so NEVER copy or invent layout or geometry from it. Do not widen or decorate the shoreline: no beach, no sand, no rocks, no trees, no land strip along the water's edge.",
       AXONOMETRIC_25D_WATER_SUFFIX,
       FULL_BLEED_CLAUSE,
       lifeClause.trim(),
@@ -633,7 +701,8 @@ export function buildIso3dPrompt({
       prefix,
       footprintLock.trim(),
       tokens,
-      `2.5D axonometric surface styling: ${surface}, and ${waterSurface} where input_image_0 shows water.`,
+      `2.5D photographic surface materials: ${surface}, and ${waterSurface} where input_image_0 shows water.`,
+      photoClause,
       styleScope.trim(),
       builtClause.trim(),
       sparseClause.trim(),
@@ -650,8 +719,8 @@ export function buildIso3dPrompt({
       proxyClause.trim(),
       anchor.trim(),
       proxyGeometry && proxyMaskInput
-        ? "Use input_image_1 ONLY as the aligned building footprint mask for footprint positions and roof count; it carries no colour or style and must not be used as a palette, linework or scene source. Keep the water boundary exactly where input_image_0 shows it: do not widen, shrink, or reshape the water; no rocks or tree fringe along the water's edge."
-        : "Use input_image_1 (palette and linework swatch card) ONLY for style, sand palette, linework and water palette; it is a colour and ink swatch with no scene, so NEVER copy or invent layout or geometry from it. Keep the water boundary exactly where input_image_0 shows it: do not widen, shrink, or reshape the water; no rocks or tree fringe along the water's edge.",
+        ? "Use input_image_1 ONLY as the aligned building footprint mask for footprint positions and roof count; it carries no colour or material style and must not be used as a palette or scene source. Keep the water boundary exactly where input_image_0 shows it: do not widen, shrink, or reshape the water; no rocks or tree fringe along the water's edge."
+        : "Use input_image_1 (palette and surface swatch card) ONLY for style, surface palette, lighting and water palette; it is a colour and material swatch with no scene, so NEVER copy or invent layout or geometry from it. Keep the water boundary exactly where input_image_0 shows it: do not widen, shrink, or reshape the water; no rocks or tree fringe along the water's edge.",
       suffix,
       FULL_BLEED_CLAUSE,
       lifeClause.trim(),

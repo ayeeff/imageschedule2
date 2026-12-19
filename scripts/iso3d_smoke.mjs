@@ -24,7 +24,8 @@ import {
   FLAT2D_WORDS,
   EXTRUSION_CLAUSE,
   EXTRUSION_REQUIRED,
-  AXONOMETRIC_25D_PREFIX,
+  ISO3D_PHOTO_BUILT_PREFIX,
+  ISO3D_PHOTO_BUILT_SUFFIX,
   AXONOMETRIC_25D_GROUND_PREFIX,
   AXONOMETRIC_25D_WATER_PREFIX,
   ISO3D_SURFACES,
@@ -58,6 +59,13 @@ import {
   ISO3D_SPARSE_STYLE_TOKENS,
   COUNT_LOCK_CLAUSES,
   countLockClause,
+  ISO3D_PHOTO_STYLE_TOKENS,
+  PHOTOREAL_AERIAL_CLAUSE,
+  PHOTOREAL_LAND_MATERIAL_CLAUSE,
+  PHOTOREAL_EMPTY_LAND_MATERIAL_CLAUSE,
+  PHOTOREAL_FOREST_MATERIAL_CLAUSE,
+  PHOTOREAL_WATER_MATERIAL_CLAUSE,
+  photorealClause,
 } from "./lib/iso3d_prompts.mjs";
 import {
   CLASS_REF_SUFFIX,
@@ -89,6 +97,14 @@ import {
   ISO3D_STYLE_TRANSFER_DEFAULTS,
   transferIso3dStyleRgb,
 } from "./lib/iso3d_style_transfer.mjs";
+import {
+  ISO3D_PHOTO_DEFAULTS,
+  ISO3D_PHOTO_GRADES,
+  deriveIso3dPhotoFeatureMask,
+  enhanceIso3dInputSurfaceRgb,
+  gradeIso3dPhotoRgb,
+  refineIso3dDetailRgb,
+} from "./lib/iso3d_photo.mjs";
 import {
   ISO3D_PROXY_DEFAULTS,
   PROXY_NEUTRAL_PALETTE,
@@ -202,7 +218,7 @@ check("class ref suffix map covers all four classes", CLASS_REF_SUFFIX.LAND === 
 // Cyberpunk daylight material wording: bright readable albedo, accents only on roofs/trim/windows
 const DARK_MODE_TRIGGERS = /\b(night|midnight|noir|moody|twilight|deep shadows|dark asphalt|dark slate|dark outlines)\b/i;
 const cybLand = buildIso3dPrompt({ style: "cyberpunk", promptClass: "LAND", builtFrac: 0.8, waterFrac: 0 });
-check("cyberpunk daylight: bright overcast-daylight token, no dark-mode triggers", cybLand.ok === true && /bright overcast-daylight Cyberpunk pixel-art illustration/i.test(cybLand.prompt) && !DARK_MODE_TRIGGERS.test(cybLand.prompt), cybLand.audit.failures.join(","));
+check("cyberpunk daylight: bright overcast-daylight token, no dark-mode triggers", cybLand.ok === true && /bright overcast-daylight Cyberpunk aerial photograph/i.test(cybLand.prompt) && !DARK_MODE_TRIGGERS.test(cybLand.prompt), cybLand.audit.failures.join(","));
 check("cyberpunk daylight: surface albedo separated from accent lighting", cybLand.prompt.includes("desaturated slate-gray roadways") && cybLand.prompt.includes("muted teal-green parkland") && cybLand.prompt.includes("medium cool-gray ground") && cybLand.prompt.includes("accents restricted to upper surfaces, trim and window strips") && cybLand.prompt.includes("accents restricted to rooftops, trim and window strips"), cybLand.prompt.slice(0, 200));
 check("cyberpunk daylight: anchors luminance to input_image_0 and forbids darkening terrain/foliage", cybLand.prompt.includes("preserve the overall brightness and contrast of input_image_0") && cybLand.prompt.includes("do not darken the terrain or foliage") && cybLand.prompt.includes("zero crushed blacks"));
 const cybCoast = buildIso3dPrompt({ style: "cyberpunk", promptClass: "WATER_STYLE", waterFrac: 0.2375, forestFrac: 0.2475, builtFrac: 0.4297 });
@@ -235,8 +251,8 @@ for (const style of ISO3D_STYLES) {
   check(`LAND built ${style}: no water nouns`, !WATER_WORDS.test(res.prompt.replace(DRY_LAND_CLAUSE, " ")));
   check(`LAND built ${style}: carries dry negation clause`, res.prompt.includes(DRY_LAND_CLAUSE));
   check(`LAND built ${style}: built surface used`, res.prompt.includes(ISO3D_SURFACES[style].built));
-  check(`LAND built ${style}: 3D extrusion wording, no flat 2D wording`, EXTRUSION_WORDS.test(res.prompt) && EXTRUSION_REQUIRED.test(res.prompt) && res.prompt.includes(AXONOMETRIC_25D_PREFIX) && !FLAT2D_WORDS.test(res.prompt));
-  check(`LAND built ${style}: density anchor and swatch wording`, res.prompt.includes("Built structures cover about 50% of input_image_0") && res.prompt.includes("leave the remaining 50% as open ground") && res.prompt.includes("palette and linework swatch card"));
+  check(`LAND built ${style}: 3D extrusion wording, no flat 2D wording`, EXTRUSION_WORDS.test(res.prompt) && EXTRUSION_REQUIRED.test(res.prompt) && res.prompt.includes(ISO3D_PHOTO_BUILT_PREFIX) && res.prompt.includes(ISO3D_PHOTO_BUILT_SUFFIX) && !/2\.5D axonometric city illustration/i.test(res.prompt) && !FLAT2D_WORDS.test(res.prompt));
+  check(`LAND built ${style}: density anchor and swatch wording`, res.prompt.includes("Built structures cover about 50% of input_image_0") && res.prompt.includes("leave the remaining 50% as open ground") && res.prompt.includes("palette and surface swatch card"));
 
   // LAND on sparse tile (no footprint) - open-ground wording, no built nouns
   res = buildIso3dPrompt({ style, promptClass: "LAND", builtFrac: 0.005, waterFrac: 0 });
@@ -267,7 +283,7 @@ for (const style of ISO3D_STYLES) {
   check(`WATER_STYLE built ${style}: hasBuilt`, res.hasBuilt === true && res.hasWater === true);
   check(`WATER_STYLE built ${style}: verified-water clause`, res.prompt.includes("verified open water"));
   check(`WATER_STYLE built ${style}: style water surface`, res.prompt.includes(ISO3D_WATER_SURFACES[style]));
-  check(`WATER_STYLE built ${style}: water share hold clause and swatch wording`, res.prompt.includes("Keep water covering that same 15% share in the same location") && res.prompt.includes("Built structures cover about 50% of input_image_0") && res.prompt.includes("palette and linework swatch card"));
+  check(`WATER_STYLE built ${style}: water share hold clause and swatch wording`, res.prompt.includes("Keep water covering that same 15% share in the same location") && res.prompt.includes("Built structures cover about 50% of input_image_0") && res.prompt.includes("palette and surface swatch card"));
   check(`WATER_STYLE built ${style}: 3D extrusion wording, no flat 2D wording`, EXTRUSION_WORDS.test(res.prompt) && EXTRUSION_REQUIRED.test(res.prompt) && !FLAT2D_WORDS.test(res.prompt));
 
   // WATER_STYLE on sparse tile
@@ -284,7 +300,7 @@ for (const style of ISO3D_STYLES) {
   check(`WATER_ONLY ${style}: no land nouns`, !LAND_OBJECT_WORDS.test(res.prompt), (res.prompt.match(LAND_OBJECT_WORDS) || [""])[0]);
   check(`WATER_ONLY ${style}: style water surface`, res.prompt.includes(ISO3D_WATER_SURFACES[style]));
   check(`WATER_ONLY ${style}: verified-water clause`, res.prompt.includes("verified open water"));
-  check(`WATER_ONLY ${style}: water share hold clause and swatch wording`, res.prompt.includes("Keep water covering that same 80% share in the same location") && res.prompt.includes("palette and linework swatch card"));
+  check(`WATER_ONLY ${style}: water share hold clause and swatch wording`, res.prompt.includes("Keep water covering that same 80% share in the same location") && res.prompt.includes("palette and surface swatch card"));
   check(`WATER_ONLY ${style}: carries full-bleed clause`, res.prompt.includes(FULL_BLEED_CLAUSE));
 
   // WATER_ONLY with verified bridge clause (only exempted when verified)
@@ -307,7 +323,7 @@ for (const style of ISO3D_STYLES) {
       strict: false,
     });
     const sceneRef = /coastal beach-and-water reference|pure forest-canopy reference|pure calm open-water reference/.test(b.prompt);
-    check(`swatch wording ${style}/${cls}`, b.ok === true && b.prompt.includes("palette and linework swatch card") && !sceneRef, b.audit.failures.join(","));
+    check(`swatch wording ${style}/${cls}`, b.ok === true && b.prompt.includes("palette and surface swatch card") && !sceneRef, b.audit.failures.join(","));
   }
 }
 // sparse built tiles restate the footprint limit; dense tiles keep the compact prompt
@@ -337,11 +353,11 @@ for (const style of ISO3D_STYLES) {
   const bare = buildIso3dPrompt({ style, promptClass: "LAND", waterFrac: 0, forestFrac: 0.01, builtFrac: 0.43 });
   check(`park trees LAND ${style}: omitted without green cover`, !bare.prompt.includes(PARK_TREE_CLAUSE));
   const forestPrompt = buildIso3dPrompt({ style, promptClass: "FOREST", waterFrac: 0, forestFrac: 0.7, builtFrac: 0 });
-  check(`park trees FOREST ${style}: keeps forest canopy wording`, forestPrompt.ok === true && forestPrompt.prompt.includes("dense, unbroken, flat round top-down circular tree canopies"));
+  check(`park trees FOREST ${style}: keeps forest canopy wording`, forestPrompt.ok === true && forestPrompt.prompt.includes("dense, unbroken top-down aerial broadleaf tree canopies"));
 }
 check("park trees: min cover threshold is 0.05", PARK_TREE_MIN_COVER === 0.05);
 check("park trees: clause avoids forbidden pine/sakura/cherry triggers", !/\b(pine|pines|sakura|cherry)\b/i.test(PARK_TREE_CLAUSE));
-check("park trees: clause requires flat round top-down circular broadleaf canopies", /flat round top-down circular broadleaf canopies/i.test(PARK_TREE_CLAUSE) && /zero side-view tree trunks/i.test(PARK_TREE_CLAUSE));
+check("park trees: clause requires organic top-down aerial broadleaf canopies", /organic clusters of top-down aerial broadleaf tree canopies/i.test(PARK_TREE_CLAUSE) && /visible branching gaps/i.test(PARK_TREE_CLAUSE) && /varied canopy heights/i.test(PARK_TREE_CLAUSE) && /zero side-view tree trunks/i.test(PARK_TREE_CLAUSE));
 
 // Sparse botanical tree canopy + per-style ground lock
 for (const style of ISO3D_STYLES) {
@@ -372,17 +388,17 @@ check("sparse tile avoids dense-houses directive", !/houses|buildings|towers/i.t
 for (const style of ISO3D_STYLES) {
   const sp = buildIso3dPrompt({ style, promptClass: "LAND", builtFrac: 0.1, forestFrac: 0, waterFrac: 0 });
   check(`sparse template LAND ${style}: audited ok`, sp.ok === true, sp.audit.failures.join(","));
-  check(`sparse template LAND ${style}: sparse prefix, footprint lock and sparse suffix`, sp.prompt.startsWith(AXONOMETRIC_25D_SPARSE_PREFIX) && sp.prompt.includes(sparseFootprintLock(0.1, "open ground, fields and vegetation")) && sp.prompt.includes(AXONOMETRIC_25D_SPARSE_SUFFIX) && !sp.prompt.includes(AXONOMETRIC_25D_PREFIX), sp.prompt.slice(0, 200));
+  check(`sparse template LAND ${style}: sparse prefix, footprint lock and sparse suffix`, sp.prompt.startsWith(AXONOMETRIC_25D_SPARSE_PREFIX) && sp.prompt.includes(sparseFootprintLock(0.1, "open ground, fields and vegetation")) && sp.prompt.includes(AXONOMETRIC_25D_SPARSE_SUFFIX) && !sp.prompt.includes(ISO3D_PHOTO_BUILT_PREFIX), sp.prompt.slice(0, 200));
   check(`sparse template LAND ${style}: style scope, sparse token and sparse surface`, sp.prompt.includes(SPARSE_STYLE_SCOPE_CLAUSE) && sp.prompt.includes(ISO3D_SPARSE_STYLE_TOKENS[style]) && sp.prompt.includes(ISO3D_SPARSE_SURFACES[style]), sp.prompt.slice(0, 300));
   check(`sparse template LAND ${style}: no grid or whole-frame terrain claims`, !SPARSE_FORBIDDEN_RE.test(sp.prompt), (sp.prompt.match(SPARSE_FORBIDDEN_RE) || [""])[0]);
   const spw = buildIso3dPrompt({ style, promptClass: "WATER_STYLE", builtFrac: 0.1, forestFrac: 0, waterFrac: 0.2 });
   check(`sparse template WATER_STYLE ${style}: audited ok and locked`, spw.ok === true && spw.prompt.includes("FOOTPRINT LOCK:") && spw.prompt.includes("open ground, fields, vegetation and water") && spw.prompt.includes(SPARSE_STYLE_SCOPE_CLAUSE) && spw.prompt.includes(ISO3D_SPARSE_SURFACES[style]) && spw.prompt.includes(ISO3D_WATER_SURFACES[style]) && !SPARSE_FORBIDDEN_RE.test(spw.prompt), spw.audit.failures.join(","));
   const mid = buildIso3dPrompt({ style, promptClass: "LAND", builtFrac: 0.5, forestFrac: 0, waterFrac: 0 });
-  check(`sparse template ${style}: non-sparse built prompt has no footprint lock/scope`, mid.ok === true && !mid.prompt.includes("FOOTPRINT LOCK:") && !mid.prompt.includes(SPARSE_STYLE_SCOPE_CLAUSE) && mid.prompt.includes(AXONOMETRIC_25D_PREFIX) && mid.prompt.includes(ISO3D_SURFACES[style].built), mid.audit.failures.join(","));
+  check(`sparse template ${style}: non-sparse built prompt has no footprint lock/scope`, mid.ok === true && !mid.prompt.includes("FOOTPRINT LOCK:") && !mid.prompt.includes(SPARSE_STYLE_SCOPE_CLAUSE) && mid.prompt.includes(ISO3D_PHOTO_BUILT_PREFIX) && mid.prompt.includes(ISO3D_PHOTO_BUILT_SUFFIX) && mid.prompt.includes(ISO3D_SURFACES[style].built), mid.audit.failures.join(","));
 }
 check("sparse template: lock states 8 of 256 blocks at 3% built", sparseFootprintLock(0.031).includes("8 of 256 grid blocks") && sparseFootprintLock(0.031).includes("about 3% of the frame") && SPARSE_LOCK_REQUIRED.test(sparseFootprintLock(0.031)));
 check("sparse template: style scope regex matches the clause", SPARSE_SCOPE_REQUIRED.test(SPARSE_STYLE_SCOPE_CLAUSE));
-check("sparse token cyberpunk: whole-frame ground override scoped to built surfaces", !ISO3D_SPARSE_STYLE_TOKENS.cyberpunk.includes("across the whole frame") && ISO3D_SPARSE_STYLE_TOKENS.cyberpunk.includes("medium cool-gray ground limited to the existing built surfaces") && ISO3D_SPARSE_STYLE_TOKENS.isometric.startsWith("SimCity pixel-art illustration"));
+check("sparse token cyberpunk: whole-frame ground override scoped to built surfaces", !ISO3D_SPARSE_STYLE_TOKENS.cyberpunk.includes("across the whole frame") && ISO3D_SPARSE_STYLE_TOKENS.cyberpunk.includes("medium cool-gray ground limited to the existing built surfaces") && ISO3D_SPARSE_STYLE_TOKENS.isometric.startsWith("natural late-afternoon aerial drone photograph"));
 check("sparse retry lock: clause names footprint blocks and open share", sparseRetryLockClause(0.031).includes("STRICT RETRY LOCK") && sparseRetryLockClause(0.031).includes("8 existing footprint blocks") && sparseRetryLockClause(0.031).includes("leave at least 97% of the frame"));
 {
   const sp = buildIso3dPrompt({ style: "cyberpunk", promptClass: "LAND", builtFrac: 0.1, waterFrac: 0, strict: false });
@@ -1459,6 +1475,87 @@ const stConsistency = evaluateIso3dConsistency({ tile: "t-style-transfer", rende
 check("style transfer: five styles pass consistency gate with IoU 1", stConsistency.ok === true && stConsistency.metrics.structureIoU === 1 && stConsistency.metrics.greenIoU === 1, stConsistency.failures.join(","));
 check("style transfer: zero structure spread across derived styles", stConsistency.metrics.structureSpread === 0 && stConsistency.metrics.greenSpread === 0, JSON.stringify(stConsistency.metrics));
 // ---------------------------------------------------------------------------
+// Photographic surface pipeline (lib/iso3d_photo.mjs + photoreal prompt vocabulary)
+// ---------------------------------------------------------------------------
+check("photo: defaults and five per-style split-tone grades exported", ISO3D_PHOTO_DEFAULTS.grainAmplitude > 0 && ISO3D_PHOTO_DEFAULTS.grainFine > 0 && ISO3D_PHOTO_DEFAULTS.aoStrength > 0 && ISO3D_PHOTO_DEFAULTS.shadowStrength > 0 && ISO3D_PHOTO_DEFAULTS.hillshadeStrength > 0 && ISO3D_PHOTO_DEFAULTS.curbStrength > 0 && ISO3D_PHOTO_DEFAULTS.outlineBlurAlpha > 0 && ISO3D_PHOTO_DEFAULTS.sunAzimuthDeg === 315 && ISO3D_STYLES.every((s) => { const gr = ISO3D_PHOTO_GRADES[s]; return gr && gr.shadowCoolB < 0 && gr.shadowCoolA <= 0 && gr.highlightWarmB > 0 && gr.highlightWarmA >= 0 && gr.microContrast > 0 && gr.rolloff > 0; }));
+
+const phPlate = makeRgb(BEIGE);
+paintRect(phPlate, 0, 220, 256, 256, CYAN);
+paintRect(phPlate, 96, 96, 160, 160, [70, 66, 60]);
+const phMask = new Uint8Array(SIZE * SIZE);
+for (let y = 96; y < 160; y++) for (let x = 96; x < 160; x++) phMask[y * SIZE + x] = 255;
+const phEnh = enhanceIso3dInputSurfaceRgb({ rgb: phPlate, featureMask: phMask, seed: 1234 });
+const phEnh2 = enhanceIso3dInputSurfaceRgb({ rgb: phPlate, featureMask: phMask, seed: 1234 });
+const phEnh3 = enhanceIso3dInputSurfaceRgb({ rgb: phPlate, featureMask: phMask, seed: 9999 });
+let phMean0 = 0, phMean1 = 0;
+for (let i = 0; i < SIZE * SIZE; i++) {
+  phMean0 += 0.299 * phPlate.data[i * 3] + 0.587 * phPlate.data[i * 3 + 1] + 0.114 * phPlate.data[i * 3 + 2];
+  phMean1 += 0.299 * phEnh.data[i * 3] + 0.587 * phEnh.data[i * 3 + 1] + 0.114 * phEnh.data[i * 3 + 2];
+}
+check("photo: plate enhancement adds zero-mean micro-texture, AO, shadow and hillshade bands", phEnh.stats.applied === true && phEnh.stats.grainFrac > 0.5 && phEnh.stats.meanAbsGrainDelta > 0.5 && phEnh.stats.meanAbsGrainDelta < 10 && phEnh.stats.featurePixels === 4096 && phEnh.stats.aoPixels > 0 && phEnh.stats.shadowPixels > 0 && phEnh.stats.hillPixels > 0 && Math.abs(phMean1 - phMean0) / (SIZE * SIZE) < 2, JSON.stringify(phEnh.stats));
+check("photo: plate enhancement is deterministic per seed and seed-sensitive", phEnh2.data.equals(phEnh.data) && !phEnh3.data.equals(phEnh.data));
+check("photo: water pixels are protected from texture and shading", phPlate.data[((240 * SIZE) + 10) * 3] === CYAN[0] && phEnh.data[((240 * SIZE) + 10) * 3] === CYAN[0] && phEnh.data[((240 * SIZE) + 10) * 3 + 1] === CYAN[1] && phEnh.data[((240 * SIZE) + 10) * 3 + 2] === CYAN[2] && phEnh.stats.waterPixels === 9216);
+
+const phAvgL = (rgb, x0, y0, x1, y1) => { let s = 0, n = 0; for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) { const i = (y * rgb.width + x) * 3; s += 0.299 * rgb.data[i] + 0.587 * rgb.data[i + 1] + 0.114 * rgb.data[i + 2]; n++; } return s / n; };
+const phRight = phAvgL(phEnh, 161, 110, 165, 150);
+const phLeft = phAvgL(phEnh, 91, 110, 95, 150);
+const phBottom = phAvgL(phEnh, 110, 161, 150, 165);
+const phTop = phAvgL(phEnh, 110, 91, 150, 95);
+const phFar = phAvgL(phEnh, 200, 20, 240, 60);
+const phFar0 = phAvgL(phPlate, 200, 20, 240, 60);
+check("photo: AO, cast shadow and hillshade darken ground on the lower-right side of footprints", phRight < phLeft - 4 && phBottom < phTop - 4 && Math.abs(phFar - phFar0) < 6, JSON.stringify({ right: +phRight.toFixed(1), left: +phLeft.toFixed(1), bottom: +phBottom.toFixed(1), top: +phTop.toFixed(1), far: +phFar.toFixed(1), far0: +phFar0.toFixed(1) }));
+
+const phOutline = makeRgb(BEIGE);
+paintRect(phOutline, 40, 100, 200, 103, [20, 20, 20]);
+const phOutlineEnh = enhanceIso3dInputSurfaceRgb({ rgb: phOutline, featureMask: null, seed: 1234 });
+check("photo: hard dark outline edges are softened toward local blur while the core stays dark", phOutlineEnh.stats.softenedPixels > 0 && phOutlineEnh.stats.featurePixels > 0 && phAvgL(phOutlineEnh, 98, 100, 102, 101) > phAvgL(phOutline, 98, 100, 102, 101) + 8 && phAvgL(phOutlineEnh, 98, 101, 102, 102) < 40, JSON.stringify({ soft: phOutlineEnh.stats.softenedPixels, topBefore: +phAvgL(phOutline, 98, 100, 102, 101).toFixed(1), topAfter: +phAvgL(phOutlineEnh, 98, 100, 102, 101).toFixed(1) }));
+const phDerived = deriveIso3dPhotoFeatureMask({ rgb: phOutline, builtBlockMask: null, grid: G });
+check("photo: derived feature mask finds dark building cores from the input plate", phDerived.pixels === 480 && phDerived.threshold === 64 && phDerived.mask[101 * SIZE + 100] === 1 && phDerived.mask[5 * SIZE + 5] === 0, JSON.stringify({ pixels: phDerived.pixels, threshold: phDerived.threshold }));
+
+const phRoad = makeRgb(BEIGE);
+paintRect(phRoad, 30, 120, 226, 150, [120, 120, 120]);
+const phRoadEnh = enhanceIso3dInputSurfaceRgb({ rgb: phRoad, featureMask: null, seed: 1234 });
+check("photo: road curb AO gently darkens ground beside neutral grey roads and leaves the road interior flat", phRoadEnh.stats.curbPixels > 0 && phAvgL(phRoadEnh, 126, 152, 130, 154) < phAvgL(phRoad, 126, 152, 130, 154) - 0.5 && Math.abs(phAvgL(phRoadEnh, 100, 134, 160, 136) - phAvgL(phRoad, 100, 134, 160, 136)) < 8, JSON.stringify({ curb: phRoadEnh.stats.curbPixels, edge0: +phAvgL(phRoad, 126, 152, 130, 154).toFixed(2), edge1: +phAvgL(phRoadEnh, 126, 152, 130, 154).toFixed(2) }));
+
+const phBands = makeRgb([128, 128, 128]);
+paintRect(phBands, 0, 0, 86, 256, [70, 70, 70]);
+paintRect(phBands, 170, 0, 256, 256, [230, 230, 230]);
+const phGrade = gradeIso3dPhotoRgb({ rgb: phBands, style: "isometric", strength: 1 });
+const phGrade2 = gradeIso3dPhotoRgb({ rgb: phBands, style: "isometric", strength: 1 });
+const phPx = (data, x, y) => { const i = (y * SIZE + x) * 3; return [data[i], data[i + 1], data[i + 2]]; };
+const phS0 = phPx(phBands.data, 10, 128), phS1 = phPx(phGrade.data, 10, 128);
+const phM0 = phPx(phBands.data, 128, 128), phM1 = phPx(phGrade.data, 128, 128);
+const phH0 = phPx(phBands.data, 240, 128), phH1 = phPx(phGrade.data, 240, 128);
+const phCoolDelta = (phS1[2] - phS1[0]) - (phS0[2] - phS0[0]);
+const phWarmDelta = (phH1[0] - phH1[2]) - (phH0[0] - phH0[2]);
+const phMidDelta = Math.abs(phM1[2] - phM0[2]) + Math.abs(phM1[0] - phM0[0]);
+check("photo: grade cools shadows, warms highlights and leaves mid-tones near neutral", phGrade.applied === true && phCoolDelta > 3 && phWarmDelta > 3 && phMidDelta <= 4 && phMidDelta < phCoolDelta && phMidDelta < phWarmDelta && Math.abs(phGrade.stats.meanLAfter - phGrade.stats.meanLBefore) < 0.01, JSON.stringify({ phS1, phM1, phH1, cool: phCoolDelta, warm: phWarmDelta, mid: phMidDelta }));
+const phConst = gradeIso3dPhotoRgb({ rgb: makeRgb([128, 128, 128]), style: "isometric" });
+check("photo: grade is deterministic and a constant image is an unchanged identity", phGrade2.data.equals(phGrade.data) && phConst.stats.changedPixels === 0 && phConst.stats.microContrastPixels === 0 && phConst.stats.meanLBefore === phConst.stats.meanLAfter);
+const phWaterGrade = (() => { const w = makeRgb(BEIGE); paintRect(w, 180, 180, 256, 256, CYAN); return gradeIso3dPhotoRgb({ rgb: w, style: "isometric" }); })();
+check("photo: grade skips style-water pixels", phWaterGrade.stats.waterSkipped > 0 && phWaterGrade.stats.changedPixels < SIZE * SIZE && Math.abs(phWaterGrade.stats.meanLAfter - phWaterGrade.stats.meanLBefore) < 0.01);
+const phRef = refineIso3dDetailRgb({ rgb: phBands, style: "isometric", strength: 0.5 });
+const phRef0 = refineIso3dDetailRgb({ rgb: phBands, style: "isometric", strength: 0 });
+check("photo: detail refinement changes local clarity while preserving mean luminance", phRef.applied === true && phRef.stats.changedPixels > 0 && Math.abs(phRef.stats.meanLAfter - phRef.stats.meanLBefore) < 0.005 && phRef0.applied === false);
+const stGraded = transferIso3dStyleRgb({ baseRgb: stBase, baseStyle: "isometric", targetStyle: "studioghibli", grid: G });
+const stUngraded = transferIso3dStyleRgb({ baseRgb: stBase, baseStyle: "isometric", targetStyle: "studioghibli", grid: G, applyGrade: false });
+check("style transfer: grades each derived style once before signature repair and can be disabled", stGraded.stats.photoGrade && stGraded.stats.photoGrade.applied === true && stUngraded.stats.photoGrade === null && stGraded.stats.matched === true && stUngraded.stats.matched === true && Array.from(stGraded.data).some((v, i) => v !== stUngraded.data[i]));
+
+check("photoreal: aerial clause carries physical material and lighting cues, forbids vector/ink/plastic tells and avoids buzzwords", /aerial drone orthophoto/i.test(PHOTOREAL_AERIAL_CLAUSE) && /late-afternoon sunlight/i.test(PHOTOREAL_AERIAL_CLAUSE) && /physically based matte materials/i.test(PHOTOREAL_AERIAL_CLAUSE) && /ambient occlusion/i.test(PHOTOREAL_AERIAL_CLAUSE) && /blue-grey sky fill/i.test(PHOTOREAL_AERIAL_CLAUSE) && /warmer sunlit planes/i.test(PHOTOREAL_AERIAL_CLAUSE) && /lens roll-off/i.test(PHOTOREAL_AERIAL_CLAUSE) && /no flat vector fills/i.test(PHOTOREAL_AERIAL_CLAUSE) && /no black outlines/i.test(PHOTOREAL_AERIAL_CLAUSE) && /no plastic sheen/i.test(PHOTOREAL_AERIAL_CLAUSE) && !/lifelike|realistic|detailed|hyper-sharp|\b8k\b/i.test(PHOTOREAL_AERIAL_CLAUSE));
+check("photoreal: style tokens are photographic and keep each style palette identity", ISO3D_STYLES.every((s) => /photograph/i.test(ISO3D_PHOTO_STYLE_TOKENS[s]) && !/illustration|pixel-art|pixel art/i.test(ISO3D_PHOTO_STYLE_TOKENS[s])) && /bright overcast-daylight Cyberpunk aerial photograph/i.test(ISO3D_PHOTO_STYLE_TOKENS.cyberpunk) && ISO3D_PHOTO_STYLE_TOKENS.isometric.includes("terracotta") && ISO3D_PHOTO_STYLE_TOKENS.studioghibli.includes("plaster") && ISO3D_PHOTO_STYLE_TOKENS.sinosphere.includes("imperial-gold") && ISO3D_PHOTO_STYLE_TOKENS.rainforest.includes("emerald foliage"));
+check("photoreal: material clauses cover built land, empty land, forest and water", /terracotta tile/i.test(PHOTOREAL_LAND_MATERIAL_CLAUSE) && /standing-seam metal/i.test(PHOTOREAL_LAND_MATERIAL_CLAUSE) && /HVAC/i.test(PHOTOREAL_LAND_MATERIAL_CLAUSE) && /weathered asphalt/i.test(PHOTOREAL_LAND_MATERIAL_CLAUSE) && /hedgerows/i.test(PHOTOREAL_LAND_MATERIAL_CLAUSE) && PHOTOREAL_EMPTY_LAND_MATERIAL_CLAUSE.length > 40 && PHOTOREAL_FOREST_MATERIAL_CLAUSE.length > 40 && PHOTOREAL_WATER_MATERIAL_CLAUSE.length > 40 && photorealClause({ cls: "LAND", hasBuilt: true }) === PHOTOREAL_AERIAL_CLAUSE + " " + PHOTOREAL_LAND_MATERIAL_CLAUSE && photorealClause({ cls: "LAND", hasBuilt: false }) === PHOTOREAL_AERIAL_CLAUSE + " " + PHOTOREAL_EMPTY_LAND_MATERIAL_CLAUSE && photorealClause({ cls: "FOREST", hasBuilt: false }) === PHOTOREAL_AERIAL_CLAUSE + " " + PHOTOREAL_FOREST_MATERIAL_CLAUSE && photorealClause({ cls: "WATER_ONLY", hasBuilt: false }) === PHOTOREAL_AERIAL_CLAUSE + " " + PHOTOREAL_WATER_MATERIAL_CLAUSE);
+check("photoreal: builder embeds the aerial + matching material clause on every class and avoids abstract buzzwords", ISO3D_STYLES.every((style) => {
+  const landB = buildIso3dPrompt({ style, promptClass: "LAND", waterFrac: 0, forestFrac: 0.25, builtFrac: 0.43 });
+  const landE = buildIso3dPrompt({ style, promptClass: "LAND", waterFrac: 0, forestFrac: 0, builtFrac: 0.01 });
+  const forest = buildIso3dPrompt({ style, promptClass: "FOREST", waterFrac: 0, forestFrac: 0.7, builtFrac: 0 });
+  const coast = buildIso3dPrompt({ style, promptClass: "WATER_STYLE", waterFrac: 0.2375, forestFrac: 0.2475, builtFrac: 0.4297 });
+  const water = buildIso3dPrompt({ style, promptClass: "WATER_ONLY", waterFrac: 0.8, builtFrac: 0 });
+  const all = [landB, landE, forest, coast, water];
+  const bad = all.some((b) => !b.ok || !b.prompt.includes(PHOTOREAL_AERIAL_CLAUSE) || /lifelike|realistic|detailed|hyper-sharp|\b8k\b/i.test(b.prompt));
+  return !bad && landB.prompt.includes(PHOTOREAL_LAND_MATERIAL_CLAUSE) && landE.prompt.includes(PHOTOREAL_EMPTY_LAND_MATERIAL_CLAUSE) && forest.prompt.includes(PHOTOREAL_FOREST_MATERIAL_CLAUSE) && coast.prompt.includes(PHOTOREAL_WATER_MATERIAL_CLAUSE) && water.prompt.includes(PHOTOREAL_WATER_MATERIAL_CLAUSE) && landB.prompt.includes(ISO3D_PHOTO_STYLE_TOKENS[style]);
+}), "photoreal clause missing from a class prompt");
+
+// ---------------------------------------------------------------------------
 // Geometry-proxy pre-pass (footprint router, proxy raster, QA fallback)
 // ---------------------------------------------------------------------------
 check("proxy: defaults exported with sparse router and min pixel floor", ISO3D_PROXY_DEFAULTS.maxBuilt > 0.08 && ISO3D_PROXY_DEFAULTS.maxBuilt <= 0.5 && ISO3D_PROXY_DEFAULTS.minSideOut >= 16 && ISO3D_PROXY_DEFAULTS.boxGap >= 1 && PROXY_NEUTRAL_PALETTE.ink.every((v) => v > 8));
@@ -1567,15 +1664,15 @@ check("proxy: source road blocks are ignored by the hero detector", prHeroRoad.o
 // proxy prompt: two aligned inputs description, no bottom-right infill / life clauses
 const prPromptMask = buildIso3dPrompt({ style: "isometric", promptClass: "LAND", builtFrac: 0.332, waterFrac: 0, proxyGeometry: true, proxyMaskInput: true, strict: true });
 const prPromptSwatch = buildIso3dPrompt({ style: "isometric", promptClass: "LAND", builtFrac: 0.332, waterFrac: 0, proxyGeometry: true, proxyMaskInput: false, strict: true });
-check("proxy prompt: mask input describes the aligned building footprint mask without swatch-card claims", prPromptMask.ok === true && prPromptMask.prompt.includes("aligned building footprint mask") && !prPromptMask.prompt.includes("palette and linework swatch card in input_image_1") && !prPromptMask.prompt.includes("Use input_image_1 (palette and linework swatch card)") && prPromptMask.prompt.includes(DRY_LAND_MASK_CLAUSE), prPromptMask.audit.failures.join(","));
-check("proxy prompt: swatch input keeps the swatch card wording", prPromptSwatch.ok === true && prPromptSwatch.prompt.includes("palette and linework swatch card in input_image_1"), prPromptSwatch.audit.failures.join(","));
+check("proxy prompt: mask input describes the aligned building footprint mask without swatch-card claims", prPromptMask.ok === true && prPromptMask.prompt.includes("aligned building footprint mask") && !prPromptMask.prompt.includes("palette and surface swatch card in input_image_1") && !prPromptMask.prompt.includes("Use input_image_1 (palette and surface swatch card)") && prPromptMask.prompt.includes(DRY_LAND_MASK_CLAUSE), prPromptMask.audit.failures.join(","));
+check("proxy prompt: swatch input keeps the swatch card wording", prPromptSwatch.ok === true && prPromptSwatch.prompt.includes("palette and surface swatch card in input_image_1"), prPromptSwatch.audit.failures.join(","));
 check("proxy prompt: carries roof-plane synthesis wording for every style", ISO3D_STYLES.every((style) => {
   const r = buildIso3dPrompt({ style, promptClass: "LAND", builtFrac: 0.332, waterFrac: 0, proxyGeometry: true, proxyMaskInput: true, strict: true });
   const c = proxyRoofClause(style, { maskInput: true });
   return r.ok && r.prompt.includes(c) && r.prompt.includes("pitched gable or hip roof") && r.prompt.includes("clear ridge line") && r.prompt.includes("sloped roof planes") && r.prompt.includes("eave overhangs") && r.prompt.includes("roof materials") && r.prompt.includes("do not add, invent, merge or relocate any extra building") && !r.prompt.includes("beveled roof quad") && !r.prompt.includes("flat geometry proxy plate") && !r.prompt.includes("bottom-right quadrant");
 }), "roof synthesis clause missing");
 const prPromptW = buildIso3dPrompt({ style: "cyberpunk", promptClass: "WATER_STYLE", builtFrac: 0.332, waterFrac: 0.35, forestFrac: 0, proxyGeometry: true, proxyMaskInput: true, strict: true });
-check("proxy prompt: WATER_STYLE mask input swaps the swatch sentence for the aligned mask and keeps roof synthesis", prPromptW.ok === true && prPromptW.prompt.includes("aligned building footprint mask") && prPromptW.prompt.includes(proxyRoofClause("cyberpunk", { maskInput: true })) && !prPromptW.prompt.includes("(palette and linework swatch card) ONLY for style, sand palette") && prPromptW.prompt.includes("do not widen, shrink, or reshape the water"), prPromptW.audit.failures.join(","));
+check("proxy prompt: WATER_STYLE mask input swaps the swatch sentence for the aligned mask and keeps roof synthesis", prPromptW.ok === true && prPromptW.prompt.includes("aligned building footprint mask") && prPromptW.prompt.includes(proxyRoofClause("cyberpunk", { maskInput: true })) && !prPromptW.prompt.includes("(palette and surface swatch card) ONLY for style, sand palette") && prPromptW.prompt.includes("do not widen, shrink, or reshape the water"), prPromptW.audit.failures.join(","));
 check("proxy prompt: suppresses bottom-right infill and life-detail clauses", !prPromptMask.prompt.includes("bottom-right quadrant") && !prPromptMask.prompt.includes("Populate the gray roads with") && !prPromptSwatch.prompt.includes("bottom-right quadrant") && !prPromptSwatch.prompt.includes("Populate the gray roads with"));
 console.log(fails.length
   ? `iso3d-smoke: ${pass} passed, ${fails.length} failed\n  ${fails.join("\n  ")}`

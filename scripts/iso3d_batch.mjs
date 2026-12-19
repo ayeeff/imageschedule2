@@ -69,6 +69,12 @@ import {
 } from "./lib/iso3d_deterministic.mjs";
 import { transferIso3dStyleRgb } from "./lib/iso3d_style_transfer.mjs";
 import {
+  ISO3D_PHOTO_DEFAULTS,
+  enhanceIso3dInputSurfaceRgb,
+  gradeIso3dPhotoRgb,
+  refineIso3dDetailRgb,
+} from "./lib/iso3d_photo.mjs";
+import {
   ISO3D_PROXY_DEFAULTS,
   detectIso3dFootprints,
   routeIso3dProxy,
@@ -149,6 +155,18 @@ const PROXY_MAX_BUILT = parseFloat(arg("proxy-max-built", String(ISO3D_PROXY_DEF
 if (!Number.isFinite(PROXY_MAX_BUILT) || PROXY_MAX_BUILT <= 0 || PROXY_MAX_BUILT > 1) { console.error("bad --proxy-max-built: " + arg("proxy-max-built", "")); process.exit(2); }
 const PROXY_MIN_SIDE = parseInt(arg("proxy-min-side", String(ISO3D_PROXY_DEFAULTS.minSideOut)), 10);
 if (!Number.isFinite(PROXY_MIN_SIDE) || PROXY_MIN_SIDE < 4 || PROXY_MIN_SIDE > 256) { console.error("bad --proxy-min-side: " + arg("proxy-min-side", "")); process.exit(2); }
+// Photographic surface pipeline (lib/iso3d_photo.mjs), default on:
+//   --no-photo-plate      keep the raw flat input plate (no grain/AO/shadow)
+//   --no-photo-grade      skip the post-pass split-tone grade + micro-contrast
+//   --grade-strength 1    scale the grade (0..1)
+//   --detail-refine       optional light final detail/atmosphere pass
+const PHOTO_PLATE = !argv.includes("--no-photo-plate");
+const PHOTO_GRADE = !argv.includes("--no-photo-grade");
+const GRADE_STRENGTH = parseFloat(arg("grade-strength", "1"));
+if (!Number.isFinite(GRADE_STRENGTH) || GRADE_STRENGTH < 0 || GRADE_STRENGTH > 1) { console.error("bad --grade-strength: " + arg("grade-strength", "")); process.exit(2); }
+const DETAIL_REFINE = argv.includes("--detail-refine");
+const DETAIL_REFINE_STRENGTH = parseFloat(arg("detail-refine-strength", String(ISO3D_PHOTO_DEFAULTS.refineStrength)));
+if (!Number.isFinite(DETAIL_REFINE_STRENGTH) || DETAIL_REFINE_STRENGTH < 0 || DETAIL_REFINE_STRENGTH > 1) { console.error("bad --detail-refine-strength: " + arg("detail-refine-strength", "")); process.exit(2); }
 const INFILL_TREES_MAX = parseInt(arg("infill-trees-max", String(ISO3D_INFILL_TREE_DEFAULTS.maxTrees)), 10);
 if (!Number.isFinite(INFILL_TREES_MAX) || INFILL_TREES_MAX < 1 || INFILL_TREES_MAX > 120) { console.error("bad --infill-trees-max: " + arg("infill-trees-max", "")); process.exit(2); }
 const SEED = parseInt(arg("seed", "42"), 10);
@@ -170,6 +188,7 @@ if (argv.includes("--help") || argv.includes("-h")) {
   console.log("       node scripts/iso3d_batch.mjs --tiles ... --out <dir> --two-stage [--base-style isometric] [--deterministic-sparse --deterministic-max-built 0.30] [--model <cf-model-id>]");
   console.log("       --two-stage: one canonical FLUX call per tile (base style) and the other styles are derived by geometry-locked style transfer (lib/iso3d_style_transfer.mjs); low-coverage tiles bypass FLUX via --deterministic-sparse. --base-renders <dir> reuses saved base renders (0 paid calls) for the style stage.");
   console.log("       --geometry-proxy [--proxy-mask-input] [--proxy-max-built 0.45] [--proxy-min-side 30]: sparse LAND/WATER_STYLE tiles route through a deterministic geometry-proxy pre-pass (lib/iso3d_proxy.mjs). Source footprints are dilated to --proxy-min-side and rasterized as beveled roof quads + shadows into <out>/proxy/z<z>/<x>_<y>/proxy_rgb.png with an aligned building_mask.png (QA/fallback layers); input_image_0 becomes the cue-mode conditioning plate proxy_input.png (flat low-contrast roof tint + thin ridge/eave lines inside the footprint mask, no pre-baked shaded walls) and proxy prompts carry roof-plane synthesis wording (pitched gable/hip roofs, ridge, eaves, overhangs, material variation) with a concise layout lock. --proxy-mask-input sends building_mask as input_image_1 instead of the swatch card. After diffusion, contour/edge overlap, per-box presence and interior roof-detail QA (local variance + edge-orientation diversity, flags flat proxy slab copies) are measured, omitted footprint boxes are composited from the style proxy patch with LAB mean/std matching, and unprompted hero structures outside the footprint mask are reported.");
+  console.log("       --photo pipeline (default on, lib/iso3d_photo.mjs): input_image_0 is enhanced before encoding with material-aware micro-texture, softened dark vector outlines, contact ambient occlusion, a short directional cast shadow, hillshade and road-curb AO; the canonical base render and every derived style get a tone-dependent split-tone grade (cool blue-grey shadows, slightly warm highlights, neutral mid-tones, micro-contrast, soft highlight roll-off, water skipped). --no-photo-plate / --no-photo-grade disable the two stages; --grade-strength 0..1 scales the grade; --detail-refine [--detail-refine-strength 0.5] adds a light final clarity/roll-off pass.");
   console.log("       every produced render also writes a reference pair <out>/pairs/<style>/z<z>/<x>_<y>.png (ORIGINAL SAT | AI RENDER); --light-normalize adds <out>/pairs-light/.");
   process.exit(0);
 }
@@ -294,7 +313,7 @@ if (!DRY_RUN && !REUSE_BASE && !DETERMINISTIC_SPARSE && (!ACCOUNT_ID || !API_TOK
 
 fs.mkdirSync(OUT, { recursive: true });
 const REPORT = path.join(OUT, "report.json");
-let report = { startedAt: new Date().toISOString(), model: MODEL, inputSize: INPUT_SIZE, outSize: OUT_SIZE, guidance: GUIDANCE, seed: SEED, deterministic: DETERMINISTIC_SPARSE ? { enabled: true, maxBuilt: DET_MAX_BUILT } : null, twoStage: TWO_STAGE ? { enabled: true, baseStyle: BASE_STYLE, reuseBaseDir: REUSE_BASE || null } : null, proxy: GEOMETRY_PROXY ? { enabled: true, maxBuilt: PROXY_MAX_BUILT, minSideOut: PROXY_MIN_SIDE, maskInput: PROXY_MASK_INPUT, fallback: true, plateMode: "cue", detail: { minBoxShare: ISO3D_PROXY_DEFAULTS.detailMinBoxShare, orientMinBins: ISO3D_PROXY_DEFAULTS.detailOrientMinBins, texMinFrac: ISO3D_PROXY_DEFAULTS.detailTexMinFrac } } : null, infill: INFILL_HOUSES || INFILL_TREES ? { maxHouses: INFILL_HOUSES ? INFILL_MAX : 0, maxTrees: INFILL_TREES ? INFILL_TREES_MAX : 0 } : null, retryFrom: RETRY_FROM ? path.resolve(RETRY_FROM) : null, results: [] };
+let report = { startedAt: new Date().toISOString(), model: MODEL, inputSize: INPUT_SIZE, outSize: OUT_SIZE, guidance: GUIDANCE, seed: SEED, deterministic: DETERMINISTIC_SPARSE ? { enabled: true, maxBuilt: DET_MAX_BUILT } : null, twoStage: TWO_STAGE ? { enabled: true, baseStyle: BASE_STYLE, reuseBaseDir: REUSE_BASE || null } : null, proxy: GEOMETRY_PROXY ? { enabled: true, maxBuilt: PROXY_MAX_BUILT, minSideOut: PROXY_MIN_SIDE, maskInput: PROXY_MASK_INPUT, fallback: true, plateMode: "cue", detail: { minBoxShare: ISO3D_PROXY_DEFAULTS.detailMinBoxShare, orientMinBins: ISO3D_PROXY_DEFAULTS.detailOrientMinBins, texMinFrac: ISO3D_PROXY_DEFAULTS.detailTexMinFrac } } : null, infill: INFILL_HOUSES || INFILL_TREES ? { maxHouses: INFILL_HOUSES ? INFILL_MAX : 0, maxTrees: INFILL_TREES ? INFILL_TREES_MAX : 0 } : null, retryFrom: RETRY_FROM ? path.resolve(RETRY_FROM) : null, photo: { plate: PHOTO_PLATE ? { enabled: true, grain: true, outlineSoften: true, ao: true, shadow: true, hillshade: true, curbAO: true } : { enabled: false }, grade: PHOTO_GRADE ? { enabled: true, strength: GRADE_STRENGTH } : { enabled: false }, detailRefine: DETAIL_REFINE ? { enabled: true, strength: DETAIL_REFINE_STRENGTH } : { enabled: false } }, results: [] };
 if (fs.existsSync(REPORT)) {
   try {
     const prev = JSON.parse(fs.readFileSync(REPORT, "utf8"));
@@ -481,6 +500,31 @@ async function preGrainInput(si, baseInputJpeg, tile) {
   return entry;
 }
 
+// Photographic plate enhancement (--photo, default on) for non-proxy tiles:
+// runs on the final composed input_image_0 (source + infill + pre-grain) right
+// before the JPEG encode, cached per tile x style. The seed derives from the
+// tile x/y so the texture/AO pattern is deterministic and style-independent.
+const photoPlateCache = new Map();
+function photoSeedForTile(tile) {
+  return ((Math.imul(tile.x | 0, 73856093) ^ Math.imul(tile.y | 0, 19349663) ^ 0x9e3779b1) >>> 0);
+}
+async function photoPlateInput(si, tile, style, baseInputJpeg) {
+  const off = { applied: false };
+  if (!PHOTO_PLATE) return { inputJpeg: baseInputJpeg, photoPlate: off };
+  const key = tile.srcPath + ":" + style;
+  if (photoPlateCache.has(key)) return photoPlateCache.get(key);
+  const dec = await sharp(baseInputJpeg).removeAlpha().toColourspace("srgb").raw().toBuffer({ resolveWithObject: true });
+  const rgb = { data: dec.data, width: dec.info.width, height: dec.info.height };
+  const builtBlock = si.masks && si.masks.builtMask && si.masks.builtMask.data ? si.masks.builtMask.data : null;
+  const enh = enhanceIso3dInputSurfaceRgb({ rgb, builtBlockMask: builtBlock, grid: GRID, seed: photoSeedForTile(tile) });
+  const inputJpeg = await sharp(enh.data, { raw: { width: enh.width, height: enh.height, channels: 3 } })
+    .jpeg({ quality: 95, chromaSubsampling: "4:4:4" })
+    .toBuffer();
+  const entry = { inputJpeg, photoPlate: enh.stats };
+  photoPlateCache.set(key, entry);
+  return entry;
+}
+
 // Canonical base renders for the two-stage pipeline (--two-stage /
 // --base-renders). The base style runs once per tile (or is read back from a
 // saved run directory); every other style is derived by geometry-locked style
@@ -569,11 +613,26 @@ async function proxyInfo(si, tile) {
     groundLuma: detection.groundLuma,
     options: { darkLuma: detection.threshold },
   });
+  // Photo surface signal on the cue plate: micro-texture on flat ground, AO
+  // and a directional shadow around the masked footprints and road curbs, and
+  // softened dark outlines, so Klein reads elevation instead of flat stickers.
+  let plateData = plate.data;
+  let photoPlate = { applied: false };
+  if (PHOTO_PLATE) {
+    const enh = enhanceIso3dInputSurfaceRgb({
+      rgb: { data: plate.data, width: INPUT_SIZE, height: INPUT_SIZE },
+      featureMask: mask.data,
+      seed: photoSeedForTile(tile),
+    });
+    plateData = enh.data;
+    photoPlate = enh.stats;
+  }
   const rawAt = { raw: { width: INPUT_SIZE, height: INPUT_SIZE, channels: 3 } };
-  const proxyInputJpeg = await sharp(plate.data, rawAt).jpeg({ quality: 95, chromaSubsampling: "4:4:4" }).toBuffer();
+  const proxyInputJpeg = await sharp(plateData, rawAt).jpeg({ quality: 95, chromaSubsampling: "4:4:4" }).toBuffer();
   const maskPngBuf = await sharp(mask.data, { raw: { width: INPUT_SIZE, height: INPUT_SIZE, channels: 1 } }).png().toBuffer();
   const proxyPngBuf = await sharp(proxyRgb.data, rawAt).png().toBuffer();
-  const platePngBuf = await sharp(plate.data, rawAt).png().toBuffer();
+  const cuePlatePngBuf = await sharp(plate.data, rawAt).png().toBuffer();
+  const platePngBuf = plateData === plate.data ? cuePlatePngBuf : await sharp(plateData, rawAt).png().toBuffer();
   const info = {
     active: true,
     route,
@@ -587,8 +646,10 @@ async function proxyInfo(si, tile) {
     maskPngBuf,
     proxyPngBuf,
     platePngBuf,
+    cuePlatePngBuf,
     proxyInputJpeg,
     plateStats: plate.stats,
+    photoPlate,
     artifacts: null,
   };
   proxyCache.set(tile.srcPath, info);
@@ -605,7 +666,12 @@ function saveProxyArtifacts(px, tile) {
   fs.writeFileSync(proxyRgbPath, px.proxyPngBuf);
   fs.writeFileSync(buildingMaskPath, px.maskPngBuf);
   fs.writeFileSync(proxyInputPath, px.platePngBuf);
-  px.artifacts = { proxyRgb: proxyRgbPath, buildingMask: buildingMaskPath, proxyInput: proxyInputPath };
+  let cuePlatePath = null;
+  if (px.cuePlatePngBuf) {
+    cuePlatePath = path.join(dir, "cue_plate.png");
+    fs.writeFileSync(cuePlatePath, px.cuePlatePngBuf);
+  }
+  px.artifacts = { proxyRgb: proxyRgbPath, buildingMask: buildingMaskPath, proxyInput: proxyInputPath, ...(cuePlatePath ? { cuePlate: cuePlatePath } : {}) };
   return px.artifacts;
 }
 
@@ -618,13 +684,14 @@ for (const task of tasks) {
   const px = GEOMETRY_PROXY && !detEligible
     ? await proxyInfo(si, tile)
     : { active: false, route: { sparse: false, reason: "disabled-or-deterministic" } };
-  let infill, treeInfill, preGrain, finalInputJpeg;
+  let infill, treeInfill, preGrain, photoPlate, finalInputJpeg;
   if (isDerived) {
     // Derived styles inherit the canonical base geometry: no model call, no
     // infill/pre-grain preprocessing (those only shape the canonical prompt).
     infill = { ...blankHouseInfill(si, style), derived: true, inheritedFrom: BASE_STYLE };
     treeInfill = { ...blankTreeInfill(si, style), derived: true, inheritedFrom: BASE_STYLE };
     preGrain = { applied: false, pixels: 0, fracGrained: 0, meanAbsDelta: 0 };
+    photoPlate = { applied: false, derived: true };
     finalInputJpeg = si.inputJpeg;
   } else if (px.active) {
     // Geometry-proxy rows condition on the proxy plate, so the heuristic
@@ -633,6 +700,7 @@ for (const task of tasks) {
     infill = { ...blankHouseInfill(si, style), proxy: true };
     treeInfill = { ...blankTreeInfill(si, style), proxy: true };
     preGrain = { applied: false, pixels: 0, fracGrained: 0, meanAbsDelta: 0, proxy: true };
+    photoPlate = px.photoPlate || { applied: false };
     finalInputJpeg = px.proxyInputJpeg;
   } else {
     const inf = await infillInput(si, tile, style);
@@ -640,7 +708,14 @@ for (const task of tasks) {
     treeInfill = inf.treeInfill;
     const pg = await preGrainInput(si, inf.inputJpeg, tile);
     preGrain = pg.preGrain;
-    finalInputJpeg = pg.inputJpeg;
+    if (detEligible) {
+      photoPlate = { applied: false, deterministic: true };
+      finalInputJpeg = pg.inputJpeg;
+    } else {
+      const ph = await photoPlateInput(si, tile, style, pg.inputJpeg);
+      photoPlate = ph.photoPlate;
+      finalInputJpeg = ph.inputJpeg;
+    }
   }
   const pct = Math.round(si.waterTruth * 100);
   const built = buildIso3dPrompt({
@@ -684,6 +759,7 @@ for (const task of tasks) {
     infill,
     treeInfill,
     preGrain,
+    photoPlate,
     deterministicEligible: DETERMINISTIC_SPARSE ? detEligible : null,
     ...(GEOMETRY_PROXY ? {
       proxy: {
@@ -694,6 +770,7 @@ for (const task of tasks) {
           plan: px.plan,
           verify: px.verify,
           plate: px.plateStats,
+          photoPlate: px.photoPlate,
           inputMode: PROXY_MASK_INPUT ? "proxy_rgb+building_mask" : "proxy_rgb+swatch",
         } : {}),
       },
@@ -701,7 +778,7 @@ for (const task of tasks) {
     prompt: promptText,
   };
   if (DRY_RUN) {
-    console.log(`[dry] ${tile.label} ${style} class=${si.cls}${tile.forcedClass ? '(forced)' : ''} ref=${refChoice.refName} built=${built.hasBuilt} waterTruth=${si.waterTruth.toFixed(3)} forest=${si.a.forestFrac.toFixed(3)} struct=${si.a.structureFrac.toFixed(3)} infill=${infill.applied ? infill.houses + "houses" : "off"} trees=${treeInfill.applied ? treeInfill.trees + "trees" : "off"} sparse=${si.sparseBuilt ? 1 : 0} grain=${preGrain.applied ? preGrain.pixels : 0} det=${detEligible ? 1 : 0} retryLock=${RETRY_FROM ? 1 : 0} derived=${isDerived ? 1 : 0} proxy=${px.active ? 1 : 0}`);
+    console.log(`[dry] ${tile.label} ${style} class=${si.cls}${tile.forcedClass ? '(forced)' : ''} ref=${refChoice.refName} built=${built.hasBuilt} waterTruth=${si.waterTruth.toFixed(3)} forest=${si.a.forestFrac.toFixed(3)} struct=${si.a.structureFrac.toFixed(3)} infill=${infill.applied ? infill.houses + "houses" : "off"} trees=${treeInfill.applied ? treeInfill.trees + "trees" : "off"} sparse=${si.sparseBuilt ? 1 : 0} grain=${preGrain.applied ? preGrain.pixels : 0} photo=${photoPlate && photoPlate.applied ? 1 : 0} det=${detEligible ? 1 : 0} retryLock=${RETRY_FROM ? 1 : 0} derived=${isDerived ? 1 : 0} proxy=${px.active ? 1 : 0}`);
     report.results.push({ ...baseRec, dryRun: true, ...(isDerived ? { derivedFrom: BASE_STYLE } : {}) });
     continue;
   }
@@ -714,6 +791,8 @@ for (const task of tasks) {
     let baseReused = false;
     let gateBuiltMask = si.masks.builtMask;
     let gateSourceBuiltFrac = si.a.structureFrac;
+    let photoGrade = { applied: false };
+    let detailRefine = { applied: false };
     if (detEligible) {
       // Near-empty tile: bypass diffusion and render the deterministic 2.5D plate.
       // Dark olive/green clumps that the flat cover mask calls structure are
@@ -741,7 +820,10 @@ for (const task of tasks) {
         baseStyle: BASE_STYLE,
         targetStyle: style,
         grid: GRID,
+        applyGrade: PHOTO_GRADE,
+        gradeStrength: GRADE_STRENGTH,
       });
+      photoGrade = tr.stats.photoGrade || { applied: false };
       outBuf = await sharp(
         Buffer.from(tr.data.buffer, tr.data.byteOffset, tr.data.byteLength),
         { raw: { width: tr.width, height: tr.height, channels: 3 } }
@@ -809,6 +891,28 @@ for (const task of tasks) {
       // Cache the canonical base render (post proxy fallback, pre water
       // composite) for the following derived styles.
       baseRenderCache.set(tile.srcPath, { rawBuf: outBuf, rgb: await decodedRgb3(outBuf) });
+    }
+    // Post-pass photo grade on the canonical base render (derived styles are
+    // graded inside transferIso3dStyleRgb above; the cached base stays raw so
+    // derived styles are graded once in their own style). Tone-dependent
+    // split-tone + micro-contrast + soft highlight roll-off; water skipped.
+    if (PHOTO_GRADE && !detEligible && !baseReused && !isDerived) {
+      const rawRgb = await decodedRgb3(outBuf);
+      const gr = gradeIso3dPhotoRgb({ rgb: rawRgb, style, strength: GRADE_STRENGTH });
+      if (gr.applied) {
+        outBuf = await sharp(gr.data, { raw: { width: gr.width, height: gr.height, channels: 3 } }).png().toBuffer();
+      }
+      photoGrade = gr.stats;
+    }
+    // Optional light final detail refinement (--detail-refine): coarse local
+    // clarity + soft roll-off on the graded render, water skipped.
+    if (DETAIL_REFINE && !detEligible && !baseReused) {
+      const preRefine = await decodedRgb3(outBuf);
+      const rf = refineIso3dDetailRgb({ rgb: preRefine, style, strength: DETAIL_REFINE_STRENGTH });
+      if (rf.applied) {
+        outBuf = await sharp(rf.data, { raw: { width: rf.width, height: rf.height, channels: 3 } }).png().toBuffer();
+      }
+      detailRefine = rf.stats;
     }
     let finalBuf = outBuf;
     let waterComposite = null;
@@ -891,6 +995,8 @@ for (const task of tasks) {
       cellId: tile.label + "|" + style,
       pairPath,
       waterComposite,
+      photoGrade,
+      ...(DETAIL_REFINE ? { detailRefine } : {}),
       ...(px.active ? { proxyQa, ...(px.artifacts ? { proxyArtifacts: px.artifacts } : {}) } : {}),
       gate,
       ...(LIGHT_NORMALIZE ? { lightNormalize, lightPath, lightPairPath } : {}),

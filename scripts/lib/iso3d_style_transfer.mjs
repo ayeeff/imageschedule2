@@ -20,10 +20,13 @@
 import { DET_STYLE_PALETTES } from "./iso3d_deterministic.mjs";
 import { ISO3D_STYLES } from "./iso3d_prompts.mjs";
 import { analyzeIso3dBlockSignature, pixelIsStyleWater } from "./iso3d_gate.mjs";
+import { gradeIso3dPhotoRgb } from "./iso3d_photo.mjs";
 
 export const ISO3D_STYLE_TRANSFER_DEFAULTS = Object.freeze({
   grid: 16,
   maxFixPasses: 3,
+  photoGrade: true,
+  gradeStrength: 1,
 });
 
 const LIN = new Float32Array(256);
@@ -157,6 +160,9 @@ export function transferIso3dStyleRgb({
   targetStyle = "isometric",
   grid = ISO3D_STYLE_TRANSFER_DEFAULTS.grid,
   maxFixPasses = ISO3D_STYLE_TRANSFER_DEFAULTS.maxFixPasses,
+  applyGrade = ISO3D_STYLE_TRANSFER_DEFAULTS.photoGrade,
+  gradeStrength = ISO3D_STYLE_TRANSFER_DEFAULTS.gradeStrength,
+  gradeOptions = null,
 } = {}) {
   if (!baseRgb || !baseRgb.data) throw new Error("iso3d style-transfer: baseRgb required");
   if (!ISO3D_STYLES.includes(baseStyle)) throw new Error("iso3d style-transfer: unknown base style: " + baseStyle);
@@ -167,7 +173,7 @@ export function transferIso3dStyleRgb({
     const copy = Uint8Array.from(data);
     return {
       data: copy, width, height, applied: false,
-      stats: { baseStyle, targetStyle, applied: false, blocks: grid * grid, forcedBlocks: 0 },
+      stats: { baseStyle, targetStyle, applied: false, blocks: grid * grid, forcedBlocks: 0, photoGrade: null },
     };
   }
   const G = grid;
@@ -235,6 +241,26 @@ export function transferIso3dStyleRgb({
     out[i] = rgb[0]; out[i + 1] = rgb[1]; out[i + 2] = rgb[2];
   }
 
+  const targetRgb = () => ({ data: Buffer.from(out.buffer, out.byteOffset, out.byteLength), width, height });
+  // Photographic split-tone grade + micro-contrast + soft highlight roll-off:
+  // each derived style gets its own neutral-highlight / cool-shadow lighting
+  // instead of inheriting the base pass's exact luminance and tint. Water
+  // pixels are skipped so the target style water tone stays exact. Runs before
+  // the signature repair so block classes remain locked to the base render.
+  let photoGradeStats = null;
+  if (applyGrade) {
+    const skipMask = new Uint8Array(total);
+    for (let p = 0; p < total; p++) if (baseClasses[blockOfPx[p]] === 3) skipMask[p] = 1;
+    const gr = gradeIso3dPhotoRgb({
+      rgb: targetRgb(),
+      style: targetStyle,
+      strength: gradeStrength,
+      skipMask,
+      options: gradeOptions || {},
+    });
+    if (gr.applied) out.set(gr.data);
+    photoGradeStats = gr.stats;
+  }
   // Verify and enforce the base block signature on the recoloured image.
   // Repairs are mean-colour preserving and adaptive so a signature fix never
   // paints a visible palette square onto smooth ground: flat blocks collapse
@@ -243,7 +269,6 @@ export function transferIso3dStyleRgb({
   // satisfies the block rule; water is the constant style-water tone.
   let forcedBlocks = 0;
   let mismatches = 0;
-  const targetRgb = () => ({ data: Buffer.from(out.buffer, out.byteOffset, out.byteLength), width, height });
   const graded = Uint8Array.from(out);
   const blockRect = (bi) => ({
     bx0: Math.floor((bi % G) * width / G),
@@ -433,6 +458,7 @@ export function transferIso3dStyleRgb({
       forcedBlocks,
       mismatches,
       matched: mismatches === 0,
+      photoGrade: photoGradeStats,
     },
   };
 }
