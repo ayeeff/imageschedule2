@@ -79,6 +79,7 @@ import {
   composeIso3dProxyInputRgb,
   computeIso3dEdgeOverlap,
   evaluateIso3dProxyPresence,
+  evaluateIso3dRoofDetail,
   applyIso3dProxyFallback,
   detectIso3dHeroStructures,
 } from "./lib/iso3d_proxy.mjs";
@@ -168,7 +169,7 @@ if (argv.includes("--help") || argv.includes("-h")) {
   console.log("       node scripts/iso3d_batch.mjs --retry-from <report.json> --out <dir> [--seed 43] [--water-composite] [--light-normalize] [--dry-run]");
   console.log("       node scripts/iso3d_batch.mjs --tiles ... --out <dir> --two-stage [--base-style isometric] [--deterministic-sparse --deterministic-max-built 0.30] [--model <cf-model-id>]");
   console.log("       --two-stage: one canonical FLUX call per tile (base style) and the other styles are derived by geometry-locked style transfer (lib/iso3d_style_transfer.mjs); low-coverage tiles bypass FLUX via --deterministic-sparse. --base-renders <dir> reuses saved base renders (0 paid calls) for the style stage.");
-  console.log("       --geometry-proxy [--proxy-mask-input] [--proxy-max-built 0.45] [--proxy-min-side 30]: sparse LAND/WATER_STYLE tiles route through a deterministic geometry-proxy pre-pass (lib/iso3d_proxy.mjs). Source footprints are dilated to --proxy-min-side and rasterized as beveled roof quads + shadows into <out>/proxy/z<z>/<x>_<y>/proxy_rgb.png with an aligned building_mask.png; input_image_0 becomes the clean proxy plate (proxy_input.png). --proxy-mask-input sends building_mask as input_image_1 instead of the swatch card. After diffusion, contour/edge overlap and per-box presence are measured, omitted footprint boxes are composited from the style proxy patch with LAB mean/std matching, and unprompted hero structures outside the footprint mask are reported.");
+  console.log("       --geometry-proxy [--proxy-mask-input] [--proxy-max-built 0.45] [--proxy-min-side 30]: sparse LAND/WATER_STYLE tiles route through a deterministic geometry-proxy pre-pass (lib/iso3d_proxy.mjs). Source footprints are dilated to --proxy-min-side and rasterized as beveled roof quads + shadows into <out>/proxy/z<z>/<x>_<y>/proxy_rgb.png with an aligned building_mask.png (QA/fallback layers); input_image_0 becomes the cue-mode conditioning plate proxy_input.png (flat low-contrast roof tint + thin ridge/eave lines inside the footprint mask, no pre-baked shaded walls) and proxy prompts carry roof-plane synthesis wording (pitched gable/hip roofs, ridge, eaves, overhangs, material variation) with a concise layout lock. --proxy-mask-input sends building_mask as input_image_1 instead of the swatch card. After diffusion, contour/edge overlap, per-box presence and interior roof-detail QA (local variance + edge-orientation diversity, flags flat proxy slab copies) are measured, omitted footprint boxes are composited from the style proxy patch with LAB mean/std matching, and unprompted hero structures outside the footprint mask are reported.");
   console.log("       every produced render also writes a reference pair <out>/pairs/<style>/z<z>/<x>_<y>.png (ORIGINAL SAT | AI RENDER); --light-normalize adds <out>/pairs-light/.");
   process.exit(0);
 }
@@ -293,7 +294,7 @@ if (!DRY_RUN && !REUSE_BASE && !DETERMINISTIC_SPARSE && (!ACCOUNT_ID || !API_TOK
 
 fs.mkdirSync(OUT, { recursive: true });
 const REPORT = path.join(OUT, "report.json");
-let report = { startedAt: new Date().toISOString(), model: MODEL, inputSize: INPUT_SIZE, outSize: OUT_SIZE, guidance: GUIDANCE, seed: SEED, deterministic: DETERMINISTIC_SPARSE ? { enabled: true, maxBuilt: DET_MAX_BUILT } : null, twoStage: TWO_STAGE ? { enabled: true, baseStyle: BASE_STYLE, reuseBaseDir: REUSE_BASE || null } : null, proxy: GEOMETRY_PROXY ? { enabled: true, maxBuilt: PROXY_MAX_BUILT, minSideOut: PROXY_MIN_SIDE, maskInput: PROXY_MASK_INPUT, fallback: true } : null, infill: INFILL_HOUSES || INFILL_TREES ? { maxHouses: INFILL_HOUSES ? INFILL_MAX : 0, maxTrees: INFILL_TREES ? INFILL_TREES_MAX : 0 } : null, retryFrom: RETRY_FROM ? path.resolve(RETRY_FROM) : null, results: [] };
+let report = { startedAt: new Date().toISOString(), model: MODEL, inputSize: INPUT_SIZE, outSize: OUT_SIZE, guidance: GUIDANCE, seed: SEED, deterministic: DETERMINISTIC_SPARSE ? { enabled: true, maxBuilt: DET_MAX_BUILT } : null, twoStage: TWO_STAGE ? { enabled: true, baseStyle: BASE_STYLE, reuseBaseDir: REUSE_BASE || null } : null, proxy: GEOMETRY_PROXY ? { enabled: true, maxBuilt: PROXY_MAX_BUILT, minSideOut: PROXY_MIN_SIDE, maskInput: PROXY_MASK_INPUT, fallback: true, plateMode: "cue", detail: { minBoxShare: ISO3D_PROXY_DEFAULTS.detailMinBoxShare, orientMinBins: ISO3D_PROXY_DEFAULTS.detailOrientMinBins, texMinFrac: ISO3D_PROXY_DEFAULTS.detailTexMinFrac } } : null, infill: INFILL_HOUSES || INFILL_TREES ? { maxHouses: INFILL_HOUSES ? INFILL_MAX : 0, maxTrees: INFILL_TREES ? INFILL_TREES_MAX : 0 } : null, retryFrom: RETRY_FROM ? path.resolve(RETRY_FROM) : null, results: [] };
 if (fs.existsSync(REPORT)) {
   try {
     const prev = JSON.parse(fs.readFileSync(REPORT, "utf8"));
@@ -560,6 +561,7 @@ async function proxyInfo(si, tile) {
     sourceRgb: srcAtProxy,
     footprints: detection.footprints,
     proxyRgb,
+    polygons: plan.polygons,
     proxyWidth: INPUT_SIZE,
     proxyHeight: INPUT_SIZE,
     sourceWidth: detRgb.width,
@@ -655,10 +657,7 @@ for (const task of tasks) {
     proxyMaskInput: px.active && PROXY_MASK_INPUT && !isDerived,
     strict: true,
   });
-  const proxyClause = px.active
-    ? " The input image is a flat geometry proxy plate: extrude every beveled roof quad shown at its exact position with the same roof count, and do not add or move buildings."
-    : "";
-  const promptText = built.prompt + proxyClause;
+  const promptText = built.prompt;
   const refKind = classRefSuffix(si.cls);
   const swatchVariant = si.sparseBuilt ? "sparse" : null;
   const proxyMaskRef = px.active && PROXY_MASK_INPUT && !isDerived;
@@ -796,12 +795,14 @@ for (const task of tasks) {
         ? computeIso3dEdgeOverlap({ renderRgb: afterRgb, mask: px.maskData, maskWidth: proxyW, maskHeight: proxyW })
         : edgeOverlap;
       const hero = detectIso3dHeroStructures({ renderRgb: afterRgb, polygons: px.polygons, proxyWidth: proxyW, proxyHeight: proxyW, style, roadBlockMask: px.roadBlockMask });
+      const detail = evaluateIso3dRoofDetail({ renderRgb: afterRgb, polygons: px.polygons, proxyWidth: proxyW, proxyHeight: proxyW, style });
       proxyQa = {
         presence: { total: presence.total, present: presence.presentCount, omitted: presence.omittedCount, footprintRecall: presence.footprintRecall },
         edgeOverlap,
         fallback: fb.stats,
         after: { footprintRecall: presenceAfter.footprintRecall, omitted: presenceAfter.omittedCount, edgeOverlap: edgeOverlapAfter },
         hero: { ok: hero.ok, components: hero.heroComponents, blocks: hero.heroBlocks, outsideStructureBlocks: hero.outsideStructureBlocks, ignoredRoadBlocks: hero.ignoredRoadBlocks, boxes: hero.boxes },
+        detail: { ok: detail.ok, total: detail.total, boxesWithDetail: detail.boxesWithDetail, detailFraction: detail.detailFraction, meanLocalStd: detail.meanLocalStd, meanTexturedFrac: detail.meanTexturedFrac, meanEdgeBins: detail.meanEdgeBins, meanEdgeEntropy: detail.meanEdgeEntropy, badBoxIndices: detail.badBoxIndices.slice(0, 20) },
       };
     }
     if (TWO_STAGE && style === BASE_STYLE && !detEligible && !baseReused && !baseRenderCache.has(tile.srcPath)) {
@@ -905,6 +906,19 @@ for (const task of tasks) {
     saveReport();
     console.log(`FAIL ${tile.label} ${style}: ${String(e.message).slice(0, 160)}`);
   }
+}
+if (!DRY_RUN && GEOMETRY_PROXY && report.proxy) {
+  const qaCells = report.results.filter((r) => r.ok && r.proxyQa);
+  const detailOk = qaCells.filter((r) => r.proxyQa.detail && r.proxyQa.detail.ok).length;
+  const recallMin = qaCells.length ? Math.min(...qaCells.map((r) => (r.proxyQa.after ? r.proxyQa.after.footprintRecall : r.proxyQa.presence.footprintRecall))) : null;
+  const edgeMin = qaCells.length ? Math.min(...qaCells.map((r) => {
+    const e = r.proxyQa.after && r.proxyQa.after.edgeOverlap ? r.proxyQa.after.edgeOverlap : r.proxyQa.edgeOverlap;
+    return e && typeof e.recall === "number" ? e.recall : null;
+  }).filter((v) => v !== null)) : null;
+  report.proxy.qa = { checkedAt: new Date().toISOString(), cells: qaCells.length, recallMin, edgeMin, detailOk, detailAllOk: qaCells.length > 0 && detailOk === qaCells.length };
+  saveReport();
+  console.log(`iso3d-proxy: cells=${qaCells.length} recallMin=${recallMin} edgeMin=${edgeMin} detailOk=${detailOk}/${qaCells.length}`);
+  for (const r of qaCells) if (!r.proxyQa.detail || !r.proxyQa.detail.ok) console.log(`  proxy detail FAIL ${r.cellId}: frac=${r.proxyQa.detail ? r.proxyQa.detail.detailFraction : "n/a"} bins=${r.proxyQa.detail ? r.proxyQa.detail.meanEdgeBins : "n/a"}`);
 }
 saveReport();
 // Cross-style consistency gate: group the finished renders per tile and check

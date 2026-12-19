@@ -265,6 +265,34 @@ export const EXTRUSION_REQUIRED =
 export const DRY_LAND_CLAUSE =
   "Use input_image_1 (palette and linework swatch card) ONLY for art style, dry palette, shading and linework; it is a colour and ink swatch with no scene, so NEVER copy or invent layout or geometry from it. Do not paint any water, sea, bay, harbour, river, lake, pond, shoreline, beach, or blue-teal wet patch anywhere on the tile.";
 
+// Proxy-mask variant of DRY_LAND_CLAUSE used when input_image_1 is the aligned
+// building footprint mask instead of the palette swatch (--proxy-mask-input):
+// same water negation (stripped by auditIso3dPrompt before the W5 scan) and no
+// swatch-card claim that would contradict the mask channel.
+export const DRY_LAND_MASK_CLAUSE =
+  "Use input_image_1 ONLY as the aligned building footprint mask for footprint positions and roof count; it carries no colour or style. Do not paint any water, sea, bay, harbour, river, lake, pond, shoreline, beach, or blue-teal wet patch anywhere on the tile.";
+
+// Per-style roof material hints for the proxy roof-plane synthesis clause.
+export const PROXY_ROOF_HINTS = Object.freeze({
+  isometric: "warm terracotta clay and sandy-beige tile",
+  studioghibli: "weathered terracotta and muted clay tile",
+  cyberpunk: "slate-gray metal and composite panel",
+  sinosphere: "dark slate and glazed charcoal-gray tile",
+  rainforest: "warm terracotta and timber shingle",
+});
+
+// Proxy conditioning prompts keep the layout lock concise and shift the focus
+// from copying the input plate to synthesizing roof planes: every marked
+// footprint becomes a pitched gable or hip roof with a ridge line, sloped
+// planes, eave overhangs with short cast shadows and varied roof materials,
+// while the no-extra-building constraint stays explicit so sparse rows never
+// re-trigger the invented-subdivision hallucination.
+export function proxyRoofClause(style, { maskInput = false } = {}) {
+  const hint = PROXY_ROOF_HINTS[style] || "varied roof materials and tones";
+  const where = maskInput ? "shown in input_image_1" : "marked on the input plate";
+  return `ROOF SYNTHESIS: render every footprint ${where} as a building with a pitched gable or hip roof — a clear ridge line, two or more visible sloped roof planes meeting at the ridge, crisp eave overhangs with short cast shadows, and varied ${hint} roof materials and tones across neighbouring roofs — with short shaded side walls beneath each roof. Even the smallest footprint must read as a pitched gable roof with a visible central ridge and two sloped roof planes, never a plain flat-topped cube. Keep every footprint at its exact position, size and count, keep the open ground plain between them, and do not add, invent, merge or relocate any extra building.`;
+}
+
 // Building / tower nouns that may not appear when the tile has no building
 // footprint (S3-built-noun-without-footprint). Narrower than LAND_OBJECT_WORDS:
 // roads and parks are legitimate on an empty parcel, buildings are not.
@@ -411,7 +439,7 @@ export function auditIso3dPrompt({
   const raw = String(prompt || "");
   // The LAND dry-negation clause names water only to forbid it; strip the exact
   // clause before the shared W5 noun scan.
-  const baseScan = promptClass === "LAND" ? raw.replace(DRY_LAND_CLAUSE, " ") : raw;
+  const baseScan = promptClass === "LAND" ? raw.replace(DRY_LAND_CLAUSE, " ").replace(DRY_LAND_MASK_CLAUSE, " ") : raw;
   const base = auditPrompt({ promptClass, prompt: baseScan, bridgesOverWaterVerified });
   const failures = [...base.failures];
   const warnings = [...base.warnings];
@@ -475,6 +503,8 @@ export function buildIso3dPrompt({
   const tokens = proxyGeometry && proxyMaskInput
     ? `input_image_1 is the aligned building footprint mask (white polygons = building footprints, black = open ground): use it only to lock footprint positions and roof count, and take the palette and linework style from this prompt (${(sparseBuilt ? ISO3D_SPARSE_STYLE_TOKENS : GLOBAL_STYLE_TOKENS)[style]}).`
     : `Match the palette and linework swatch card in input_image_1 (${(sparseBuilt ? ISO3D_SPARSE_STYLE_TOKENS : GLOBAL_STYLE_TOKENS)[style]}).`;
+  const proxyClause = proxyGeometry ? proxyRoofClause(style, { maskInput: proxyMaskInput }) : "";
+  const dryLandClause = proxyGeometry && proxyMaskInput ? DRY_LAND_MASK_CLAUSE : DRY_LAND_CLAUSE;
   const anchor = spatialAnchor ? ` ${String(spatialAnchor).trim()}` : "";
   const pct = pctLabel(water, waterPctLabel);
   const bridgesOverWaterVerified = bridgesLabel === "yes";
@@ -547,8 +577,9 @@ export function buildIso3dPrompt({
       "The entire tile is dry solid ground.",
       PRESERVE_ONLY_CLAUSE,
       countLock,
+      proxyClause.trim(),
       anchor.trim(),
-      DRY_LAND_CLAUSE,
+      dryLandClause,
       suffix,
       FULL_BLEED_CLAUSE,
       lifeClause.trim(),
@@ -616,8 +647,11 @@ export function buildIso3dPrompt({
       "Keep all remaining land dry solid ground.",
       PRESERVE_ONLY_CLAUSE,
       countLock,
+      proxyClause.trim(),
       anchor.trim(),
-      "Use input_image_1 (palette and linework swatch card) ONLY for style, sand palette, linework and water palette; it is a colour and ink swatch with no scene, so NEVER copy or invent layout or geometry from it. Keep the water boundary exactly where input_image_0 shows it: do not widen, shrink, or reshape the water; no rocks or tree fringe along the water's edge.",
+      proxyGeometry && proxyMaskInput
+        ? "Use input_image_1 ONLY as the aligned building footprint mask for footprint positions and roof count; it carries no colour or style and must not be used as a palette, linework or scene source. Keep the water boundary exactly where input_image_0 shows it: do not widen, shrink, or reshape the water; no rocks or tree fringe along the water's edge."
+        : "Use input_image_1 (palette and linework swatch card) ONLY for style, sand palette, linework and water palette; it is a colour and ink swatch with no scene, so NEVER copy or invent layout or geometry from it. Keep the water boundary exactly where input_image_0 shows it: do not widen, shrink, or reshape the water; no rocks or tree fringe along the water's edge.",
       suffix,
       FULL_BLEED_CLAUSE,
       lifeClause.trim(),

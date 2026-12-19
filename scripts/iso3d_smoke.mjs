@@ -17,6 +17,8 @@ import {
   sparseGroundLockClause,
   PRESERVE_ONLY_CLAUSE,
   DRY_LAND_CLAUSE,
+  DRY_LAND_MASK_CLAUSE,
+  proxyRoofClause,
   BUILT_OBJECT_WORDS,
   EXTRUSION_WORDS,
   FLAT2D_WORDS,
@@ -102,6 +104,7 @@ import {
   labToRgb,
   computeIso3dEdgeOverlap,
   evaluateIso3dProxyPresence,
+  evaluateIso3dRoofDetail,
   applyIso3dProxyFallback,
   detectIso3dHeroStructures,
 } from "./lib/iso3d_proxy.mjs";
@@ -1478,10 +1481,54 @@ let prMaskCount = 0;
 for (let i = 0; i < prMask.data.length; i++) if (prMask.data[i] === 255) prMaskCount++;
 const prBodyArea = prPlan.polygons.reduce((s, p) => s + p.bodyW * p.bodyH, 0);
 check("proxy: building_mask channel covers exactly the polygon bodies", prMaskCount === prBodyArea && prMask.width === 256 && prMask.height === 256, prMaskCount + " vs " + prBodyArea);
-const prPlate = composeIso3dProxyInputRgb({ sourceRgb: prSource, footprints: prDet.footprints, proxyRgb: prProxy, proxyWidth: 256, proxyHeight: 256, sourceWidth: 256, sourceHeight: 256, groundLuma: prDet.groundLuma, options: { darkLuma: prDet.threshold } });
+const prPlate = composeIso3dProxyInputRgb({ sourceRgb: prSource, footprints: prDet.footprints, proxyRgb: prProxy, polygons: prPlan.polygons, proxyWidth: 256, proxyHeight: 256, sourceWidth: 256, sourceHeight: 256, groundLuma: prDet.groundLuma, options: { darkLuma: prDet.threshold } });
+const prPlateShaded = composeIso3dProxyInputRgb({ sourceRgb: prSource, footprints: prDet.footprints, proxyRgb: prProxy, polygons: prPlan.polygons, proxyWidth: 256, proxyHeight: 256, sourceWidth: 256, sourceHeight: 256, groundLuma: prDet.groundLuma, options: { darkLuma: prDet.threshold, mode: "shaded" } });
+const prLuma = (rgb, x, y) => { const i = (y * 256 + x) * 3; return 0.299 * rgb.data[i] + 0.587 * rgb.data[i + 1] + 0.114 * rgb.data[i + 2]; };
+// cue plate: flat low-contrast roof tint + thin ridge/eave lines inside each footprint, no shaded walls/ink slabs
+let prBodyMin = 255, prBodyMax = 0, prRidgeCount = 0;
+const prDeltas = [];
+for (const p of prPlan.polygons) {
+  for (let y = p.y0; y < p.y0 + p.bodyH; y++) for (let x = p.x0; x < p.x0 + p.bodyW; x++) {
+    const l = prLuma(prPlate, x, y);
+    if (l < prBodyMin) prBodyMin = l;
+    if (l > prBodyMax) prBodyMax = l;
+    const d = Math.abs(l - prLuma(prSource, x, y));
+    prDeltas.push(d);
+    if (l < prLuma(prSource, x, y) - 25) prRidgeCount++;
+  }
+}
+prDeltas.sort((a, b) => a - b);
+const prMedianDelta = prDeltas[Math.floor(prDeltas.length / 2)];
+const prMeanDelta = prDeltas.reduce((a, b) => a + b, 0) / prDeltas.length;
 const prPoly0 = prPlan.polygons[0];
-const prPlatePx = ((prPoly0.y0 + 4) * 256 + (prPoly0.x0 + 4)) * 3;
-check("proxy: conditioning plate stamps proxy roofs and leaves far ground unchanged", prPlate.stats.stampedPx === prProxy.stats.nonBlackPx && prPlate.stats.erasedPx >= 0 && prPlate.data[prPlatePx] === prProxy.data[prPlatePx] && prPlate.data[(240 * 256 + 240) * 3] === BEIGE[0], JSON.stringify(prPlate.stats));
+const prPlatePx = ((prPoly0.y0 + 6) * 256 + (prPoly0.x0 + 6)) * 3;
+check("proxy: cue plate keeps footprints low-contrast inside the mask and leaves far ground unchanged", prPlate.stats.mode === "cue" && prPlate.stats.stampedPx > 0 && prPlate.stats.ridgePx > 0 && prPlate.stats.linePx > 0 && prBodyMin > 95 && prBodyMax <= 255 && prMedianDelta >= 2 && prMedianDelta <= 12 && prMeanDelta <= 40 && prRidgeCount > 0 && prPlate.data[(240 * 256 + 240) * 3] === BEIGE[0], JSON.stringify({ ...prPlate.stats, min: prBodyMin, max: prBodyMax, medianDelta: +prMedianDelta.toFixed(2), meanDelta: +prMeanDelta.toFixed(2), ridgePx: prRidgeCount }));
+check("proxy: cue plate does not copy pre-shaded proxy slab pixels (shaded mode kept for fallback/compat)", prPlate.stats.mode === "cue" && prPlate.data[prPlatePx] !== prProxy.data[prPlatePx] && prPlateShaded.stats.mode === "shaded" && prPlateShaded.stats.stampedPx === prProxy.stats.nonBlackPx, JSON.stringify({ cue: prPlate.data[prPlatePx], proxy: prProxy.data[prPlatePx] }));
+// interior roof-detail QA: flat ground and literal proxy slab copies fail; articulated roofs pass
+const prDetailFlat = evaluateIso3dRoofDetail({ renderRgb: makeRgb(BEIGE), polygons: prPlan.polygons, proxyWidth: 256, proxyHeight: 256, style: "isometric" });
+const prDetailCopy = evaluateIso3dRoofDetail({ renderRgb: prProxy, polygons: prPlan.polygons, proxyWidth: 256, proxyHeight: 256, style: "isometric" });
+check("proxy QA: flat render fails the interior roof-detail check", prDetailFlat.ok === false && prDetailFlat.boxesWithDetail === 0 && prDetailFlat.detailFraction === 0, JSON.stringify({ ok: prDetailFlat.ok, frac: prDetailFlat.detailFraction }));
+check("proxy QA: literal proxy slab copy fails the interior roof-detail check despite recall 1.0", prDetailCopy.ok === false && prDetailCopy.boxesWithDetail === 0 && prDetailCopy.meanEdgeBins < 3, JSON.stringify({ ok: prDetailCopy.ok, frac: prDetailCopy.detailFraction, bins: prDetailCopy.meanEdgeBins, ent: prDetailCopy.meanEdgeEntropy }));
+const prArt = makeRgb(BEIGE);
+for (const p of prPlan.polygons) {
+  const inset = Math.max(3, Math.min(6, Math.round(Math.min(p.bodyW, p.bodyH) * 0.15)));
+  for (let y = p.y0 + inset; y < p.y0 + p.bodyH - inset; y++) {
+    for (let x = p.x0 + inset; x < p.x0 + p.bodyW - inset; x++) {
+      const i = (y * 256 + x) * 3;
+      const cx = p.x0 + p.bodyW / 2, cy = p.y0 + p.bodyH / 2;
+      const d1 = (x - cx) + (y - cy), d2 = (x - cx) - (y - cy);
+      let c = d1 > 0 ? [196, 168, 136] : [168, 140, 112];
+      if (Math.abs(d1) < 1.2) c = [64, 52, 46];
+      else if (Math.abs(d2) < 1.2) c = [96, 82, 70];
+      const n = ((x * 7 + y * 13 + p.index * 29) % 17) - 8;
+      prArt.data[i] = Math.max(0, Math.min(255, c[0] + n));
+      prArt.data[i + 1] = Math.max(0, Math.min(255, c[1] + n));
+      prArt.data[i + 2] = Math.max(0, Math.min(255, c[2] + n));
+    }
+  }
+}
+const prDetailArt = evaluateIso3dRoofDetail({ renderRgb: prArt, polygons: prPlan.polygons, proxyWidth: 256, proxyHeight: 256, style: "isometric" });
+check("proxy QA: articulated pitched roofs pass the interior roof-detail check", prDetailArt.ok === true && prDetailArt.boxesWithDetail === prPlan.polygons.length && prDetailArt.meanEdgeBins >= 3 && prDetailArt.meanEdgeEntropy >= 1.2, JSON.stringify({ ok: prDetailArt.ok, frac: prDetailArt.detailFraction, bins: prDetailArt.meanEdgeBins, ent: prDetailArt.meanEdgeEntropy }));
 // close-neighbour footprints stay distinct (gap-limited floor)
 const prClose = makeRgb(BEIGE);
 paintRect(prClose, 100, 100, 104, 104, [25, 25, 25]);
@@ -1520,8 +1567,15 @@ check("proxy: source road blocks are ignored by the hero detector", prHeroRoad.o
 // proxy prompt: two aligned inputs description, no bottom-right infill / life clauses
 const prPromptMask = buildIso3dPrompt({ style: "isometric", promptClass: "LAND", builtFrac: 0.332, waterFrac: 0, proxyGeometry: true, proxyMaskInput: true, strict: true });
 const prPromptSwatch = buildIso3dPrompt({ style: "isometric", promptClass: "LAND", builtFrac: 0.332, waterFrac: 0, proxyGeometry: true, proxyMaskInput: false, strict: true });
-check("proxy prompt: mask input describes the aligned building footprint mask", prPromptMask.ok === true && prPromptMask.prompt.includes("aligned building footprint mask") && !prPromptMask.prompt.includes("palette and linework swatch card in input_image_1"), prPromptMask.audit.failures.join(","));
+check("proxy prompt: mask input describes the aligned building footprint mask without swatch-card claims", prPromptMask.ok === true && prPromptMask.prompt.includes("aligned building footprint mask") && !prPromptMask.prompt.includes("palette and linework swatch card in input_image_1") && !prPromptMask.prompt.includes("Use input_image_1 (palette and linework swatch card)") && prPromptMask.prompt.includes(DRY_LAND_MASK_CLAUSE), prPromptMask.audit.failures.join(","));
 check("proxy prompt: swatch input keeps the swatch card wording", prPromptSwatch.ok === true && prPromptSwatch.prompt.includes("palette and linework swatch card in input_image_1"), prPromptSwatch.audit.failures.join(","));
+check("proxy prompt: carries roof-plane synthesis wording for every style", ISO3D_STYLES.every((style) => {
+  const r = buildIso3dPrompt({ style, promptClass: "LAND", builtFrac: 0.332, waterFrac: 0, proxyGeometry: true, proxyMaskInput: true, strict: true });
+  const c = proxyRoofClause(style, { maskInput: true });
+  return r.ok && r.prompt.includes(c) && r.prompt.includes("pitched gable or hip roof") && r.prompt.includes("clear ridge line") && r.prompt.includes("sloped roof planes") && r.prompt.includes("eave overhangs") && r.prompt.includes("roof materials") && r.prompt.includes("do not add, invent, merge or relocate any extra building") && !r.prompt.includes("beveled roof quad") && !r.prompt.includes("flat geometry proxy plate") && !r.prompt.includes("bottom-right quadrant");
+}), "roof synthesis clause missing");
+const prPromptW = buildIso3dPrompt({ style: "cyberpunk", promptClass: "WATER_STYLE", builtFrac: 0.332, waterFrac: 0.35, forestFrac: 0, proxyGeometry: true, proxyMaskInput: true, strict: true });
+check("proxy prompt: WATER_STYLE mask input swaps the swatch sentence for the aligned mask and keeps roof synthesis", prPromptW.ok === true && prPromptW.prompt.includes("aligned building footprint mask") && prPromptW.prompt.includes(proxyRoofClause("cyberpunk", { maskInput: true })) && !prPromptW.prompt.includes("(palette and linework swatch card) ONLY for style, sand palette") && prPromptW.prompt.includes("do not widen, shrink, or reshape the water"), prPromptW.audit.failures.join(","));
 check("proxy prompt: suppresses bottom-right infill and life-detail clauses", !prPromptMask.prompt.includes("bottom-right quadrant") && !prPromptMask.prompt.includes("Populate the gray roads with") && !prPromptSwatch.prompt.includes("bottom-right quadrant") && !prPromptSwatch.prompt.includes("Populate the gray roads with"));
 console.log(fails.length
   ? `iso3d-smoke: ${pass} passed, ${fails.length} failed\n  ${fails.join("\n  ")}`

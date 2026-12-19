@@ -54,6 +54,26 @@ export const ISO3D_PROXY_DEFAULTS = Object.freeze({
   // tiles and must not be mistaken for hero structures.
   roadBandMinShare: 0.05,
   roadCoreMaxShare: 0.02,
+  // Clean cue-mode conditioning plate: flat low-contrast roof tint + thin
+  // ridge/eave lines inside the footprint mask (no pre-baked shaded walls,
+  // ink frames or cast shadows that Klein would copy as grey slabs).
+  plateTintAlpha: 0.30,
+  plateEdgeAlpha: 0.24,
+  plateRidgeAlpha: 0.46,
+  plateHipAlpha: 0.30,
+  // Interior roof-detail QA: per-box interior local texture + edge-orientation
+  // diversity so flat / untextured proxy slab copies are flagged even when
+  // footprint recall and edge overlap are 1.0.
+  detailInsetFrac: 0.15,
+  detailInsetMin: 3,
+  detailInsetMax: 6,
+  detailTexLocalStd: 4,
+  detailTexMinFrac: 0.25,
+  detailLocalStdMin: 5,
+  detailOrientMinBins: 3,
+  detailOrientBinShare: 0.06,
+  detailEntropyMin: 1.2,
+  detailMinBoxShare: 0.6,
 });
 
 // Style-neutral proxy palette: every colour is non-black (min channel 36) so a
@@ -602,6 +622,7 @@ export function composeIso3dProxyInputRgb({
   sourceRgb,
   footprints,
   proxyRgb,
+  polygons = null,
   proxyWidth = proxyRgb.width,
   proxyHeight = proxyRgb.height,
   sourceWidth,
@@ -633,29 +654,115 @@ export function composeIso3dProxyInputRgb({
     }
     if (!n) continue;
     const gc = [Math.round(sr / n), Math.round(sg / n), Math.round(sb / n)];
+    const gcL = 0.299 * gc[0] + 0.587 * gc[1] + 0.114 * gc[2];
     for (let y = ya; y < yb; y++) {
       for (let x = xa; x < xb; x++) {
         const i = (y * W + x) * 3;
-        const l = 0.299 * out[i] + 0.587 * out[i + 1] + 0.114 * out[i + 2];
-        if (l < thr + 18) {
+        const r = out[i], g = out[i + 1], b = out[i + 2];
+        const l = 0.299 * r + 0.587 * g + 0.114 * b;
+        const dev = Math.max(Math.abs(r - gc[0]), Math.abs(g - gc[1]), Math.abs(b - gc[2]));
+        // Erase not only dark building cores but every non-ground pixel inside
+        // the footprint box (light roof fills, grey walls and cast shadows), so
+        // the clean cue plate never leaves original specks showing through.
+        if (l < thr + 18 || Math.abs(l - gcL) > 12 || dev > 24) {
           out[i] = gc[0]; out[i + 1] = gc[1]; out[i + 2] = gc[2];
           erasedPx++;
         }
       }
     }
   }
-  let stampedPx = 0;
-  for (let p = 0; p < W * H; p++) {
-    const i = p * 3;
-    if (proxyRgb.data[i] > 8 || proxyRgb.data[i + 1] > 8 || proxyRgb.data[i + 2] > 8) {
-      out[i] = proxyRgb.data[i]; out[i + 1] = proxyRgb.data[i + 1]; out[i + 2] = proxyRgb.data[i + 2];
-      stampedPx++;
+  const mode = options.mode || "cue";
+  let stampedPx = 0, ridgePx = 0, linePx = 0;
+  if (mode === "shaded") {
+    for (let p = 0; p < W * H; p++) {
+      const i = p * 3;
+      if (proxyRgb.data[i] > 8 || proxyRgb.data[i + 1] > 8 || proxyRgb.data[i + 2] > 8) {
+        out[i] = proxyRgb.data[i]; out[i + 1] = proxyRgb.data[i + 1]; out[i + 2] = proxyRgb.data[i + 2];
+        stampedPx++;
+      }
+    }
+  } else {
+    if (!polygons && !(proxyRgb && proxyRgb.data)) throw new Error("iso3d-proxy: polygons required for cue plate");
+    const pal = options.palette || PROXY_NEUTRAL_PALETTE;
+    const tintA = O.plateTintAlpha, edgeA = O.plateEdgeAlpha, ridgeA = O.plateRidgeAlpha, hipA = O.plateHipAlpha;
+    const blendTo = (x, y, c, a) => {
+      if (x < 0 || y < 0 || x >= W || y >= H) return;
+      const i = (y * W + x) * 3;
+      out[i] = clampByte(out[i] * (1 - a) + c[0] * a);
+      out[i + 1] = clampByte(out[i + 1] * (1 - a) + c[1] * a);
+      out[i + 2] = clampByte(out[i + 2] * (1 - a) + c[2] * a);
+    };
+    for (const poly of polygons || []) {
+      const bx0 = clamp(Math.round(poly.x0), 0, W - 1);
+      const by0 = clamp(Math.round(poly.y0), 0, H - 1);
+      const bw = Math.max(1, Math.min(Math.round(poly.bodyW), W - bx0));
+      const bh = Math.max(1, Math.min(Math.round(poly.bodyH), H - by0));
+      // 1) Clean the footprint interior to local ground (sampled from the ring
+      //    around the box) so the original small source specks never show
+      //    through the translucent cue.
+      let gr = 0, gg = 0, gb = 0, gn = 0;
+      const ring = Math.max(3, Math.round(Math.min(bw, bh) * 0.12));
+      for (let y = Math.max(0, by0 - ring); y < Math.min(H, by0 + bh + ring); y++) {
+        for (let x = Math.max(0, bx0 - ring); x < Math.min(W, bx0 + bw + ring); x++) {
+          if (x >= bx0 && x < bx0 + bw && y >= by0 && y < by0 + bh) continue;
+          const i = (y * W + x) * 3;
+          const l = 0.299 * out[i] + 0.587 * out[i + 1] + 0.114 * out[i + 2];
+          if (l < thr + 25) continue;
+          gr += out[i]; gg += out[i + 1]; gb += out[i + 2]; gn++;
+        }
+      }
+      if (gn > 0) {
+        gr = Math.round(gr / gn); gg = Math.round(gg / gn); gb = Math.round(gb / gn);
+        for (let y = by0; y < by0 + bh; y++) {
+          for (let x = bx0; x < bx0 + bw; x++) {
+            const i = (y * W + x) * 3;
+            out[i] = gr; out[i + 1] = gg; out[i + 2] = gb;
+          }
+        }
+      }
+      // 2) Flat low-contrast roof tint inside the footprint mask only (no
+      //    walls, no bevel bands, no cast shadow): Klein keeps room to
+      //    synthesize roof slopes instead of copying pre-shaded grey blocks.
+      for (let y = by0; y < by0 + bh; y++) {
+        for (let x = bx0; x < bx0 + bw; x++) blendTo(x, y, pal.roof, tintA);
+      }
+      stampedPx += bw * bh;
+      // 3) Thin silhouette outline (1px, low contrast) so the footprint bounds stay legible.
+      for (let x = bx0; x < bx0 + bw; x++) {
+        blendTo(x, by0, pal.ink, edgeA); blendTo(x, by0 + bh - 1, pal.ink, edgeA); linePx += 2;
+      }
+      for (let y = by0; y < by0 + bh; y++) {
+        blendTo(bx0, y, pal.ink, edgeA); blendTo(bx0 + bw - 1, y, pal.ink, edgeA); linePx += 2;
+      }
+      // 4) Thin ridge line along the longer axis (alternating for near-squares)
+      //    and short hip/eave lines on long footprints only: pure geometry
+      //    cues, no shading or texture.
+      const horiz = bw > bh ? true : bh > bw ? false : ((poly.index || 0) % 2 === 0);
+      if (horiz) {
+        const ry = by0 + Math.floor(bh / 2);
+        for (let x = bx0 + 2; x <= bx0 + bw - 3; x++) { blendTo(x, ry, pal.ink, ridgeA); ridgePx++; }
+        if (bw >= 48) {
+          const off = Math.max(4, Math.round(bw * 0.18));
+          for (const xx of [bx0 + off, bx0 + bw - 1 - off]) {
+            for (let y = by0 + 2; y <= by0 + bh - 3; y++) { blendTo(xx, y, pal.ink, hipA); linePx++; }
+          }
+        }
+      } else {
+        const rx = bx0 + Math.floor(bw / 2);
+        for (let y = by0 + 2; y <= by0 + bh - 3; y++) { blendTo(rx, y, pal.ink, ridgeA); ridgePx++; }
+        if (bh >= 48) {
+          const off = Math.max(4, Math.round(bh * 0.18));
+          for (const yy of [by0 + off, by0 + bh - 1 - off]) {
+            for (let x = bx0 + 2; x <= bx0 + bw - 3; x++) { blendTo(x, yy, pal.ink, hipA); linePx++; }
+          }
+        }
+      }
     }
   }
   return {
     data: Buffer.from(out.buffer, out.byteOffset, out.byteLength),
     width: W, height: H,
-    stats: { erasedPx, stampedPx, threshold: thr },
+    stats: { mode, erasedPx, stampedPx, ridgePx, linePx, threshold: thr },
   };
 }
 
@@ -861,6 +968,136 @@ export function evaluateIso3dProxyPresence({
     footprintRecall: total ? +(presentCount / total).toFixed(4) : 1,
     boxes,
     present: boxes.every((b) => b.present),
+  };
+}
+
+/**
+ * Interior roof-detail QA: pairs footprint recall / edge overlap with a
+ * per-box interior local-variance and edge-orientation-diversity check so a
+ * flat or untextured proxy slab copy is flagged even when its silhouette
+ * recall is 1.0. Each box is scored on the interior of the planned body rect
+ * (inset past the silhouette outline):
+ *   - local 3x3 luminance std (variance / texture)
+ *   - share of interior pixels with local std >= detailTexLocalStd
+ *   - number of occupied gradient-orientation bins (8 bins over [0, pi))
+ *   - orientation entropy
+ * A box carries detail when it has enough local texture AND at least
+ * detailOrientMinBins distinct edge orientations AND entropy >= detailEntropyMin.
+ * A literal proxy slab copy has only horizontal/vertical edges (2 bins) and
+ * fails every box; a synthesized roof with ridges, eaves and facets passes.
+ */
+export function evaluateIso3dRoofDetail({
+  renderRgb,
+  polygons,
+  proxyWidth,
+  proxyHeight,
+  style = null,
+  options = {},
+} = {}) {
+  if (!renderRgb || !renderRgb.data) throw new Error("iso3d-proxy: renderRgb required");
+  const O = { ...ISO3D_PROXY_DEFAULTS, ...options };
+  const W = renderRgb.width, H = renderRgb.height;
+  const PW = proxyWidth || W, PH = proxyHeight || H;
+  const sx = W / PW, sy = H / PH;
+  const { data } = renderRgb;
+  const lum = (x, y) => {
+    const i = (y * W + x) * 3;
+    return 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+  };
+  const gradThr = Math.max(40, O.edgeThreshold + 6);
+  const boxes = [];
+  for (const poly of polygons || []) {
+    const x0 = Math.round(poly.x0 * sx), y0 = Math.round(poly.y0 * sy);
+    const bw = Math.max(1, Math.round(poly.bodyW * sx));
+    const bh = Math.max(1, Math.round(poly.bodyH * sy));
+    const inset = clamp(Math.round(Math.min(bw, bh) * O.detailInsetFrac), O.detailInsetMin, O.detailInsetMax);
+    const ix0 = clamp(x0 + inset, 0, W), ix1 = clamp(x0 + bw - inset, 0, W);
+    const iy0 = clamp(y0 + inset, 0, H), iy1 = clamp(y0 + bh - inset, 0, H);
+    if (ix1 - ix0 < 6 || iy1 - iy0 < 6) {
+      boxes.push({ index: poly.index, valid: false, ok: false, localStd: 0, texturedFrac: 0, edgeBins: 0, edgeEntropy: 0, strongDensity: 0, meanStd: 0 });
+      continue;
+    }
+    let n = 0, lsum = 0, lsq = 0, locSum = 0, texPx = 0;
+    const hist = new Float32Array(8);
+    let strong = 0;
+    for (let y = iy0 + 1; y < iy1 - 1; y++) {
+      for (let x = ix0 + 1; x < ix1 - 1; x++) {
+        const c = lum(x, y);
+        lsum += c; lsq += c * c;
+        let a = 0, a2 = 0, k = 0;
+        for (let dy = -1; dy <= 1; dy++) {
+          for (let dx = -1; dx <= 1; dx++) {
+            if (!dx && !dy) continue;
+            const xx = x + dx, yy = y + dy;
+            if (xx < ix0 || xx >= ix1 || yy < iy0 || yy >= iy1) continue;
+            const v = lum(xx, yy);
+            a += v; a2 += v * v; k++;
+          }
+        }
+        if (k < 4) continue;
+        const m = a / k;
+        const sd = Math.sqrt(Math.max(0, a2 / k - m * m));
+        locSum += sd;
+        if (sd >= O.detailTexLocalStd) texPx++;
+        const gx = lum(x + 1, y) - lum(x - 1, y);
+        const gy = lum(x, y + 1) - lum(x, y - 1);
+        const mag = Math.hypot(gx, gy);
+        if (mag >= gradThr && x > 0 && y > 0 && x < W - 1 && y < H - 1) {
+          const ang = ((Math.atan2(gy, gx) % Math.PI) + Math.PI) % Math.PI;
+          hist[Math.min(7, Math.floor(ang / (Math.PI / 8)))]++;
+          strong++;
+        }
+        n++;
+      }
+    }
+    if (!n) {
+      boxes.push({ index: poly.index, valid: false, ok: false, localStd: 0, texturedFrac: 0, edgeBins: 0, edgeEntropy: 0, strongDensity: 0, meanStd: 0 });
+      continue;
+    }
+    const mean = lsum / n;
+    const localStd = locSum / n;
+    const meanStd = Math.sqrt(Math.max(0, lsq / n - mean * mean));
+    const texturedFrac = texPx / n;
+    let edgeBins = 0, edgeEntropy = 0;
+    for (let i = 0; i < 8; i++) {
+      const share = strong ? hist[i] / strong : 0;
+      if (share >= O.detailOrientBinShare) edgeBins++;
+      if (share > 0) edgeEntropy -= share * Math.log2(share);
+    }
+    const ok = edgeBins >= O.detailOrientMinBins
+      && localStd >= O.detailLocalStdMin
+      && texturedFrac >= O.detailTexMinFrac
+      && edgeEntropy >= O.detailEntropyMin;
+    boxes.push({
+      index: poly.index, valid: true, ok,
+      localStd: +localStd.toFixed(2),
+      texturedFrac: +texturedFrac.toFixed(3),
+      edgeBins, edgeEntropy: +edgeEntropy.toFixed(3),
+      strongDensity: +(strong / n).toFixed(3),
+      meanStd: +meanStd.toFixed(2),
+    });
+  }
+  const total = boxes.length;
+  const withDetail = boxes.filter((b) => b.ok).length;
+  const detailFraction = total ? +(withDetail / total).toFixed(4) : 1;
+  const avg = (key) => (total ? +(boxes.reduce((s, b) => s + b[key], 0) / total).toFixed(3) : 0);
+  const meanLocalStd = avg("localStd");
+  const meanTexturedFrac = avg("texturedFrac");
+  const meanEdgeBins = avg("edgeBins");
+  const meanEdgeEntropy = avg("edgeEntropy");
+  const ok = total === 0 ? false : detailFraction >= O.detailMinBoxShare;
+  return {
+    style,
+    total,
+    boxesWithDetail: withDetail,
+    detailFraction,
+    meanLocalStd,
+    meanTexturedFrac,
+    meanEdgeBins,
+    meanEdgeEntropy,
+    ok,
+    badBoxIndices: boxes.filter((b) => !b.ok).map((b) => b.index),
+    boxes,
   };
 }
 
