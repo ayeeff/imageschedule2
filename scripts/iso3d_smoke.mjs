@@ -133,25 +133,40 @@ import {
 import { pixelIsForest } from "./lib/post_render.mjs";
 import {
   ISO3D_DECOMPOSE_DEFAULTS,
+  ISO3D_TILE_ROUTE_DEFAULTS,
+  ISO3D_TILE_ROUTES,
   classifyIso3dDensityClass,
+  classifyIso3dTileRoute,
   thickenMask,
   thinMask,
   decomposeIso3dSourceRgb,
 } from "./lib/iso3d_decompose.mjs";
 import {
+  ISO3D_COASTAL_REF_CROPS,
+  coastalRefName,
+  resolveCoastalRefRect,
+  cropRgbRect,
+} from "./lib/iso3d_sparse_refs.mjs";
+import {
   ISO3D_VECTOR_OVERLAY_DEFAULTS,
+  ISO3D_WATER_LOCK_RGB,
+  ISO3D_WATER_LOCK_DEFAULTS,
   compositeIso3dVectorOverlayRgb,
+  lockIso3dWaterRgb,
 } from "./lib/iso3d_vector_composite.mjs";
 import {
   ISO3D_FANOUT_QA_LIMITS,
+  ISO3D_UNRENDERED_LIMITS,
   labHistogramFromRgb,
   labHistogramDistance,
   labStatsFromRgb,
   evaluateIso3dFanoutQa,
   evaluateIso3dStyleDivergence,
+  evaluateIso3dUnrenderedGate,
 } from "./lib/iso3d_fanout_qa.mjs";
 import {
   ISO3D_FANOUT_STYLE_TOKENS,
+  ISO3D_FANOUT_SURFACE_DIRECTIVES,
   ISO3D_FANOUT_PROMPT_MAX_CHARS,
   auditIso3dFanoutPrompt,
   buildIso3dFanoutPrompt,
@@ -1984,6 +1999,78 @@ check("fanout QA: geometry/style/seam pass and report their metrics on a matchin
 const fanQaBadStyle = evaluateIso3dFanoutQa({ renderRgb: fanQaRender, preOverlayRgb: fanQaRender, qaMask: fanQaMask, refRgb: fanBlue, style: "isometric" });
 check("fanout QA: a palette far from the style reference fails the style check", fanQaBadStyle.ok === false && fanQaBadStyle.styleMatch.ok === false && fanQaBadStyle.failures.includes("FANOUT_STYLE"));
 check("fanout QA: limits exported and style-collapse threshold positive", ISO3D_FANOUT_QA_LIMITS.minStyleDivergence > 0 && ISO3D_FANOUT_QA_LIMITS.minGeometryRecall > 0 && ISO3D_FANOUT_QA_LIMITS.maxStyleHistDistance > 0);
+// ---------------------------------------------------------------------------
+// v13.1 coastal/sparse fixes: tile router, coastal reference crops, surface
+// directives, water mask lock, FAIL_UNRENDERED gate
+// ---------------------------------------------------------------------------
+check("tile router: dense urban -> STANDARD, sparse open/coastal -> COASTAL_SPARSE", (() => {
+  const dense = classifyIso3dTileRoute({ cls: "LAND", builtFrac: 0.332, forestFrac: 0, waterFrac: 0, densityClass: "DENSE" });
+  const sparse = classifyIso3dTileRoute({ cls: "LAND", builtFrac: 0.2148, forestFrac: 0.3148, waterFrac: 0.0033, densityClass: "SPARSE" });
+  const low = classifyIso3dTileRoute({ cls: "LAND", builtFrac: 0.06, forestFrac: 0, waterFrac: 0, densityClass: "SPARSE" });
+  const water = classifyIso3dTileRoute({ cls: "WATER_STYLE", builtFrac: 0.4, forestFrac: 0, waterFrac: 0.1, densityClass: "DENSE" });
+  const forest = classifyIso3dTileRoute({ cls: "FOREST", builtFrac: 0.02, forestFrac: 0.9, waterFrac: 0, densityClass: "SPARSE" });
+  return dense.route === "STANDARD" && dense.reasons.length === 0
+    && sparse.route === "COASTAL_SPARSE" && sparse.reasons.includes("sparse-natural-open") && sparse.reasons.includes("sparse-open-land")
+    && low.route === "COASTAL_SPARSE" && low.reasons.includes("low-built")
+    && water.route === "COASTAL_SPARSE" && water.reasons.includes("water-class") && water.reasons.includes("high-water")
+    && forest.route === "STANDARD"
+    && ISO3D_TILE_ROUTE_DEFAULTS.highWaterFrac > 0 && ISO3D_TILE_ROUTES.includes("COASTAL_SPARSE");
+})(), "tile route classification wrong");
+check("coastal refs: every style has a unique in-bounds crop and a coastal ref name", (() => {
+  const rects = ISO3D_STYLES.map((s) => resolveCoastalRefRect(s, 1024, 576));
+  const valid = rects.every((r) => r.left >= 0 && r.top >= 0 && r.left + r.width <= 1024 && r.top + r.height <= 576 && r.width > 0 && r.height > 0);
+  const names = ISO3D_STYLES.map((s) => coastalRefName(s));
+  const uniqueNames = new Set(names).size === ISO3D_STYLES.length;
+  return valid && uniqueNames && names.every((n, i) => n === ISO3D_STYLES[i] + "_coastal_ref.jpg") && ISO3D_STYLES.every((s) => ISO3D_COASTAL_REF_CROPS[s]);
+})(), "coastal ref crop invalid");
+const cropSrcRgb = { width: 4, height: 4, data: Buffer.alloc(4 * 4 * 3) };
+for (let y = 0; y < 4; y++) for (let x = 0; x < 4; x++) { const i = (y * 4 + x) * 3; cropSrcRgb.data[i] = x * 10; cropSrcRgb.data[i + 1] = y * 10; cropSrcRgb.data[i + 2] = 7; }
+const cropOut = cropRgbRect(cropSrcRgb, { left: 1, top: 2, width: 2, height: 2 });
+check("coastal refs: cropRgbRect extracts the exact requested rectangle", cropOut.width === 2 && cropOut.height === 2 && cropOut.data[0] === 10 && cropOut.data[1] === 20 && cropOut.data[2] === 7 && cropOut.data[9] === 20 && cropOut.data[10] === 30, "crop mismatch");
+check("fanout prompt: COASTAL_SPARSE route adds surface directives and dry-land guard", (() => {
+  const dry = buildIso3dFanoutPrompt({ style: "sinosphere", promptClass: "LAND", waterFrac: 0.0033, builtFrac: 0.215, forestFrac: 0.315, densityClass: "SPARSE", route: "COASTAL_SPARSE", strict: true });
+  const wet = buildIso3dFanoutPrompt({ style: "studioghibli", promptClass: "LAND", waterFrac: 0.2, builtFrac: 0.15, densityClass: "SPARSE", route: "COASTAL_SPARSE", strict: true });
+  const std = buildIso3dFanoutPrompt({ style: "isometric", promptClass: "LAND", waterFrac: 0, builtFrac: 0.35, densityClass: "DENSE", route: "STANDARD", strict: true });
+  const allCoastal = ISO3D_STYLES.every((s) => { const r = buildIso3dFanoutPrompt({ style: s, promptClass: "LAND", waterFrac: 0.2, builtFrac: 0.2, densityClass: "SPARSE", route: "COASTAL_SPARSE", strict: true }); return r.ok === true && r.route === "COASTAL_SPARSE" && r.prompt.length <= ISO3D_FANOUT_PROMPT_MAX_CHARS; });
+  return dry.ok === true && dry.route === "COASTAL_SPARSE" && dry.prompt.includes(ISO3D_FANOUT_SURFACE_DIRECTIVES.openLand) && dry.prompt.includes(ISO3D_FANOUT_SURFACE_DIRECTIVES.dry) && dry.prompt.includes("shoreline, water and vegetation study") && !dry.prompt.includes(ISO3D_FANOUT_SURFACE_DIRECTIVES.water)
+    && wet.ok === true && wet.prompt.includes(ISO3D_FANOUT_SURFACE_DIRECTIVES.water) && wet.prompt.includes(ISO3D_FANOUT_SURFACE_DIRECTIVES.openLand)
+    && std.ok === true && std.route === "STANDARD" && !std.prompt.includes("shoreline, water and vegetation study") && allCoastal;
+})(), "coastal surface directives missing");
+const wlRender = { width: 32, height: 32, data: Buffer.alloc(32 * 32 * 3) };
+for (let p = 0; p < 32 * 32; p++) { wlRender.data[p * 3] = 210; wlRender.data[p * 3 + 1] = 180; wlRender.data[p * 3 + 2] = 140; }
+const wlMask = new Uint8Array(32 * 32);
+for (let y = 8; y < 24; y++) for (let x = 8; x < 24; x++) wlMask[y * 32 + x] = 255;
+const wl1 = lockIso3dWaterRgb({ renderRgb: wlRender, waterMask: wlMask, maskWidth: 32, maskHeight: 32, style: "sinosphere", opacity: 0.6, featherPx: 2 });
+check("water lock: tints water interior toward the style water tone and leaves dry land untouched", (() => {
+  const inside = (16 * 32 + 16) * 3, edge = (8 * 32 + 16) * 3, outside = (2 * 32 + 16) * 3, near = (5 * 32 + 16) * 3, feather = (6 * 32 + 16) * 3;
+  return wl1.applied === true && wl1.stats.waterPixels === 256 && wl1.stats.changedPixels > 0
+    && wl1.data[inside] < 210 && wl1.data[inside + 2] > 140
+    && wl1.data[outside] === 210 && wl1.data[outside + 1] === 180 && wl1.data[outside + 2] === 140 && wl1.data[near] === 210
+    && wl1.data[feather] < 210 && wl1.data[feather] > wl1.data[edge] && wl1.data[edge] > wl1.data[inside];
+})(), JSON.stringify(wl1.stats));
+const wl0 = lockIso3dWaterRgb({ renderRgb: wlRender, waterMask: wlMask, maskWidth: 32, maskHeight: 32, style: "sinosphere", opacity: 0 });
+check("water lock: opacity 0 is a no-op and every style has a water tone", wl0.applied === false && wl0.stats.changedPixels === 0 && Buffer.compare(Buffer.from(wl0.data), wlRender.data) === 0 && ISO3D_STYLES.every((s) => ISO3D_WATER_LOCK_RGB[s] && ISO3D_WATER_LOCK_RGB[s].length === 3) && ISO3D_WATER_LOCK_DEFAULTS.featherPx > 0);
+const unRefTex = makeRgb([226, 223, 216]);
+const unTexRender = makeRgb([226, 223, 216]);
+for (let y = 0; y < SIZE; y++) for (let x = 0; x < SIZE; x++) {
+  const dark = (((x >> 2) + (y >> 2)) & 1) === 0;
+  paintRect(unRefTex, x, y, x + 1, y + 1, dark ? [70, 60, 50] : [236, 214, 150]);
+  paintRect(unTexRender, x, y, x + 1, y + 1, dark ? [110, 100, 90] : [230, 216, 170]);
+}
+const unFlatRender = makeRgb([226, 223, 216]);
+const unWaterMask = new Uint8Array(SIZE * SIZE);
+check("unrendered gate: flat plate fails FAIL_UNRENDERED against a textured style reference", (() => {
+  const flat = evaluateIso3dUnrenderedGate({ renderRgb: unFlatRender, floorRefRgb: unRefTex, waterMask: unWaterMask, maskWidth: SIZE, maskHeight: SIZE, style: "sinosphere" });
+  const tex = evaluateIso3dUnrenderedGate({ renderRgb: unTexRender, floorRefRgb: unRefTex, waterMask: unWaterMask, maskWidth: SIZE, maskHeight: SIZE, style: "sinosphere" });
+  return flat.ok === false && flat.failures.includes("FAIL_UNRENDERED") && flat.land.checked === true && flat.land.ok === false
+    && tex.ok === true && tex.land.ok === true && ISO3D_UNRENDERED_LIMITS.minLandContrastRatio > 0 && ISO3D_UNRENDERED_LIMITS.minLandSaturationRatio > 0;
+})(), "unrendered gate mismatch");
+const fanQaUnrendered = evaluateIso3dFanoutQa({ renderRgb: fanQaRender, preOverlayRgb: fanQaRender, qaMask: fanQaMask, refRgb: fanRefSame, floorRefRgb: unRefTex, waterMask: unWaterMask, maskWidth: SIZE, maskHeight: SIZE, style: "isometric" });
+check("fanout QA: FAIL_UNRENDERED joins the QA failures without breaking geometry/style/seam", fanQaUnrendered.geometry.ok === true && fanQaUnrendered.styleMatch.ok === true && fanQaUnrendered.unrendered.ok === false && fanQaUnrendered.failures.includes("FAIL_UNRENDERED") && fanQaUnrendered.ok === false, JSON.stringify(fanQaUnrendered.unrendered));
+check("unrendered gate: skipped when no floor reference is supplied", (() => {
+  const skipped = evaluateIso3dUnrenderedGate({ renderRgb: unFlatRender, style: "isometric" });
+  return skipped.ok === true && skipped.skipped === true;
+})());
 console.log(fails.length
   ? `iso3d-smoke: ${pass} passed, ${fails.length} failed\n  ${fails.join("\n  ")}`
   : `iso3d-smoke: ${pass} passed, 0 failed`);

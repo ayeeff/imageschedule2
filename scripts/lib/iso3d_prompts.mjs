@@ -827,7 +827,15 @@ export const ISO3D_FANOUT_STYLE_TOKENS = Object.freeze({
     "lush vertical-forest timber habitat illustration: exposed honey-blonde glulam frames, cantilevered balconies cascading with emerald greenery, timber skybridges, coral-red blossom accents, dense tropical canopy",
 });
 
-export const ISO3D_FANOUT_PROMPT_MAX_CHARS = 780;
+export const ISO3D_FANOUT_PROMPT_MAX_CHARS = 1300;
+
+// Explicit surface directives for non-built regions on COASTAL_SPARSE tiles
+// (water, open land, and the dry-land guard when the plate has no open water).
+export const ISO3D_FANOUT_SURFACE_DIRECTIVES = Object.freeze({
+  water: "deep stylized coastal water with soft ripples, shoreline foam, and consistent reflection matching the style palette",
+  openLand: "textured sandy beach, coastal grass scrub, and low seawall/promenade paving; do not erase shoreline water",
+  dry: "keep dry open land dry with natural ground texture; do not turn open land into sea, lakes, or canals",
+});
 
 export function auditIso3dFanoutPrompt({ prompt, style = null, promptClass = "LAND", maxChars = ISO3D_FANOUT_PROMPT_MAX_CHARS } = {}) {
   const failures = [];
@@ -851,6 +859,7 @@ export function buildIso3dFanoutPrompt({
   builtFrac = 0,
   forestFrac = 0,
   densityClass = null,
+  route = "STANDARD",
   strict = true,
 } = {}) {
   if (!ISO3D_STYLES.includes(style)) throw new Error(`Unknown iso3d style: ${style}`);
@@ -859,22 +868,35 @@ export function buildIso3dFanoutPrompt({
   const built = Math.max(0, Number(builtFrac) || 0);
   const tokens = ISO3D_FANOUT_STYLE_TOKENS[style];
   const density = densityClass || (built >= SPARSE_BUILT_MAX_FRAC ? "DENSE" : "SPARSE");
+  const coastal = route === "COASTAL_SPARSE";
   const hasWater = cls === "WATER_STYLE" || cls === "WATER_ONLY" || water >= COASTAL_PROMPT_MIN_WATER;
+  const D = ISO3D_FANOUT_SURFACE_DIRECTIVES;
   const parts = [
-    `Restyle the 2.5D axonometric map structure plate in input_image_0 as ${tokens}, matching the art style, colors, lighting, linework and surface materials of the style reference image in input_image_1.`,
+    coastal
+      ? `Restyle the 2.5D axonometric map structure plate in input_image_0 as ${tokens}, matching the art style, colors, lighting, linework and surface materials of the shoreline, water and vegetation study in input_image_1.`
+      : `Restyle the 2.5D axonometric map structure plate in input_image_0 as ${tokens}, matching the art style, colors, lighting, linework and surface materials of the style reference image in input_image_1.`,
     "Keep every building footprint, road and water shape from input_image_0 in the same position and relative size.",
     cls === "FOREST"
       ? "Render the green areas as dense unbroken tree canopy with no buildings."
-      : density === "DENSE"
-        ? "This is a dense built tile: fill the existing urban fabric with detailed buildings."
-        : "This is a sparse tile: keep open land open and do not add new building clusters.",
-    hasWater ? "Keep the marked water areas open, calm and free of buildings." : "Keep dry land dry with no painted water.",
+      : coastal
+        ? "This is a sparse open or coastal tile: draw buildings only inside the outlined footprints, keep all open land open, and do not add skylines or new building clusters."
+        : density === "DENSE"
+          ? "This is a dense built tile: fill the existing urban fabric with detailed buildings."
+          : "This is a sparse tile: keep open land open and do not add new building clusters.",
+    ...(coastal
+      ? [
+          hasWater
+            ? `Surface materials - water: ${D.water}. Open land: ${D.openLand}.`
+            : `Surface materials - open land: ${D.openLand}. ${D.dry}.`,
+          hasWater ? "Keep the marked water areas open, calm and free of buildings." : "Keep dry land dry with no painted water.",
+        ]
+      : [hasWater ? "Keep the marked water areas open, calm and free of buildings." : "Keep dry land dry with no painted water."]),
     "Crisp full-bleed isometric map art; no text, no borders, no frame.",
   ];
   const prompt = parts.filter(Boolean).join(" ");
   const audit = auditIso3dFanoutPrompt({ prompt, style, promptClass: cls, maxChars: ISO3D_FANOUT_PROMPT_MAX_CHARS });
   if (strict && !audit.ok) throw new Error(`iso3d fanout prompt audit failed for ${style}/${cls}: ${audit.failures.join(", ")}`);
-  return { style, promptClass: cls, densityClass: density, hasBuilt: built >= ISO3D_BUILT_MIN_FRAC, hasWater, prompt, audit, ok: audit.ok };
+  return { style, promptClass: cls, densityClass: density, route: coastal ? "COASTAL_SPARSE" : "STANDARD", hasBuilt: built >= ISO3D_BUILT_MIN_FRAC, hasWater, prompt, audit, ok: audit.ok };
 }
 
 export {

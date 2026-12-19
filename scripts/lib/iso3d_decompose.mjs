@@ -60,6 +60,59 @@ export function classifyIso3dDensityClass({
   return { ...base, densityClass: "SPARSE", reason: "sparse-built" };
 }
 
+// Coastal / water / open-land tile router (before inference). Sparse open
+// tiles and water tiles must not be conditioned on the dense urban *_ref.jpg
+// plates: they take the COASTAL_SPARSE route (coastal reference crop, surface
+// directives, water lock, unrendered QA).
+export const ISO3D_TILE_ROUTES = Object.freeze(["STANDARD", "COASTAL_SPARSE"]);
+
+export const ISO3D_TILE_ROUTE_DEFAULTS = Object.freeze({
+  highWaterFrac: 0.05,
+  lowBuiltFrac: 0.10,
+  sparseNaturalOpenFrac: 0.25,
+  sparseOpenLandFrac: 0.75,
+});
+
+export function classifyIso3dTileRoute({
+  cls = "LAND",
+  builtFrac = 0,
+  forestFrac = 0,
+  waterFrac = 0,
+  waterPixels = null,
+  totalPixels = null,
+  densityClass = null,
+  options = {},
+} = {}) {
+  const O = { ...ISO3D_TILE_ROUTE_DEFAULTS, ...options };
+  const clamp01 = (v) => Math.max(0, Math.min(1, Number(v) || 0));
+  const built = clamp01(builtFrac);
+  const forest = clamp01(forestFrac);
+  let water = clamp01(waterFrac);
+  if (waterPixels != null && totalPixels) water = Math.max(water, clamp01(waterPixels / totalPixels));
+  const density = densityClass || (built >= SPARSE_BUILT_MAX_FRAC ? "DENSE" : "SPARSE");
+  const reasons = [];
+  if (cls === "WATER_ONLY" || cls === "WATER_STYLE") reasons.push("water-class");
+  if (water >= O.highWaterFrac) reasons.push("high-water");
+  if (built < O.lowBuiltFrac) reasons.push("low-built");
+  if (density === "SPARSE" && forest + water >= O.sparseNaturalOpenFrac) reasons.push("sparse-natural-open");
+  if (density === "SPARSE" && 1 - built >= O.sparseOpenLandFrac) reasons.push("sparse-open-land");
+  const route = cls !== "FOREST" && reasons.length > 0 ? "COASTAL_SPARSE" : "STANDARD";
+  return {
+    route,
+    reasons: route === "COASTAL_SPARSE" ? reasons : [],
+    densityClass: density,
+    builtFrac: +built.toFixed(4),
+    forestFrac: +forest.toFixed(4),
+    waterFrac: +water.toFixed(4),
+    thresholds: {
+      highWaterFrac: O.highWaterFrac,
+      lowBuiltFrac: O.lowBuiltFrac,
+      sparseNaturalOpenFrac: O.sparseNaturalOpenFrac,
+      sparseOpenLandFrac: O.sparseOpenLandFrac,
+    },
+  };
+}
+
 function setPixel(data, W, H, x, y, color) {
   if (x < 0 || y < 0 || x >= W || y >= H) return;
   const i = (y * W + x) * 3;

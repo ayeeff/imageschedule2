@@ -25,6 +25,18 @@ export const ISO3D_FANOUT_QA_LIMITS = Object.freeze({
   minStyleDivergence: 0.08,
 });
 
+// FAIL_UNRENDERED: a tile that collapsed into a flat line drawing (or a flat
+// single-colour wash) is caught by its mean local contrast and LAB chroma
+// inside the LAND / WATER zones. Floors are ratios of the style's master
+// *_ref.jpg values measured at QA resolution, so every style has its own floor.
+export const ISO3D_UNRENDERED_LIMITS = Object.freeze({
+  minLandContrastRatio: 0.45,
+  minLandSaturationRatio: 0.5,
+  minWaterContrastRatio: 0.2,
+  minWaterSaturationRatio: 0.35,
+  minZonePixels: 512,
+});
+
 const round = (v, d = 4) => (Number.isFinite(v) ? +v.toFixed(d) : null);
 
 export function labHistogramFromRgb(rgb, { bins = 6, stride = 2 } = {}) {
@@ -92,6 +104,113 @@ function meanDelta(a, b) {
   return round(Math.hypot(a.meanL - b.meanL, a.meanA - b.meanA, a.meanB - b.meanB), 3);
 }
 
+// Mean 3x3 local luminance std (contrast) and mean LAB chroma (saturation)
+// over the pixels selected by mask (whole image when mask is null).
+export function isoTileQualityMetrics(rgb, mask = null, stride = 1) {
+  if (!rgb || !rgb.data) throw new Error("iso3d-unrendered: rgb required");
+  const { data, width: W, height: H } = rgb;
+  const step = Math.max(1, stride | 0);
+  let sumC = 0, sumS = 0, n = 0;
+  for (let y = 1; y < H - 1; y += step) {
+    for (let x = 1; x < W - 1; x += step) {
+      const p = y * W + x;
+      if (mask && !mask[p]) continue;
+      let sumL = 0;
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          const j = ((y + dy) * W + (x + dx)) * 3;
+          sumL += 0.299 * data[j] + 0.587 * data[j + 1] + 0.114 * data[j + 2];
+        }
+      }
+      const meanL = sumL / 9;
+      let varL = 0;
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          const j = ((y + dy) * W + (x + dx)) * 3;
+          const l = 0.299 * data[j] + 0.587 * data[j + 1] + 0.114 * data[j + 2];
+          varL += (l - meanL) * (l - meanL);
+        }
+      }
+      const i = p * 3;
+      const lab = rgbToLab(data[i], data[i + 1], data[i + 2]);
+      sumC += Math.sqrt(varL / 9);
+      sumS += Math.hypot(lab[1], lab[2]);
+      n++;
+    }
+  }
+  return {
+    localContrast: n ? round(sumC / n, 3) : 0,
+    saturation: n ? round(sumS / n, 3) : 0,
+    pixels: n,
+  };
+}
+
+/**
+ * FAIL_UNRENDERED gate: compares mean local contrast and LAB chroma inside the
+ * LAND and WATER zones against style-specific floors derived from the master
+ * *_ref.jpg. Flat unrendered plates (e.g. the collapsed sinosphere sparse tile)
+ * drop below the floors even when geometry and style histogram still pass.
+ */
+export function evaluateIso3dUnrenderedGate({
+  renderRgb,
+  floorRefRgb = null,
+  waterMask = null,
+  maskWidth = null,
+  maskHeight = null,
+  style = null,
+  limits = {},
+} = {}) {
+  if (!renderRgb || !renderRgb.data) throw new Error("iso3d-unrendered: renderRgb required");
+  const L = { ...ISO3D_UNRENDERED_LIMITS, ...limits };
+  if (!floorRefRgb || !floorRefRgb.data) return { ok: true, skipped: true, style };
+  const refMetrics = isoTileQualityMetrics(floorRefRgb, null, 1);
+  const { width: W, height: H } = renderRgb;
+  const total = W * H;
+  const water = new Uint8Array(total);
+  let waterCount = 0;
+  if (waterMask && maskWidth && maskHeight) {
+    for (let y = 0; y < H; y++) {
+      const my = Math.min(maskHeight - 1, Math.floor((y * maskHeight) / H));
+      for (let x = 0; x < W; x++) {
+        const mx = Math.min(maskWidth - 1, Math.floor((x * maskWidth) / W));
+        if (waterMask[my * maskWidth + mx] >= 128) { water[y * W + x] = 1; waterCount++; }
+      }
+    }
+  }
+  const land = new Uint8Array(total);
+  for (let p = 0; p < total; p++) land[p] = water[p] ? 0 : 1;
+  const landMetrics = isoTileQualityMetrics(renderRgb, land, 1);
+  const waterMetrics = waterCount > 0 ? isoTileQualityMetrics(renderRgb, water, 1) : { localContrast: 0, saturation: 0, pixels: 0 };
+  const landFloors = {
+    localContrast: round(refMetrics.localContrast * L.minLandContrastRatio, 3),
+    saturation: round(refMetrics.saturation * L.minLandSaturationRatio, 3),
+  };
+  const waterFloors = {
+    localContrast: round(refMetrics.localContrast * L.minWaterContrastRatio, 3),
+    saturation: round(refMetrics.saturation * L.minWaterSaturationRatio, 3),
+  };
+  const landChecked = landMetrics.pixels >= L.minZonePixels;
+  const landOk = !landChecked || (landMetrics.localContrast >= landFloors.localContrast && landMetrics.saturation >= landFloors.saturation);
+  const waterChecked = waterCount >= L.minZonePixels;
+  const waterOk = !waterChecked || (waterMetrics.localContrast >= waterFloors.localContrast && waterMetrics.saturation >= waterFloors.saturation);
+  const ok = landOk && waterOk;
+  return {
+    ok,
+    style,
+    failures: ok ? [] : ["FAIL_UNRENDERED"],
+    limits: L,
+    reference: refMetrics,
+    land: {
+      checked: landChecked, ok: landOk, pixels: landMetrics.pixels,
+      localContrast: landMetrics.localContrast, saturation: landMetrics.saturation, floors: landFloors,
+    },
+    water: {
+      checked: waterChecked, ok: waterOk, pixels: waterCount,
+      localContrast: waterMetrics.localContrast, saturation: waterMetrics.saturation, floors: waterFloors,
+    },
+  };
+}
+
 function qaChannels(qaMask) {
   if (!qaMask) return null;
   if (qaMask.channels && qaMask.channels.building) return qaMask.channels;
@@ -120,8 +239,13 @@ export function evaluateIso3dFanoutQa({
   preOverlayRgb = null,
   qaMask = null,
   refRgb = null,
+  floorRefRgb = null,
+  waterMask = null,
+  maskWidth = null,
+  maskHeight = null,
   style = null,
   limits = {},
+  unrenderedLimits = {},
   overlayApplied = true,
 } = {}) {
   if (!renderRgb || !renderRgb.data) throw new Error("iso3d-fanout-qa: renderRgb required");
@@ -266,7 +390,22 @@ export function evaluateIso3dFanoutQa({
     }
   }
 
-  return { style, geometry, styleMatch, seam, ok: failures.length === 0, failures };
+  // --- FAIL_UNRENDERED: flat/collapsed render inside LAND or WATER zones ---
+  let unrendered = { ok: true, skipped: true };
+  if (floorRefRgb && floorRefRgb.data) {
+    unrendered = evaluateIso3dUnrenderedGate({
+      renderRgb,
+      floorRefRgb,
+      waterMask,
+      maskWidth,
+      maskHeight,
+      style,
+      limits: unrenderedLimits,
+    });
+    if (!unrendered.ok) failures.push("FAIL_UNRENDERED");
+  }
+
+  return { style, geometry, styleMatch, seam, unrendered, ok: failures.length === 0, failures };
 }
 
 /**
