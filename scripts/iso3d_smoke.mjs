@@ -76,6 +76,7 @@ import {
   ISO3D_DETERMINISTIC_DEFAULTS,
   DET_STYLE_PALETTES,
   isDeterministicEligible,
+  classifySourceBuiltBlocks,
   detHash2,
   renderIso3dDeterministicRgb,
 } from "./lib/iso3d_deterministic.mjs";
@@ -467,6 +468,36 @@ check("swatch sparse: unknown variant throws", badVariant);
   const px = (x, y) => [iso.data[(y * size + x) * 3], iso.data[(y * size + x) * 3 + 1], iso.data[(y * size + x) * 3 + 2]];
   const wpx = px(150, 150), gpx = px(20, 150);
   check("det: water block wears the style water tone and ground is not water", pixelIsStyleWater("isometric", wpx[0], wpx[1], wpx[2]) === true && pixelIsStyleWater("isometric", gpx[0], gpx[1], gpx[2]) === false && wpx[2] > wpx[0] + 40 && gpx[0] > gpx[2], JSON.stringify({ wpx, gpx }));
+  // tree-like source built blocks: dark olive clumps are tree cover, not houses
+  const darkBuf = Buffer.alloc(sw * sw * 3);
+  for (let y = 0; y < sw; y++) for (let x = 0; x < sw; x++) {
+    const bx = Math.floor(x / 16), by = Math.floor(y / 16);
+    const o = (y * sw + x) * 3;
+    const R = by === 0 && bx === 0 ? 80 : by === 0 && bx === 1 ? 205 : 200;
+    const G = by === 0 && bx === 0 ? 86 : by === 0 && bx === 1 ? 196 : 194;
+    const B = by === 0 && bx === 0 ? 64 : by === 0 && bx === 1 ? 180 : 178;
+    darkBuf[o] = R; darkBuf[o + 1] = G; darkBuf[o + 2] = B;
+  }
+  const darkRgb = { data: darkBuf, width: sw, height: sw };
+  const darkBuilt = new Uint8Array(grid * grid); darkBuilt[0] = 255; darkBuilt[1] = 255;
+  const split = classifySourceBuiltBlocks({ rgb: darkRgb, builtMask: { grid, data: darkBuilt }, grid });
+  check("det: dark olive built blocks move to treeMask, bright blocks stay built", split.treeBlocks === 1 && split.builtBlocks === 1 && split.treeMask.data[0] === 255 && split.builtMask.data[0] === 0 && split.builtMask.data[1] === 255 && split.treeMask.data[1] === 0);
+  let treeGateOk = true, treeStatsOk = true;
+  const treeDetail = [];
+  for (const style of ISO3D_STYLES) {
+    const det = renderIso3dDeterministicRgb({ rgb: darkRgb, style, builtMask: split.builtMask, treeMask: split.treeMask, grid, size });
+    if (det.stats.builtBlocks !== 1 || det.stats.treeBlocks !== 1 || det.stats.canopyBlocks !== 0) treeStatsOk = false;
+    const gate = evaluateIso3dGate({ renderRgb: { data: det.data, width: size, height: size }, sourceWaterFrac: 0, sourceWaterVerified: false, sourceBuiltFrac: split.builtBlocks / (grid * grid), waterMask: { grid, data: new Uint8Array(grid * grid) }, builtMask: split.builtMask, forestFrac: 0, style, grid });
+    const m = gate.metrics || {};
+    if (!(gate.ok === true && m.renderStructureFrac === 0.0625 && m.hallucinatedBuiltFracRaw === 0 && m.renderWaterFrac === 0)) { treeGateOk = false; treeDetail.push(style + ":" + gate.failures.join(",") + ":" + JSON.stringify(m)); }
+    if (style === "studioghibli") {
+      const cols = new Set();
+      for (let y = 4; y < 60; y++) for (let x = 4; x < 60; x++) { const o = (y * size + x) * 3; cols.add(det.data[o] + "," + det.data[o + 1] + "," + det.data[o + 2]); }
+      check("det: tree block renders varied round crowns", cols.size > 8, String(cols.size));
+    }
+  }
+  check("det: tree blocks count as treeBlocks and real block as built", treeStatsOk);
+  check("det: tree-block plate passes the gate with no hallucinated structure", treeGateOk, treeDetail.join(" | "));
 }
 
 // ---------------------------------------------------------------------------

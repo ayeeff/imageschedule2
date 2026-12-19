@@ -61,6 +61,7 @@ import { iso3dSwatchName, renderIso3dSwatch } from "./lib/iso3d_swatches.mjs";
 import { applyIso3dPreGrain } from "./lib/iso3d_pregrain.mjs";
 import {
   isDeterministicEligible,
+  classifySourceBuiltBlocks,
   renderIso3dDeterministicRgb,
   ISO3D_DETERMINISTIC_DEFAULTS,
 } from "./lib/iso3d_deterministic.mjs";
@@ -494,12 +495,20 @@ for (const task of tasks) {
   try {
     let outBuf = null;
     let deterministic = null;
+    let gateBuiltMask = si.masks.builtMask;
+    let gateSourceBuiltFrac = si.a.structureFrac;
     if (detEligible) {
       // Near-empty tile: bypass diffusion and render the deterministic 2.5D plate.
+      // Dark olive/green clumps that the flat cover mask calls structure are
+      // tree cover, not buildings: move them out of the gate's built truth.
+      const split = classifySourceBuiltBlocks({ rgb: si.rgb, builtMask: si.masks.builtMask, grid: GRID });
+      gateBuiltMask = split.builtMask;
+      gateSourceBuiltFrac = split.builtBlocks / (GRID * GRID);
       const det = renderIso3dDeterministicRgb({
         rgb: si.rgb,
         style,
-        builtMask: si.masks.builtMask,
+        builtMask: split.builtMask,
+        treeMask: split.treeMask,
         waterMask: si.masks.waterMask,
         grid: GRID,
         size: OUT_SIZE,
@@ -551,9 +560,9 @@ for (const task of tasks) {
       sourceRgb: si.rgb,
       sourceWaterFrac: si.waterTruth,
       sourceWaterVerified: si.waterVerified,
-      sourceBuiltFrac: si.a.structureFrac,
+      sourceBuiltFrac: gateSourceBuiltFrac,
       waterMask: si.masks.waterMask,
-      builtMask: si.masks.builtMask,
+      builtMask: gateBuiltMask,
       forestFrac: si.a.forestFrac,
       style,
       grid: GRID,
