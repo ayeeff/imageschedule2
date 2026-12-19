@@ -808,9 +808,83 @@ export function refSceneDetailClause(kind) {
   return "";
 }
 
+// ---------------------------------------------------------------------------
+// 4-stage decoupled fan-out prompt (Stage 2): short style-native restyle
+// instruction conditioned on structure_map.png (input_image_0) + the style's
+// master reference image (input_image_1). Stripped of the legacy GIS/swatch
+// palette wording and class-specific material lists.
+// ---------------------------------------------------------------------------
+export const ISO3D_FANOUT_STYLE_TOKENS = Object.freeze({
+  isometric:
+    "crisp classic isometric pixel-art city illustration: sharp 1px dark outlines, sunlit varied rooftops, clean asphalt avenues, bright green pixel-art trees, clear blue-teal water",
+  studioghibli:
+    "hand-painted Studio Ghibli watercolor cel-shaded illustration: soft warm sunlight, cream-white plaster walls, mossy meadow greens, rounded deciduous tree canopies, gentle slate-teal ink lines, terracotta clay roofs",
+  cyberpunk:
+    "cyberpunk night-city illustration: dark slate-blue and gunmetal megastructures, glowing cyan, magenta and amber neon signs and window grids, crisp tech linework, deep steel-teal waterways",
+  sinosphere:
+    "contemporary Chinese architectural illustration: sweeping upturned curved roofs, pearl-white scallop-shell civic halls, champagne-steel and rippled glass towers, jade-teal water, sculpted pine and sakura courtyard gardens",
+  rainforest:
+    "lush vertical-forest timber habitat illustration: exposed honey-blonde glulam frames, cantilevered balconies cascading with emerald greenery, timber skybridges, coral-red blossom accents, dense tropical canopy",
+});
+
+export const ISO3D_FANOUT_PROMPT_MAX_CHARS = 780;
+
+export function auditIso3dFanoutPrompt({ prompt, style = null, promptClass = "LAND", maxChars = ISO3D_FANOUT_PROMPT_MAX_CHARS } = {}) {
+  const failures = [];
+  const text = String(prompt || "");
+  if (!text.trim()) failures.push("empty");
+  if (text.length > maxChars) failures.push("too-long");
+  if (!text.includes("input_image_0")) failures.push("missing-input0");
+  if (!text.includes("input_image_1")) failures.push("missing-input1");
+  if (style && ISO3D_FANOUT_STYLE_TOKENS[style] && !text.includes(ISO3D_FANOUT_STYLE_TOKENS[style])) failures.push("missing-style-tokens");
+  if (/#[0-9a-f]{6}/i.test(text)) failures.push("hex-palette-wording");
+  if (/swatch/i.test(text)) failures.push("swatch-wording");
+  if (/\bGIS\b/i.test(text)) failures.push("gis-wording");
+  if (/photo(graph)?|aerial drone/i.test(text)) failures.push("photo-wording");
+  return { ok: failures.length === 0, failures, length: text.length };
+}
+
+export function buildIso3dFanoutPrompt({
+  style,
+  promptClass = "LAND",
+  waterFrac = 0,
+  builtFrac = 0,
+  forestFrac = 0,
+  densityClass = null,
+  strict = true,
+} = {}) {
+  if (!ISO3D_STYLES.includes(style)) throw new Error(`Unknown iso3d style: ${style}`);
+  const cls = ISO3D_CLASSES.includes(promptClass) ? promptClass : "LAND";
+  const water = Math.max(0, Number(waterFrac) || 0);
+  const built = Math.max(0, Number(builtFrac) || 0);
+  const tokens = ISO3D_FANOUT_STYLE_TOKENS[style];
+  const density = densityClass || (built >= SPARSE_BUILT_MAX_FRAC ? "DENSE" : "SPARSE");
+  const hasWater = cls === "WATER_STYLE" || cls === "WATER_ONLY" || water >= COASTAL_PROMPT_MIN_WATER;
+  const parts = [
+    `Restyle the 2.5D axonometric map structure plate in input_image_0 as ${tokens}, matching the art style, colors, lighting, linework and surface materials of the style reference image in input_image_1.`,
+    "Keep every building footprint, road and water shape from input_image_0 in the same position and relative size.",
+    cls === "FOREST"
+      ? "Render the green areas as dense unbroken tree canopy with no buildings."
+      : density === "DENSE"
+        ? "This is a dense built tile: fill the existing urban fabric with detailed buildings."
+        : "This is a sparse tile: keep open land open and do not add new building clusters.",
+    hasWater ? "Keep the marked water areas open, calm and free of buildings." : "Keep dry land dry with no painted water.",
+    "Crisp full-bleed isometric map art; no text, no borders, no frame.",
+  ];
+  const prompt = parts.filter(Boolean).join(" ");
+  const audit = auditIso3dFanoutPrompt({ prompt, style, promptClass: cls, maxChars: ISO3D_FANOUT_PROMPT_MAX_CHARS });
+  if (strict && !audit.ok) throw new Error(`iso3d fanout prompt audit failed for ${style}/${cls}: ${audit.failures.join(", ")}`);
+  return { style, promptClass: cls, densityClass: density, hasBuilt: built >= ISO3D_BUILT_MIN_FRAC, hasWater, prompt, audit, ok: audit.ok };
+}
+
 export {
+
   WATER_WORDS,
+
   LAND_OBJECT_WORDS,
+
   AXONOMETRIC_25D_PREFIX,
+
   AXONOMETRIC_25D_SUFFIX,
+
 };

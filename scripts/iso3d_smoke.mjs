@@ -132,6 +132,31 @@ import {
 } from "./lib/iso3d_proxy.mjs";
 import { pixelIsForest } from "./lib/post_render.mjs";
 import {
+  ISO3D_DECOMPOSE_DEFAULTS,
+  classifyIso3dDensityClass,
+  thickenMask,
+  thinMask,
+  decomposeIso3dSourceRgb,
+} from "./lib/iso3d_decompose.mjs";
+import {
+  ISO3D_VECTOR_OVERLAY_DEFAULTS,
+  compositeIso3dVectorOverlayRgb,
+} from "./lib/iso3d_vector_composite.mjs";
+import {
+  ISO3D_FANOUT_QA_LIMITS,
+  labHistogramFromRgb,
+  labHistogramDistance,
+  labStatsFromRgb,
+  evaluateIso3dFanoutQa,
+  evaluateIso3dStyleDivergence,
+} from "./lib/iso3d_fanout_qa.mjs";
+import {
+  ISO3D_FANOUT_STYLE_TOKENS,
+  ISO3D_FANOUT_PROMPT_MAX_CHARS,
+  auditIso3dFanoutPrompt,
+  buildIso3dFanoutPrompt,
+} from "./lib/iso3d_prompts.mjs";
+import {
   ISO3D_GATE_LIMITS,
   ISO3D_WATER_ENVELOPES,
   pixelIsIso3dWater,
@@ -1832,6 +1857,133 @@ check("proxy QA routing: articulated roofs PASS", prRoutePass.status === "PASS" 
 check("proxy QA routing: flat proxy copy with recall 1.0 re-routes to style workflow", prRouteReroute.status === "REROUTE_STYLE_WORKFLOW" && prRouteReroute.reroute === true && prRouteReroute.detailOk === false && prRouteReroute.detailFraction === 0, JSON.stringify(prRouteReroute));
 check("proxy QA routing: flat copy is flagged FAIL_LOW_DETAIL after reroute or with low recall", prRouteExhausted.status === "FAIL_LOW_DETAIL" && prRouteExhausted.reroute === false && prRouteLowRecall.status === "FAIL_LOW_DETAIL" && prRouteLowRecall.reroute === false, JSON.stringify({ exhausted: prRouteExhausted, lowRecall: prRouteLowRecall }));
 check("proxy QA routing: reroute threshold and max reroutes exported", ISO3D_PROXY_DEFAULTS.detailRerouteRecallMin === 0.9 && ISO3D_PROXY_DEFAULTS.detailMaxReroutes === 1);
+// ---------------------------------------------------------------------------
+// 4-stage decoupled fan-out pipeline: Stage 1 decomposition, Stage 2 fan-out
+// prompt, Stage 3 vector overlay, Stage 4 QA + style divergence
+// ---------------------------------------------------------------------------
+check("decompose density: DENSE at >= threshold, SPARSE below or non-built classes", (() => {
+  const d = classifyIso3dDensityClass({ cls: "LAND", builtFrac: 0.332 });
+  const s = classifyIso3dDensityClass({ cls: "WATER_STYLE", builtFrac: 0.215 });
+  const f = classifyIso3dDensityClass({ cls: "FOREST", builtFrac: 0.9 });
+  return d.densityClass === "DENSE" && d.reason === "dense-built" && s.densityClass === "SPARSE" && s.reason === "sparse-built" && f.densityClass === "SPARSE" && f.reason === "class";
+})(), "density class mismatch");
+const fanoutPrompts = Object.fromEntries(ISO3D_STYLES.map((style) => [style, buildIso3dFanoutPrompt({
+  style,
+  promptClass: style === "cyberpunk" ? "WATER_STYLE" : "LAND",
+  waterFrac: style === "cyberpunk" ? 0.2 : 0,
+  builtFrac: 0.35,
+  densityClass: "DENSE",
+  strict: true,
+})]));
+check("fanout prompt: every style builds a short audited prompt naming both input images", ISO3D_STYLES.every((style) => {
+  const r = fanoutPrompts[style];
+  return r.ok === true && r.prompt.length <= ISO3D_FANOUT_PROMPT_MAX_CHARS && r.prompt.includes("input_image_0") && r.prompt.includes("input_image_1") && r.prompt.includes(ISO3D_FANOUT_STYLE_TOKENS[style]) && r.audit.ok === true;
+}), "fanout prompt missing input/style tokens");
+check("fanout prompt: stripped of GIS/swatch/hex/photo wording", ISO3D_STYLES.every((style) => {
+  const p = fanoutPrompts[style].prompt;
+  return !/#[0-9a-f]{6}/i.test(p) && !/swatch/i.test(p) && !/\bGIS\b/i.test(p) && !/photo(graph)?|aerial drone/i.test(p);
+}), "legacy wording leaked into fanout prompt");
+check("fanout prompt: style tokens and prompts are distinct across the five styles", ISO3D_STYLES.every((a, i) => ISO3D_STYLES.slice(i + 1).every((b) => ISO3D_FANOUT_STYLE_TOKENS[a] !== ISO3D_FANOUT_STYLE_TOKENS[b] && fanoutPrompts[a].prompt !== fanoutPrompts[b].prompt)));
+check("fanout prompt: dense vs sparse and water clauses activate per tile", (() => {
+  const dense = buildIso3dFanoutPrompt({ style: "isometric", promptClass: "LAND", builtFrac: 0.5, densityClass: "DENSE", strict: true }).prompt;
+  const sparse = buildIso3dFanoutPrompt({ style: "isometric", promptClass: "LAND", builtFrac: 0.15, densityClass: "SPARSE", strict: true }).prompt;
+  const water = fanoutPrompts.cyberpunk.prompt;
+  return dense.includes("dense built tile") && sparse.includes("sparse tile") && sparse.includes("do not add new building clusters") && water.includes("marked water areas open, calm and free of buildings");
+})(), "density/water clause missing");
+check("fanout prompt audit: rejects swatch/hex/too-long prompts", (() => {
+  const bad1 = auditIso3dFanoutPrompt({ prompt: "swatch card #aabbcc input_image_0 input_image_1", style: "isometric" });
+  const bad2 = auditIso3dFanoutPrompt({ prompt: "x".repeat(ISO3D_FANOUT_PROMPT_MAX_CHARS + 5) + " input_image_0 input_image_1", style: "isometric" });
+  return bad1.ok === false && bad1.failures.includes("swatch-wording") && bad1.failures.includes("hex-palette-wording") && bad2.ok === false && bad2.failures.includes("too-long");
+})(), "fanout prompt audit did not reject bad prompts");
+const fanSrc = makeRgb([201, 194, 178]);
+paintRect(fanSrc, 40, 40, 72, 64, [30, 28, 26]);
+paintRect(fanSrc, 8, 148, 248, 155, [117, 117, 115]);
+paintRect(fanSrc, 170, 180, 230, 220, [178, 205, 220]);
+const fanWm = { grid: G, data: new Uint8Array(G * G) };
+for (let by = 0; by < G; by++) for (let bx = 0; bx < G; bx++) {
+  const px = Math.floor((bx + 0.5) * SIZE / G), py = Math.floor((by + 0.5) * SIZE / G);
+  if (px >= 170 && px <= 230 && py >= 180 && py <= 220) fanWm.data[by * G + bx] = 255;
+}
+const fanDec = decomposeIso3dSourceRgb({ sourceRgb: fanSrc, builtMask: null, waterMask: fanWm, grid: G, cls: "LAND", builtFrac: 0.21 });
+check("decompose: finds building footprint, thin road centerline and water boundary", fanDec.stats.footprintCount >= 1 && fanDec.stats.buildingPixels > 0 && fanDec.stats.roadPixels > 0 && fanDec.stats.roadCenterlinePixels > 0 && fanDec.stats.roadCenterlinePixels < fanDec.stats.roadPixels && fanDec.stats.waterPixels > 0 && fanDec.stats.waterBoundaryPixels > 0, JSON.stringify(fanDec.stats));
+check("decompose: structure map has flat light ground and no dark flat fills", (() => {
+  const d = fanDec.structureRgb.data, total = SIZE * SIZE;
+  const corner = [d[0], d[1], d[2]];
+  let dark = 0, sumL = 0;
+  for (let p = 0; p < total; p++) {
+    const r = d[p * 3], g = d[p * 3 + 1], b = d[p * 3 + 2];
+    const l = 0.299 * r + 0.587 * g + 0.114 * b;
+    sumL += l;
+    if (l < 120) dark++;
+  }
+  const bi = (52 * SIZE + 56) * 3;
+  const interior = [d[bi], d[bi + 1], d[bi + 2]];
+  return corner.join(",") === "238,236,230" && interior.join(",") === "226,223,216" && dark / total < 0.08 && sumL / total > 190;
+})(), "structure map background/fill wrong");
+check("decompose: qa_mask carries R=building, G=road centerline, B=water boundary", (() => {
+  const q = fanDec.qaMaskRgb.data;
+  let r = 0, g = 0, b = 0;
+  for (let p = 0; p < SIZE * SIZE; p++) { if (q[p * 3] >= 128) r++; if (q[p * 3 + 1] >= 128) g++; if (q[p * 3 + 2] >= 128) b++; }
+  const bi = (52 * SIZE + 56) * 3;
+  let roadHit = false;
+  for (let y = 147; y <= 156; y++) if (q[(y * SIZE + 100) * 3 + 1] >= 128) roadHit = true;
+  return q[bi] >= 128 && q[bi + 1] === 0 && roadHit && r === fanDec.stats.buildingPixels && g > 0 && b > 0;
+})(), "qa_mask channels wrong");
+check("decompose: density class travels with the decomposition result", fanDec.densityClass === "SPARSE" && fanDec.density.densityClass === "SPARSE" && classifyIso3dDensityClass({ cls: "LAND", builtFrac: 0.5 }).densityClass === "DENSE");
+check("decompose: thinMask reduces a road band to a thinner skeleton and thickenMask restores stroke width", (() => {
+  const m = new Uint8Array(64 * 64);
+  for (let y = 28; y < 36; y++) for (let x = 4; x < 60; x++) m[y * 64 + x] = 1;
+  let before = 0; for (let p = 0; p < m.length; p++) if (m[p]) before++;
+  const sk = thinMask(m, 64, 64, 16);
+  let after = 0; for (let p = 0; p < sk.length; p++) if (sk[p]) after++;
+  const th = thickenMask(sk, 64, 64, 1);
+  let wide = 0; for (let p = 0; p < th.length; p++) if (th[p]) wide++;
+  return after > 0 && after < before / 2 && wide > after;
+})(), "thinning/thickening failed");
+const ovRender = { data: Buffer.alloc(64 * 64 * 3), width: 64, height: 64 };
+for (let p = 0; p < 64 * 64; p++) { ovRender.data[p * 3] = 150; ovRender.data[p * 3 + 1] = 120; ovRender.data[p * 3 + 2] = 90; }
+const ovBuilding = new Uint8Array(64 * 64), ovRoad = new Uint8Array(64 * 64), ovWater = new Uint8Array(64 * 64);
+for (let y = 10; y < 20; y++) for (let x = 10; x < 20; x++) ovBuilding[y * 64 + x] = 255;
+for (let x = 4; x < 60; x++) { ovRoad[30 * 64 + x] = 255; ovRoad[12 * 64 + x] = 255; }
+for (let y = 4; y < 60; y++) ovWater[y * 64 + 40] = 255;
+const ov1 = compositeIso3dVectorOverlayRgb({ renderRgb: ovRender, qaMask: { width: 64, height: 64, channels: { building: ovBuilding, roadStroke: ovRoad, waterBoundary: ovWater, roadCenterline: ovRoad } }, opacity: 0.5 });
+check("vector overlay: blends only road/water strokes and leaves buildings untouched", (() => {
+  const d = ov1.data;
+  const roadPx = (30 * 64 + 20) * 3;
+  const waterPx = (20 * 64 + 40) * 3;
+  const bldgPx = (15 * 64 + 15) * 3;
+  const plainPx = (50 * 64 + 10) * 3;
+  return ov1.applied === true && ov1.stats.roadPixels > 0 && ov1.stats.waterPixels > 0 && ov1.stats.skippedBuilding > 0
+    && d[roadPx] === Math.round(150 * 0.5 + 62 * 0.5) && d[waterPx + 2] === Math.round(90 * 0.5 + 142 * 0.5)
+    && d[bldgPx] === 150 && d[bldgPx + 1] === 120 && d[plainPx] === 150 && d[plainPx + 2] === 90;
+})(), JSON.stringify(ov1.stats));
+const ov0 = compositeIso3dVectorOverlayRgb({ renderRgb: ovRender, qaMask: { width: 64, height: 64, channels: { building: ovBuilding, roadStroke: ovRoad, waterBoundary: ovWater } }, opacity: 0 });
+check("vector overlay: opacity 0 is a no-op", ov0.applied === false && ov0.stats.changedPixels === 0 && Buffer.compare(Buffer.from(ov0.data), ovRender.data) === 0);
+const fanRed = makeRgb([220, 60, 50]);
+const fanBlue = makeRgb([30, 50, 90]);
+check("fanout QA: LAB histogram distance is 0 for identical tiles and large for distinct palettes", (() => {
+  const h1 = labHistogramFromRgb(fanRed), h2 = labHistogramFromRgb(fanBlue);
+  return labHistogramDistance(h1, h1) === 0 && labHistogramDistance(h1, h2) > 0.2;
+})());
+check("fanout QA: style divergence flags FAIL_STYLE_COLLAPSE when two columns have the same palette", (() => {
+  const same = evaluateIso3dStyleDivergence({ renders: [{ style: "isometric", renderRgb: fanRed }, { style: "studioghibli", renderRgb: makeRgb([220, 60, 50]) }] });
+  const diff = evaluateIso3dStyleDivergence({ renders: [{ style: "isometric", renderRgb: fanRed }, { style: "studioghibli", renderRgb: fanBlue }] });
+  return same.ok === false && same.failures.includes("FAIL_STYLE_COLLAPSE") && same.minDistance === 0 && diff.ok === true && diff.failures.length === 0 && diff.minDistance > 0.2;
+})());
+const fanQaRender = makeRgb([226, 223, 216]);
+paintRect(fanQaRender, 40, 40, 72, 64, [74, 78, 86]);
+paintRect(fanQaRender, 8, 148, 248, 152, [96, 100, 106]);
+const fanQaMask = { width: SIZE, height: SIZE, channels: { building: new Uint8Array(SIZE * SIZE), roadStroke: new Uint8Array(SIZE * SIZE), waterBoundary: new Uint8Array(SIZE * SIZE) } };
+for (let y = 40; y < 64; y++) for (let x = 40; x < 72; x++) fanQaMask.channels.building[y * SIZE + x] = 255;
+for (let x = 8; x < 248; x++) fanQaMask.channels.roadStroke[150 * SIZE + x] = 255;
+const fanRefSame = makeRgb([226, 223, 216]);
+paintRect(fanRefSame, 40, 40, 72, 64, [74, 78, 86]);
+paintRect(fanRefSame, 8, 148, 248, 152, [96, 100, 106]);
+const fanQaOk = evaluateIso3dFanoutQa({ renderRgb: fanQaRender, preOverlayRgb: fanQaRender, qaMask: fanQaMask, refRgb: fanRefSame, style: "isometric" });
+check("fanout QA: geometry/style/seam pass and report their metrics on a matching tile", fanQaOk.ok === true && fanQaOk.geometry.ok === true && fanQaOk.geometry.maskKind === "building" && fanQaOk.geometry.recall >= 0.35 && fanQaOk.styleMatch.ok === true && fanQaOk.styleMatch.histDistance === 0 && fanQaOk.seam.ok === true && typeof fanQaOk.seam.meanDelta === "number", JSON.stringify(fanQaOk));
+const fanQaBadStyle = evaluateIso3dFanoutQa({ renderRgb: fanQaRender, preOverlayRgb: fanQaRender, qaMask: fanQaMask, refRgb: fanBlue, style: "isometric" });
+check("fanout QA: a palette far from the style reference fails the style check", fanQaBadStyle.ok === false && fanQaBadStyle.styleMatch.ok === false && fanQaBadStyle.failures.includes("FANOUT_STYLE"));
+check("fanout QA: limits exported and style-collapse threshold positive", ISO3D_FANOUT_QA_LIMITS.minStyleDivergence > 0 && ISO3D_FANOUT_QA_LIMITS.minGeometryRecall > 0 && ISO3D_FANOUT_QA_LIMITS.maxStyleHistDistance > 0);
 console.log(fails.length
   ? `iso3d-smoke: ${pass} passed, ${fails.length} failed\n  ${fails.join("\n  ")}`
   : `iso3d-smoke: ${pass} passed, 0 failed`);

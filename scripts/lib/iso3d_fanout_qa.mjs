@@ -1,0 +1,302 @@
+// scripts/lib/iso3d_fanout_qa.mjs
+//
+// Stage 4 of the 4-stage decoupled fan-out pipeline: per-style QA and
+// normalization checks plus the inter-style divergence metric.
+//
+//   geometry  edge/contour overlap of the rendered tile against qa_mask.png
+//   styleMatch  LAB histogram + mean colour distance against the style's
+//               *_ref.jpg reference image
+//   seam      LAB mean/std match between the re-composited vector strokes and
+//             their surrounding render inside the same style column
+//   divergence  pairwise LAB histogram distance between the style columns of
+//               one tile; too-close styles flag FAIL_STYLE_COLLAPSE even when
+//               the geometry gate passes
+import { rgbToLab, computeIso3dEdgeOverlap } from "./iso3d_proxy.mjs";
+
+export const ISO3D_FANOUT_QA_LIMITS = Object.freeze({
+  minGeometryRecall: 0.35,
+  // Calibrated on the five *_ref.jpg pairs (min pairwise ref distance 0.171) and
+  // earlier paid FLUX renders (style hist distance 0.23-0.84, mean deltaE 8-62).
+  maxStyleHistDistance: 0.8,
+  maxStyleMeanDeltaE: 65,
+  maxSeamMeanDelta: 20,
+  minSeamStdRatio: 0.25,
+  maxSeamStdRatio: 3.5,
+  minStyleDivergence: 0.08,
+});
+
+const round = (v, d = 4) => (Number.isFinite(v) ? +v.toFixed(d) : null);
+
+export function labHistogramFromRgb(rgb, { bins = 6, stride = 2 } = {}) {
+  if (!rgb || !rgb.data) throw new Error("iso3d-fanout-qa: rgb required");
+  const { data, width: W, height: H } = rgb;
+  const hist = new Float64Array(bins * bins * bins);
+  let n = 0;
+  const step = Math.max(1, stride | 0);
+  for (let y = 0; y < H; y += step) {
+    for (let x = 0; x < W; x += step) {
+      const i = (y * W + x) * 3;
+      const [L, a, b] = rgbToLab(data[i], data[i + 1], data[i + 2]);
+      const lb = Math.max(0, Math.min(bins - 1, Math.floor((L / 100) * bins)));
+      const ab = Math.max(0, Math.min(bins - 1, Math.floor(((a + 60) / 120) * bins)));
+      const bb = Math.max(0, Math.min(bins - 1, Math.floor(((b + 60) / 120) * bins)));
+      hist[(lb * bins + ab) * bins + bb]++;
+      n++;
+    }
+  }
+  if (n > 0) for (let i = 0; i < hist.length; i++) hist[i] /= n;
+  return { bins, hist, count: n };
+}
+
+function histArray(h) {
+  if (!h) return null;
+  if (h.hist) return h.hist;
+  if (h instanceof Float32Array || h instanceof Float64Array || Array.isArray(h)) return h;
+  return null;
+}
+
+/** Bhattacharyya distance between two LAB histograms (0 identical .. 1 disjoint). */
+export function labHistogramDistance(a, b) {
+  const ha = histArray(a), hb = histArray(b);
+  if (!ha || !hb || ha.length !== hb.length) throw new Error("iso3d-fanout-qa: matching histograms required");
+  let bc = 0;
+  for (let i = 0; i < ha.length; i++) bc += Math.sqrt(Math.max(0, ha[i]) * Math.max(0, hb[i]));
+  return round(Math.max(0, Math.min(1, 1 - bc)));
+}
+
+export function labStatsFromRgb(rgb, { stride = 2 } = {}) {
+  if (!rgb || !rgb.data) throw new Error("iso3d-fanout-qa: rgb required");
+  const { data, width: W, height: H } = rgb;
+  let sl = 0, sa = 0, sb = 0, sl2 = 0, sa2 = 0, sb2 = 0, n = 0;
+  const step = Math.max(1, stride | 0);
+  for (let y = 0; y < H; y += step) {
+    for (let x = 0; x < W; x += step) {
+      const i = (y * W + x) * 3;
+      const [L, a, b] = rgbToLab(data[i], data[i + 1], data[i + 2]);
+      sl += L; sa += a; sb += b;
+      sl2 += L * L; sa2 += a * a; sb2 += b * b;
+      n++;
+    }
+  }
+  if (!n) return { meanL: 0, meanA: 0, meanB: 0, stdL: 0, stdA: 0, stdB: 0, count: 0 };
+  const meanL = sl / n, meanA = sa / n, meanB = sb / n;
+  const std = (s2, mean) => Math.sqrt(Math.max(0, s2 / n - mean * mean));
+  return {
+    meanL: round(meanL, 3), meanA: round(meanA, 3), meanB: round(meanB, 3),
+    stdL: round(std(sl2, meanL), 3), stdA: round(std(sa2, meanA), 3), stdB: round(std(sb2, meanB), 3),
+    count: n,
+  };
+}
+
+function meanDelta(a, b) {
+  return round(Math.hypot(a.meanL - b.meanL, a.meanA - b.meanA, a.meanB - b.meanB), 3);
+}
+
+function qaChannels(qaMask) {
+  if (!qaMask) return null;
+  if (qaMask.channels && qaMask.channels.building) return qaMask.channels;
+  if (!qaMask.data) return null;
+  const n = qaMask.width * qaMask.height;
+  const building = new Uint8Array(n);
+  const road = new Uint8Array(n);
+  const waterBoundary = new Uint8Array(n);
+  for (let p = 0; p < n; p++) {
+    const i = p * 3;
+    building[p] = qaMask.data[i];
+    road[p] = qaMask.data[i + 1];
+    waterBoundary[p] = qaMask.data[i + 2];
+  }
+  return { building, roadCenterline: road, roadStroke: road, waterBoundary };
+}
+
+function sampleBinary(mask, mw, mh, x, y, W, H, threshold = 128) {
+  const sx = mw === W ? x : Math.min(mw - 1, Math.floor((x * mw) / W));
+  const sy = mh === H ? y : Math.min(mh - 1, Math.floor((y * mh) / H));
+  return mask[sy * mw + sx] >= threshold;
+}
+
+export function evaluateIso3dFanoutQa({
+  renderRgb,
+  preOverlayRgb = null,
+  qaMask = null,
+  refRgb = null,
+  style = null,
+  limits = {},
+  overlayApplied = true,
+} = {}) {
+  if (!renderRgb || !renderRgb.data) throw new Error("iso3d-fanout-qa: renderRgb required");
+  const L = { ...ISO3D_FANOUT_QA_LIMITS, ...limits };
+  const failures = [];
+  const { width: W, height: H } = renderRgb;
+
+  // --- Geometry: edge/contour overlap against qa_mask.png ---
+  let geometry = { ok: true, skipped: true };
+  const ch = qaChannels(qaMask);
+  if (ch) {
+    const mw = qaMask.width, mh = qaMask.height;
+    let buildingCount = 0;
+    for (let p = 0; p < mw * mh; p++) if (ch.building[p] >= 128) buildingCount++;
+    let mask, maskKind;
+    if (buildingCount > 0) {
+      mask = ch.building;
+      maskKind = "building";
+    } else {
+      mask = new Uint8Array(mw * mh);
+      for (let p = 0; p < mw * mh; p++) {
+        if ((ch.roadStroke && ch.roadStroke[p] >= 128) || (ch.waterBoundary && ch.waterBoundary[p] >= 128)) mask[p] = 255;
+      }
+      maskKind = "overlay";
+    }
+    const eo = computeIso3dEdgeOverlap({ renderRgb, mask, maskWidth: mw, maskHeight: mh });
+    const ok = eo.contourPixels === 0 ? true : eo.recall >= L.minGeometryRecall;
+    geometry = {
+      ok,
+      maskKind,
+      contourPixels: eo.contourPixels,
+      coveredPixels: eo.coveredPixels,
+      recall: eo.recall,
+      edgeDistance: eo.edgeDistance,
+      minRecall: L.minGeometryRecall,
+    };
+    if (!ok) failures.push("FANOUT_GEOMETRY");
+  }
+
+  // --- Style: LAB histogram + mean colour distance against *_ref.jpg ---
+  let styleMatch = { ok: true, skipped: true };
+  if (refRgb && refRgb.data) {
+    const rh = labHistogramFromRgb(renderRgb);
+    const fh = labHistogramFromRgb(refRgb);
+    const histDistance = labHistogramDistance(rh, fh);
+    const rs = labStatsFromRgb(renderRgb);
+    const fs = labStatsFromRgb(refRgb);
+    const meanE = meanDelta(rs, fs);
+    const chromaDistance = round(Math.hypot(rs.meanA - fs.meanA, rs.meanB - fs.meanB), 3);
+    const ok = histDistance <= L.maxStyleHistDistance && meanE <= L.maxStyleMeanDeltaE;
+    styleMatch = {
+      ok,
+      histDistance,
+      meanDeltaE: meanE,
+      chromaDistance,
+      maxHistDistance: L.maxStyleHistDistance,
+      maxMeanDeltaE: L.maxStyleMeanDeltaE,
+      renderStats: rs,
+      refStats: fs,
+    };
+    if (!ok) failures.push("FANOUT_STYLE");
+  }
+
+  // --- Seam: LAB mean/std of the seam ring around the overlay strokes ---
+  // The pixels adjacent to the re-composited vector strokes must keep the same
+  // LAB mean/std before and after the overlay (no bleed across the composite
+  // seam) inside the same style column. The stroke shift itself is recorded as
+  // a diagnostic (strokeMeanDelta) without failing the seam check.
+  let seam = { ok: true, skipped: true };
+  if (ch && preOverlayRgb && preOverlayRgb.data && overlayApplied && preOverlayRgb.width === W && preOverlayRgb.height === H) {
+    const mw = qaMask.width, mh = qaMask.height;
+    const strokeMask = new Uint8Array(W * H);
+    let strokeCount = 0;
+    for (let y = 0; y < H; y++) {
+      for (let x = 0; x < W; x++) {
+        const road = ch.roadStroke ? sampleBinary(ch.roadStroke, mw, mh, x, y, W, H) : false;
+        const water = ch.waterBoundary ? sampleBinary(ch.waterBoundary, mw, mh, x, y, W, H) : false;
+        const building = sampleBinary(ch.building, mw, mh, x, y, W, H);
+        if (!building && (road || water)) { strokeMask[y * W + x] = 1; strokeCount++; }
+      }
+    }
+    if (strokeCount > 0) {
+      const ringMask = new Uint8Array(W * H);
+      const R = 2;
+      let ringCount = 0;
+      for (let y = 0; y < H; y++) {
+        for (let x = 0; x < W; x++) {
+          const p = y * W + x;
+          if (strokeMask[p]) continue;
+          let near = false;
+          for (let dy = -R; dy <= R && !near; dy++) {
+            const yy = y + dy;
+            if (yy < 0 || yy >= H) continue;
+            for (let dx = -R; dx <= R; dx++) {
+              const xx = x + dx;
+              if (xx < 0 || xx >= W) continue;
+              if (strokeMask[yy * W + xx]) { near = true; break; }
+            }
+          }
+          if (near) { ringMask[p] = 1; ringCount++; }
+        }
+      }
+      const statsFor = (rgb, mask) => {
+        let sl = 0, sa = 0, sb = 0, sl2 = 0, sa2 = 0, sb2 = 0, n = 0;
+        const data = rgb.data;
+        for (let p = 0; p < W * H; p++) {
+          if (!mask[p]) continue;
+          const i = p * 3;
+          const [l, a, b] = rgbToLab(data[i], data[i + 1], data[i + 2]);
+          sl += l; sa += a; sb += b; sl2 += l * l; sa2 += a * a; sb2 += b * b; n++;
+        }
+        if (!n) return null;
+        const mL = sl / n, mA = sa / n, mB = sb / n;
+        const std = (s2, m) => Math.sqrt(Math.max(0, s2 / n - m * m));
+        return { meanL: mL, meanA: mA, meanB: mB, stdL: std(sl2, mL), stdA: std(sa2, mA), stdB: std(sb2, mB) };
+      };
+      const ringPre = ringCount > 0 ? statsFor(preOverlayRgb, ringMask) : null;
+      const ringPost = ringCount > 0 ? statsFor(renderRgb, ringMask) : null;
+      const strokePre = statsFor(preOverlayRgb, strokeMask);
+      const strokePost = statsFor(renderRgb, strokeMask);
+      if (ringPre && ringPost) {
+        const deltaMean = round(Math.hypot(ringPost.meanL - ringPre.meanL, ringPost.meanA - ringPre.meanA, ringPost.meanB - ringPre.meanB), 3);
+        const stdRatio = round((ringPost.stdL + 1) / (ringPre.stdL + 1), 3);
+        const strokeMeanDelta = strokePre && strokePost
+          ? round(Math.hypot(strokePost.meanL - strokePre.meanL, strokePost.meanA - strokePre.meanA, strokePost.meanB - strokePre.meanB), 3)
+          : null;
+        const ok = deltaMean <= L.maxSeamMeanDelta && stdRatio >= L.minSeamStdRatio && stdRatio <= L.maxSeamStdRatio;
+        seam = {
+          ok,
+          column: style,
+          strokePixels: strokeCount,
+          ringPixels: ringCount,
+          meanDelta: deltaMean,
+          stdRatio,
+          strokeMeanDelta,
+          maxSeamMeanDelta: L.maxSeamMeanDelta,
+          minSeamStdRatio: L.minSeamStdRatio,
+          maxSeamStdRatio: L.maxSeamStdRatio,
+        };
+        if (!ok) failures.push("FANOUT_SEAM");
+      }
+    }
+  }
+
+  return { style, geometry, styleMatch, seam, ok: failures.length === 0, failures };
+}
+
+/**
+ * Pairwise LAB histogram distance between the style columns of one tile.
+ * Too-close styles flag FAIL_STYLE_COLLAPSE even when geometry IoU is 1.0.
+ */
+export function evaluateIso3dStyleDivergence({
+  renders = [],
+  threshold = ISO3D_FANOUT_QA_LIMITS.minStyleDivergence,
+} = {}) {
+  const entries = (renders || []).filter((r) => r && r.style && r.renderRgb && r.renderRgb.data);
+  const hists = entries.map((r) => ({ style: r.style, hist: labHistogramFromRgb(r.renderRgb) }));
+  const pairs = [];
+  let minDistance = null, minPair = null;
+  for (let i = 0; i < hists.length; i++) {
+    for (let j = i + 1; j < hists.length; j++) {
+      const distance = labHistogramDistance(hists[i].hist, hists[j].hist);
+      const pair = { a: hists[i].style, b: hists[j].style, distance };
+      pairs.push(pair);
+      if (minDistance === null || distance < minDistance) { minDistance = distance; minPair = pair; }
+    }
+  }
+  const ok = entries.length < 2 ? true : minDistance >= threshold;
+  return {
+    ok,
+    threshold,
+    styles: hists.map((h) => h.style),
+    minDistance,
+    minPair,
+    pairs,
+    failures: ok ? [] : ["FAIL_STYLE_COLLAPSE"],
+  };
+}

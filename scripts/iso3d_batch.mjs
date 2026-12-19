@@ -30,6 +30,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
+import { randomUUID } from "node:crypto";
 const require = createRequire(import.meta.url);
 const sharp = require("sharp");
 
@@ -39,6 +41,8 @@ import {
   ISO3D_CLASSES,
   routeIso3dClass,
   buildIso3dPrompt,
+  buildIso3dFanoutPrompt,
+  auditIso3dFanoutPrompt,
   ISO3D_BUILT_MIN_FRAC,
   SPARSE_BUILT_MAX_FRAC,
   describeSparseBuiltAnchor,
@@ -60,7 +64,9 @@ import {
   ISO3D_PAIR_LIGHT_RIGHT_LABEL,
 } from "./lib/iso3d_pairs.mjs";
 import { classRefSuffix } from "./lib/style_class_refs.mjs";
-import { iso3dSwatchName, renderIso3dSwatch } from "./lib/iso3d_swatches.mjs";
+import { decomposeIso3dSourceRgb, classifyIso3dDensityClass, ISO3D_DECOMPOSE_DEFAULTS } from "./lib/iso3d_decompose.mjs";
+import { compositeIso3dVectorOverlayRgb, ISO3D_VECTOR_OVERLAY_DEFAULTS } from "./lib/iso3d_vector_composite.mjs";
+import { evaluateIso3dFanoutQa, evaluateIso3dStyleDivergence, ISO3D_FANOUT_QA_LIMITS } from "./lib/iso3d_fanout_qa.mjs";
 import { applyIso3dPreGrain } from "./lib/iso3d_pregrain.mjs";
 import {
   isDeterministicEligible,
@@ -68,7 +74,6 @@ import {
   renderIso3dDeterministicRgb,
   ISO3D_DETERMINISTIC_DEFAULTS,
 } from "./lib/iso3d_deterministic.mjs";
-import { transferIso3dStyleRgb } from "./lib/iso3d_style_transfer.mjs";
 import {
   ISO3D_PHOTO_DEFAULTS,
   injectIso3dVegetationHintRgb,
@@ -198,24 +203,24 @@ const INFILL_TREES_MAX = parseInt(arg("infill-trees-max", String(ISO3D_INFILL_TR
 if (!Number.isFinite(INFILL_TREES_MAX) || INFILL_TREES_MAX < 1 || INFILL_TREES_MAX > 120) { console.error("bad --infill-trees-max: " + arg("infill-trees-max", "")); process.exit(2); }
 const SEED = parseInt(arg("seed", "42"), 10);
 if (!Number.isFinite(SEED)) { console.error("bad --seed: " + arg("seed", "")); process.exit(2); }
+const VECTOR_OVERLAY = !argv.includes("--no-vector-overlay");
+const OVERLAY_OPACITY = parseFloat(arg("overlay-opacity", String(ISO3D_VECTOR_OVERLAY_DEFAULTS.opacity)));
+if (!Number.isFinite(OVERLAY_OPACITY) || OVERLAY_OPACITY < 0 || OVERLAY_OPACITY > 1) { console.error("bad --overlay-opacity: " + arg("overlay-opacity", "")); process.exit(2); }
 const RETRY_FROM = arg("retry-from", "");
 const REUSE_BASE = arg("base-renders", "") ? path.resolve(arg("base-renders", "")) : "";
 const TWO_STAGE = argv.includes("--two-stage") || !!REUSE_BASE;
-const BASE_STYLE = (arg("base-style", "") || (STYLES.includes("isometric") ? "isometric" : STYLES[0])).toLowerCase();
-if (TWO_STAGE) {
-  if (RETRY_FROM) { console.error("--retry-from cannot be combined with --two-stage/--base-renders"); process.exit(2); }
-  if (!ISO3D_STYLES.includes(BASE_STYLE)) { console.error("unknown base style: " + BASE_STYLE); process.exit(2); }
-  if (!STYLES.includes(BASE_STYLE)) { console.error("base style must be included in --styles: " + BASE_STYLE); process.exit(2); }
-  if (REUSE_BASE && !fs.existsSync(REUSE_BASE)) { console.error("base-renders directory not found: " + REUSE_BASE); process.exit(2); }
-}
+// Deprecated: the 4-stage fan-out pipeline runs every style through its own
+// FLUX call; --two-stage / --base-renders are accepted as no-ops.
+if (TWO_STAGE) console.warn("iso3d-batch: --two-stage/--base-renders are deprecated; fan-out runs one FLUX call per style (structure_map.png + <style>_ref.jpg)");
 if (argv.includes("--help") || argv.includes("-h")) {
-  console.log("usage: node scripts/iso3d_batch.mjs --tiles <z<z>/<x>_<y>.png[::CLASS],...> --out <dir> [--styles all|a,b] [--input-size 1024] [--out-size 1024] [--guidance 1.0] [--seed 42] [--water-composite] [--light-normalize] [--infill-houses [--infill-max 24]] [--infill-trees [--infill-trees-max 48]] [--pre-grain] [--deterministic-sparse [--deterministic-max-built 0.08]] [--dry-run] [--max-calls 25]");
-  console.log("       --deterministic-sparse routes LAND/WATER_STYLE tiles with source built < --deterministic-max-built straight to the deterministic 2.5D vector plate (lib/iso3d_deterministic.mjs) with zero FLUX calls; dense, FOREST and WATER_ONLY tiles stay on the model path.");
-  console.log("       node scripts/iso3d_batch.mjs --retry-from <report.json> --out <dir> [--seed 43] [--water-composite] [--light-normalize] [--dry-run]");
-  console.log("       node scripts/iso3d_batch.mjs --tiles ... --out <dir> --two-stage [--base-style isometric] [--deterministic-sparse --deterministic-max-built 0.30] [--model <cf-model-id>]");
-  console.log("       --two-stage: one canonical FLUX call per tile (base style) and the other styles are derived by geometry-locked style transfer (lib/iso3d_style_transfer.mjs); --per-style-diffusion replaces the 0-call derived path with an explicit FLUX call per style; low-coverage tiles bypass FLUX via --deterministic-sparse. --base-renders <dir> reuses saved base renders (0 paid calls) for the style stage.");
-  console.log("       --geometry-proxy [--proxy-max-built 0.45] [--proxy-min-side 30]: sparse LAND/WATER_STYLE tiles route through a deterministic geometry-proxy pre-pass (lib/iso3d_proxy.mjs). Source footprints are dilated to --proxy-min-side and rasterized into proxy_rgb.png + aligned building_mask.png (QA/fallback layers only, never sent to FLUX); input_image_0 becomes the cue-mode conditioning plate proxy_input.png (flat low-contrast roof tint + thin ridge/eave lines inside the footprint mask, no pre-baked shaded walls), input_image_1 is the per-style palette/swatch card, and every style runs its own FLUX style-workflow call with roof-plane synthesis wording (pitched gable/hip roofs, ridge, eaves, overhangs, material variation). After diffusion, contour/edge overlap, per-box presence and interior roof-detail QA (local variance + edge-orientation diversity) are measured; flat proxy copies with high silhouette recall are re-routed once through the style workflow with building_mask detached and otherwise flagged FAIL_LOW_DETAIL. Omitted footprint boxes are composited from the style proxy patch with LAB mean/std matching, and unprompted hero structures outside the footprint mask are reported. --proxy-mask-input is accepted as a deprecated no-op.");
-  console.log("       --photo pipeline (default on, lib/iso3d_photo.mjs): input_image_0 is enhanced before encoding with material-aware micro-texture, softened dark vector outlines, contact ambient occlusion, a short directional cast shadow, hillshade and road-curb AO; the canonical base render and every derived style get a tone-dependent split-tone grade (cool blue-grey shadows, slightly warm highlights, neutral mid-tones, micro-contrast, soft highlight roll-off, water skipped). --no-photo-plate / --no-photo-grade disable the two stages; --grade-strength 0..1 scales the grade; --detail-refine [--detail-refine-strength 0.5] adds a light final clarity/roll-off pass. On geometry-proxy cue plates the plate enhancement also injects a subtle vegetation hint (muted olive-green ground patches and tree dots along footprint and road margins) for the styles whose priors leave ground bare (default studioghibli,cyberpunk); --proxy-vegetation-all applies the hinted plate to all five styles, --proxy-vegetation-styles a,b selects styles, --no-proxy-vegetation disables it.");
+  console.log("usage: node scripts/iso3d_batch.mjs --tiles <z<z>/<x>_<y>.png[::CLASS],...> --out <dir> [--styles all|a,b] [--input-size 1024] [--out-size 1024] [--guidance 1.0] [--seed 42] [--water-composite] [--light-normalize] [--overlay-opacity 0.55] [--no-vector-overlay] [--deterministic-sparse [--deterministic-max-built 0.08]] [--dry-run] [--max-calls 25]");
+  console.log("       4-stage decoupled fan-out pipeline:");
+  console.log("       Stage 1 (lib/iso3d_decompose.mjs): every tile is decomposed into structure_map.png (soft low-contrast flat ground + thin road centerlines + footprint outlines + pale water/boundary, no dark fills), qa_mask.png (R=building fill, G=road centerline, B=water boundary; QA/composite only, never sent to FLUX) and density.json (SPARSE vs DENSE). Written under <out>/decompose/z<z>/<x>_<y>/.");
+  console.log("       Stage 2: per-style FLUX fan-out: one FLUX.2 Klein 4B call per style, input_image_0 = structure_map.png, input_image_1 = the style's own *_ref.jpg (isometric_ref.jpg, studioghibli_ref.jpg, cyberpunk_ref.jpg, sinosphere_ref.jpg, rainforest_ref.jpg), short style-native fan-out prompt. Every style logs its own inferenceId.");
+  console.log("       Stage 3 (lib/iso3d_vector_composite.mjs): selective post-diffusion vector overlay of only crisp road centerline and water boundary strokes from qa_mask.png at --overlay-opacity (default 0.55); roofs, facades and foliage are left untouched.");
+  console.log("       Stage 4 (lib/iso3d_fanout_qa.mjs): per-cell QA - geometry edge/contour overlap vs qa_mask.png, style LAB histogram/mean distance vs the style *_ref.jpg, seam LAB mean/std of overlay strokes vs surrounding render - plus pairwise inter-style LAB histogram divergence (too-close columns flag FAIL_STYLE_COLLAPSE even when building IoU is 1.0).");
+  console.log("       Legacy flags --two-stage, --base-renders, --geometry-proxy, --infill-houses, --infill-trees, --pre-grain are accepted as deprecated no-ops; --photo-grade/--detail-refine still post-grade the render, --water-composite and --light-normalize still apply post-passes.");
+  console.log("       node scripts/iso3d_batch.mjs --retry-from <report.json> --out <dir> [--seed 43] [--dry-run]");
   console.log("       every produced render also writes a reference pair <out>/pairs/<style>/z<z>/<x>_<y>.png (ORIGINAL SAT | AI RENDER); --light-normalize adds <out>/pairs-light/.");
   process.exit(0);
 }
@@ -230,22 +235,34 @@ for (const s of STYLES) {
   if (!THEMES[s]) { console.error("no THEMES entry/styleRef for: " + s); process.exit(2); }
 }
 
-const swatchCache = new Map();
-// input_image_1 is a generated palette / linework SWATCH CARD, not a scene
-// reference: the 50-call iso3d batch showed the model copies a scene ref's
-// building density and water coverage (a dense ref_land rebuilt a 12%-built
-// tile as a full city; a ref_coast with 46% water painted a bay onto a
-// 7%-water tile). The swatch carries palette and ink weight only
-// (lib/iso3d_swatches.mjs); its kind comes from the routed prompt class and is
-// recorded in every report entry (refName / refKind / refPath).
-async function swatchBuf(style, kind, variant = null) {
-  const key = style + ":" + kind + ":" + (variant || "");
-  if (swatchCache.has(key)) return swatchCache.get(key);
-  const name = iso3dSwatchName(style, kind, variant);
-  const buf = await renderIso3dSwatch(style, kind, variant);
-  const entry = { buf, name, path: "swatch://" + style + "/" + kind + (variant ? "_" + variant : "") };
-  swatchCache.set(key, entry);
+const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = path.resolve(SCRIPT_DIR, "..");
+const styleRefCache = new Map();
+const styleRefRgbCache = new Map();
+// Stage 2 style conditioning: input_image_1 is the style's own master
+// reference image (THEMES[style].styleRef, e.g. cyberpunk_ref.jpg) instead of
+// the generated swatch card; the building/road/water geometry reaches the
+// model only through the Stage 1 structure_map.png (input_image_0).
+function styleRefPathFor(style) {
+  const theme = THEMES[style];
+  if (!theme || !theme.styleRef) throw new Error("no THEMES styleRef for: " + style);
+  return path.join(REPO_ROOT, theme.styleRef);
+}
+async function styleRefBuf(style) {
+  if (styleRefCache.has(style)) return styleRefCache.get(style);
+  const p = styleRefPathFor(style);
+  if (!fs.existsSync(p)) throw new Error("style reference image not found: " + p);
+  const buf = fs.readFileSync(p);
+  const entry = { buf, name: THEMES[style].styleRef, path: p };
+  styleRefCache.set(style, entry);
   return entry;
+}
+async function styleRefRgb(style) {
+  if (styleRefRgbCache.has(style)) return styleRefRgbCache.get(style);
+  const { buf } = await styleRefBuf(style);
+  const rgb = await decodedRgb3Resized(buf, 256);
+  styleRefRgbCache.set(style, rgb);
+  return rgb;
 }
 
 async function callFlux({ prompt, inputBuf, inputName, refBuf, refName, guidance = 1.0, seed = 42 }) {
@@ -277,9 +294,10 @@ async function callFlux({ prompt, inputBuf, inputName, refBuf, refName, guidance
       if (ct.includes("application/json")) {
         const j = await res.json();
         if (!j?.result?.image) throw new Error("No image in CF AI JSON");
-        return Buffer.from(j.result.image, "base64");
+        const inferenceId = res.headers.get("cf-ray") || j?.result?.id || randomUUID();
+        return { buf: Buffer.from(j.result.image, "base64"), inferenceId, status: res.status };
       }
-      return Buffer.from(await res.arrayBuffer());
+      return { buf: Buffer.from(await res.arrayBuffer()), inferenceId: res.headers.get("cf-ray") || randomUUID(), status: res.status };
     }
     const text = await res.text();
     lastErr = `HTTP ${res.status}: ${text.slice(0, 200)}`;
@@ -325,11 +343,9 @@ if (RETRY_FROM) {
   const srcPath = path.resolve(tf);
   if (!fs.existsSync(srcPath)) { console.error("tile not found: " + srcPath); process.exit(2); }
   const tile = { z: Number(m[1]), x: Number(m[2]), y: Number(m[3]), srcPath, forcedClass: forcedClass || null, label: `z${m[1]}/${m[2]}_${m[3]}` };
-  const styleOrder = TWO_STAGE ? [BASE_STYLE, ...STYLES.filter((s) => s !== BASE_STYLE)] : STYLES;
-  for (const style of styleOrder) tasks.push({ tile, style });
+  for (const style of STYLES) tasks.push({ tile, style });
 }
-const perStylePaid = PER_STYLE_DIFFUSION || (GEOMETRY_PROXY && !TWO_STAGE);
-const paidTaskList = TWO_STAGE && !perStylePaid ? tasks.filter((t) => t.style === BASE_STYLE) : tasks;
+const paidTaskList = tasks;
 if (!DRY_RUN && !REUSE_BASE && !DETERMINISTIC_SPARSE && paidTaskList.length > MAX_CALLS) {
   console.error(`refusing ${paidTaskList.length} paid calls (cap ${MAX_CALLS}); raise --max-calls to proceed`);
   process.exit(2);
@@ -341,7 +357,31 @@ if (!DRY_RUN && !REUSE_BASE && !DETERMINISTIC_SPARSE && (!ACCOUNT_ID || !API_TOK
 
 fs.mkdirSync(OUT, { recursive: true });
 const REPORT = path.join(OUT, "report.json");
-let report = { startedAt: new Date().toISOString(), model: MODEL, inputSize: INPUT_SIZE, outSize: OUT_SIZE, guidance: GUIDANCE, seed: SEED, deterministic: DETERMINISTIC_SPARSE ? { enabled: true, maxBuilt: DET_MAX_BUILT } : null, twoStage: TWO_STAGE ? { enabled: true, baseStyle: BASE_STYLE, reuseBaseDir: REUSE_BASE || null, perStyleDiffusion: PER_STYLE_DIFFUSION } : null, proxy: GEOMETRY_PROXY ? { enabled: true, maxBuilt: PROXY_MAX_BUILT, minSideOut: PROXY_MIN_SIDE, maskInput: false, maskDetached: true, styleWorkflow: (TWO_STAGE && !PER_STYLE_DIFFUSION) ? "base-flux+derived-style-transfer" : "per-style-flux", fallback: true, plateMode: "cue", detail: { minBoxShare: ISO3D_PROXY_DEFAULTS.detailMinBoxShare, orientMinBins: ISO3D_PROXY_DEFAULTS.detailOrientMinBins, texMinFrac: ISO3D_PROXY_DEFAULTS.detailTexMinFrac, rerouteRecallMin: ISO3D_PROXY_DEFAULTS.detailRerouteRecallMin, maxReroutes: ISO3D_PROXY_DEFAULTS.detailMaxReroutes } } : null, infill: INFILL_HOUSES || INFILL_TREES ? { maxHouses: INFILL_HOUSES ? INFILL_MAX : 0, maxTrees: INFILL_TREES ? INFILL_TREES_MAX : 0 } : null, retryFrom: RETRY_FROM ? path.resolve(RETRY_FROM) : null, photo: { plate: PHOTO_PLATE ? { enabled: true, grain: true, outlineSoften: true, ao: true, shadow: true, hillshade: true, curbAO: true } : { enabled: false }, proxyVegetation: { enabled: PROXY_VEGETATION, styles: PROXY_VEGETATION_STYLES }, grade: PHOTO_GRADE ? { enabled: true, strength: GRADE_STRENGTH } : { enabled: false }, detailRefine: DETAIL_REFINE ? { enabled: true, strength: DETAIL_REFINE_STRENGTH } : { enabled: false } }, results: [] };
+let report = {
+  startedAt: new Date().toISOString(),
+  model: MODEL,
+  pipeline: "fanout-4stage",
+  inputSize: INPUT_SIZE,
+  outSize: OUT_SIZE,
+  guidance: GUIDANCE,
+  seed: SEED,
+  deterministic: DETERMINISTIC_SPARSE ? { enabled: true, maxBuilt: DET_MAX_BUILT } : null,
+  fanout: {
+    enabled: true,
+    stage1: { structureMap: true, qaMask: true, densityClass: true, densityThreshold: ISO3D_DECOMPOSE_DEFAULTS.sparseMaxBuilt },
+    stage2: { perStyleFlux: true, input0: "structure_map.png", input1: "style_ref", styleRefs: Object.fromEntries(STYLES.map((s) => [s, THEMES[s].styleRef])) },
+    stage3: { vectorOverlay: VECTOR_OVERLAY, opacity: OVERLAY_OPACITY, road: "qa_mask.G", waterBoundary: "qa_mask.B" },
+    stage4: { geometry: true, styleRef: true, seam: true, styleDivergenceThreshold: ISO3D_FANOUT_QA_LIMITS.minStyleDivergence },
+  },
+  twoStage: TWO_STAGE ? { deprecated: true, ignored: true } : null,
+  retryFrom: RETRY_FROM ? path.resolve(RETRY_FROM) : null,
+  photo: {
+    plate: PHOTO_PLATE ? { deprecated: true, ignoredInput: true } : { enabled: false },
+    grade: PHOTO_GRADE ? { enabled: true, strength: GRADE_STRENGTH } : { enabled: false },
+    detailRefine: DETAIL_REFINE ? { enabled: true, strength: DETAIL_REFINE_STRENGTH } : { enabled: false },
+  },
+  results: [],
+};
 if (fs.existsSync(REPORT)) {
   try {
     const prev = JSON.parse(fs.readFileSync(REPORT, "utf8"));
@@ -597,7 +637,54 @@ async function decodedRgb3Resized(buf, size) {
     .toBuffer({ resolveWithObject: true });
   return { data, width: info.width, height: info.height };
 }
-// Geometry-proxy pre-pass (--geometry-proxy): detect footprints, route sparse
+// Stage 1 (4-stage fan-out): per-tile decomposition cache. Produces the
+// structure_map.png sent to FLUX (input_image_0), the qa_mask.png reserved for
+// Stage 3 overlay / Stage 4 QA, and the SPARSE/DENSE density class.
+const stage1Cache = new Map();
+async function fanoutStage1(si, tile) {
+  if (stage1Cache.has(tile.srcPath)) return stage1Cache.get(tile.srcPath);
+  const srcAtOut = await decodedRgb3Resized(si.srcBuf, INPUT_SIZE);
+  const dec = decomposeIso3dSourceRgb({
+    sourceRgb: srcAtOut,
+    builtMask: si.masks.builtMask,
+    waterMask: si.masks.waterMask,
+    grid: GRID,
+    cls: si.cls,
+    builtFrac: si.a.structureFrac,
+    options: { densityClass: undefined },
+  });
+  const rawAt = { raw: { width: dec.width, height: dec.height, channels: 3 } };
+  const structurePngBuf = await sharp(dec.structureRgb.data, rawAt).png().toBuffer();
+  const structureJpegBuf = await sharp(dec.structureRgb.data, rawAt).jpeg({ quality: 95, chromaSubsampling: "4:4:4" }).toBuffer();
+  const qaMaskPngBuf = await sharp(dec.qaMaskRgb.data, rawAt).png().toBuffer();
+  const dir = path.join(OUT, "decompose", "z" + tile.z, `${tile.x}_${tile.y}`);
+  const structureMapPath = path.join(dir, "structure_map.png");
+  const qaMaskPath = path.join(dir, "qa_mask.png");
+  const densityPath = path.join(dir, "density.json");
+  if (!DRY_RUN) {
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(structureMapPath, structurePngBuf);
+    fs.writeFileSync(qaMaskPath, qaMaskPngBuf);
+    fs.writeFileSync(densityPath, JSON.stringify({ tile: tile.label, sourceClass: si.cls, ...dec.density, stats: dec.stats }, null, 1));
+  }
+  const entry = {
+    ...dec,
+    structurePngBuf,
+    structureJpegBuf,
+    qaMaskPngBuf,
+    artifacts: {
+      structureMap: structureMapPath,
+      qaMask: qaMaskPath,
+      density: densityPath,
+      densityClass: dec.densityClass,
+      saved: !DRY_RUN,
+    },
+  };
+  stage1Cache.set(tile.srcPath, entry);
+  return entry;
+}
+
+// Geometry-proxy pre-pass (--geometry-proxy, deprecated no-op in the fan-out pipeline): detect footprints, route sparse
 // tiles, plan gap-limited polygons and rasterize proxy_rgb / building_mask /
 // the clean conditioning plate. Cached per tile; zero paid calls.
 const proxyCache = new Map();
@@ -790,77 +877,31 @@ for (const task of tasks) {
   const { tile, style } = task;
   const si = await sourceInfo(tile);
   const detEligible = detEligibleFor(si);
-  const px = GEOMETRY_PROXY && !detEligible
-    ? await proxyInfo(si, tile)
-    : { active: false, route: { sparse: false, reason: "disabled-or-deterministic" } };
-  // Under --two-stage, proxy rows follow the same geometry-locked pipeline as
-  // every other row: only the base style runs FLUX (through the proxy cue
-  // plate + proxy QA/reroute) and the other four styles are derived from that
-  // base render with transferIso3dStyleRgb, so all five styles share one block
-  // signature (C1). Without --two-stage (or with --per-style-diffusion) every
-  // style still runs its own FLUX style-workflow call.
-  const proxyStyleDispatch = px.active ? (!TWO_STAGE || PER_STYLE_DIFFUSION) : (TWO_STAGE && PER_STYLE_DIFFUSION);
-  const isDerived = TWO_STAGE && style !== BASE_STYLE && !detEligible && !proxyStyleDispatch;
-  let infill, treeInfill, preGrain, photoPlate, finalInputJpeg;
-  if (isDerived) {
-    // Derived styles inherit the canonical base geometry: no model call, no
-    // infill/pre-grain preprocessing (those only shape the canonical prompt).
-    infill = { ...blankHouseInfill(si, style), derived: true, inheritedFrom: BASE_STYLE };
-    treeInfill = { ...blankTreeInfill(si, style), derived: true, inheritedFrom: BASE_STYLE };
-    preGrain = { applied: false, pixels: 0, fracGrained: 0, meanAbsDelta: 0 };
-    photoPlate = { applied: false, derived: true };
-    finalInputJpeg = si.inputJpeg;
-  } else if (px.active) {
-    // Geometry-proxy rows condition on the proxy plate, so the heuristic
-    // infill stamps / pre-grain texture are skipped; the proxy roofs carry the
-    // geometry anchor instead.
-    infill = { ...blankHouseInfill(si, style), proxy: true };
-    treeInfill = { ...blankTreeInfill(si, style), proxy: true };
-    preGrain = { applied: false, pixels: 0, fracGrained: 0, meanAbsDelta: 0, proxy: true };
-    const proxyVegOn = PROXY_VEGETATION && PROXY_VEGETATION_STYLES.includes(style);
-    photoPlate = (proxyVegOn ? (px.photoPlateVeg || px.photoPlate) : px.photoPlate) || { applied: false };
-    finalInputJpeg = proxyVegOn ? (px.proxyInputJpegVeg || px.proxyInputJpeg) : px.proxyInputJpeg;
-  } else {
-    const inf = await infillInput(si, tile, style);
-    infill = inf.infill;
-    treeInfill = inf.treeInfill;
-    const pg = await preGrainInput(si, inf.inputJpeg, tile);
-    preGrain = pg.preGrain;
-    if (detEligible) {
-      photoPlate = { applied: false, deterministic: true };
-      finalInputJpeg = pg.inputJpeg;
-    } else {
-      const ph = await photoPlateInput(si, tile, style, pg.inputJpeg);
-      photoPlate = ph.photoPlate;
-      finalInputJpeg = ph.inputJpeg;
-    }
-  }
-  const pct = Math.round(si.waterTruth * 100);
-  const promptArgs = {
-    style,
-    promptClass: si.cls,
-    waterFrac: si.waterTruth,
-    forestFrac: si.a.forestFrac,
-    builtFrac: si.a.structureFrac,
-    waterPctLabel: pct > 0 ? pct + "%" : "",
-    bridgesLabel: "no",
-    spatialAnchor: si.sparseAnchor,
-    retryLock: !!RETRY_FROM,
-    proxyGeometry: px.active,
-    proxyFootprintCount: px.active ? px.polygons.length : 0,
-    strict: true,
-  };
-  const built = buildIso3dPrompt(promptArgs);
-  const promptText = built.prompt;
-  const refKind = classRefSuffix(si.cls);
-  const swatchVariant = si.sparseBuilt ? "sparse" : null;
-  // The style pass always conditions input_image_1 on the per-style swatch
-  // card (or class style reference); building_mask.png is QA/fallback only.
+  // Stage 1 runs for every non-deterministic tile; near-empty deterministic
+  // tiles keep the zero-call vector plate bypass.
+  const stage1 = detEligible ? null : await fanoutStage1(si, tile);
+  const infill = { applied: false, fanout: true };
+  const treeInfill = { applied: false, fanout: true };
+  const preGrain = { applied: false, pixels: 0, fracGrained: 0, meanAbsDelta: 0, fanout: true };
+  const photoPlate = { applied: false, fanout: true };
+  const fanoutBuilt = detEligible
+    ? { style, promptClass: si.cls, densityClass: null, hasBuilt: false, hasWater: false, prompt: "", audit: { ok: true, failures: [] }, ok: true }
+    : buildIso3dFanoutPrompt({
+        style,
+        promptClass: si.cls,
+        waterFrac: si.waterTruth,
+        builtFrac: si.a.structureFrac,
+        forestFrac: si.a.forestFrac,
+        densityClass: stage1.density.densityClass,
+        strict: true,
+      });
+  const built = fanoutBuilt;
+  const promptText = fanoutBuilt.prompt;
   const refChoice = {
-    refName: iso3dSwatchName(style, refKind, swatchVariant),
-    refKind,
-    refVariant: swatchVariant,
-    refPath: "swatch://" + style + "/" + refKind + (swatchVariant ? "_" + swatchVariant : ""),
+    refName: THEMES[style].styleRef,
+    refKind: "style_ref",
+    refVariant: null,
+    refPath: styleRefPathFor(style),
   };
   const baseRec = {
     tile: tile.label, z: tile.z, x: tile.x, y: tile.y, srcPath: tile.srcPath, style, guidance: GUIDANCE, seed: SEED,
@@ -879,47 +920,30 @@ for (const task of tasks) {
     preGrain,
     photoPlate,
     deterministicEligible: DETERMINISTIC_SPARSE ? detEligible : null,
-    styleDispatch: proxyStyleDispatch ? "per-style-flux" : (isDerived ? "style-transfer" : "flux"),
-    ...(GEOMETRY_PROXY ? {
-      proxy: {
-        active: px.active,
-        route: px.route,
-        ...(px.active ? {
-          detection: px.detection,
-          plan: px.plan,
-          verify: px.verify,
-          plate: px.plateStats,
-          photoPlate: px.photoPlate,
-          inputMode: "proxy_input.png(cue-plate)+swatch",
-          maskInput: false,
-          maskDetached: true,
-          styleWorkflow: isDerived ? "style-transfer-from-base" : ((TWO_STAGE && !PER_STYLE_DIFFUSION) ? "base-flux" : "per-style-flux"),
-        } : {}),
-      },
-    } : {}),
+    pipeline: "fanout-4stage",
+    styleDispatch: detEligible ? "deterministic" : "flux-fanout",
+    densityClass: stage1 ? stage1.density.densityClass : null,
+    decomposition: stage1 ? stage1.artifacts : null,
     prompt: promptText,
   };
   if (DRY_RUN) {
-    console.log(`[dry] ${tile.label} ${style} class=${si.cls}${tile.forcedClass ? '(forced)' : ''} ref=${refChoice.refName} built=${built.hasBuilt} waterTruth=${si.waterTruth.toFixed(3)} forest=${si.a.forestFrac.toFixed(3)} struct=${si.a.structureFrac.toFixed(3)} infill=${infill.applied ? infill.houses + "houses" : "off"} trees=${treeInfill.applied ? treeInfill.trees + "trees" : "off"} sparse=${si.sparseBuilt ? 1 : 0} grain=${preGrain.applied ? preGrain.pixels : 0} photo=${photoPlate && photoPlate.applied ? 1 : 0} det=${detEligible ? 1 : 0} retryLock=${RETRY_FROM ? 1 : 0} derived=${isDerived ? 1 : 0} proxy=${px.active ? 1 : 0} styleDispatch=${baseRec.styleDispatch}${px.active ? " mask=detached" : ""}`);
-    report.results.push({ ...baseRec, dryRun: true, ...(isDerived ? { derivedFrom: BASE_STYLE } : {}) });
+    console.log(`[dry] ${tile.label} ${style} class=${si.cls}${tile.forcedClass ? "(forced)" : ""} ref=${refChoice.refName} density=${stage1 ? stage1.density.densityClass : "-"} footprints=${stage1 ? stage1.stats.footprintCount : 0} roadCenter=${stage1 ? stage1.stats.roadCenterlinePixels : 0} waterBoundary=${stage1 ? stage1.stats.waterBoundaryPixels : 0} promptLen=${promptText.length} det=${detEligible ? 1 : 0}`);
+    report.results.push({ ...baseRec, dryRun: true });
     continue;
   }
   const t0 = Date.now();
   try {
     let outBuf = null;
     let deterministic = null;
-    let styleTransfer = null;
-    let derivedFrom = null;
-    let baseReused = false;
+    let fluxMeta = null;
     let gateBuiltMask = si.masks.builtMask;
     let gateSourceBuiltFrac = si.a.structureFrac;
     let photoGrade = { applied: false };
     let detailRefine = { applied: false };
-    let transferWaterComposite = null;
+    let vectorOverlay = null;
+    let waterComposite = null;
     if (detEligible) {
       // Near-empty tile: bypass diffusion and render the deterministic 2.5D plate.
-      // Dark olive/green clumps that the flat cover mask calls structure are
-      // tree cover, not buildings: move them out of the gate's built truth.
       const split = classifySourceBuiltBlocks({ rgb: si.rgb, builtMask: si.masks.builtMask, grid: GRID });
       gateBuiltMask = split.builtMask;
       gateSourceBuiltFrac = split.builtBlocks / (GRID * GRID);
@@ -934,172 +958,72 @@ for (const task of tasks) {
       });
       outBuf = await sharp(det.data, { raw: { width: det.width, height: det.height, channels: 3 } }).png().toBuffer();
       deterministic = det.stats;
-    } else if (isDerived) {
-      // Two-stage style run: recolour the canonical base render into this
-      // style with its block geometry signature locked (0 paid calls).
-      const entry = await baseRgbEntry(tile);
-      const trOpts = {
-        baseRgb: entry.rgb,
-        baseStyle: BASE_STYLE,
-        targetStyle: style,
-        grid: GRID,
-        applyGrade: PHOTO_GRADE,
-        gradeStrength: GRADE_STRENGTH,
-      };
-      if (WATER_COMPOSITE) {
-        // Composite water BEFORE the transfer signature repair so the finished
-        // derived render keeps the base's exact block signature (C1) even when
-        // the water pass repaints thin ponds or flattens invented water.
-        trOpts.postProcess = (rgb) => {
-          const comp = compositeIso3dWaterRgb({
-            renderRgb: rgb,
-            sourceRgb: si.rgb,
-            style,
-            grid: GRID,
-            thinWater: si.waterVerified,
-          });
-          transferWaterComposite = { applied: comp.applied, ...comp.stats };
-          return comp.rgb;
-        };
-      }
-      const tr = transferIso3dStyleRgb(trOpts);
-      photoGrade = tr.stats.photoGrade || { applied: false };
-      outBuf = await sharp(
-        Buffer.from(tr.data.buffer, tr.data.byteOffset, tr.data.byteLength),
-        { raw: { width: tr.width, height: tr.height, channels: 3 } }
-      ).png().toBuffer();
-      styleTransfer = tr.stats;
-      derivedFrom = BASE_STYLE;
-    } else if (TWO_STAGE && style === BASE_STYLE && REUSE_BASE) {
-      // Style-stage replay: reuse a saved canonical base render (0 paid calls).
-      const entry = await baseRgbEntry(tile);
-      outBuf = entry.rawBuf;
-      baseReused = true;
     } else {
-      const ref = await swatchBuf(style, refKind, swatchVariant);
-      if (px.active) saveProxyArtifacts(px, tile);
-      console.log(
-        `style-workflow: ${tile.label} style=${style} input=${px.active ? "proxy_input.png" : "source"} ref=${ref.name} mode=flux${px.active ? " mask=detached" : ""}`
-      );
-      outBuf = await callFlux({
+      // Stage 2: per-style FLUX fan-out. input_image_0 = structure_map.png,
+      // input_image_1 = the style's own master reference *_ref.jpg.
+      const ref = await styleRefBuf(style);
+      console.log(`style-fanout: ${tile.label} style=${style} input=structure_map.png ref=${ref.name} promptLen=${promptText.length}`);
+      const callRes = await callFlux({
         prompt: promptText,
-        inputBuf: finalInputJpeg,
-        inputName: tile.label.replace(/\//g, "-") + (px.active ? "-proxy.jpg" : "-iso3d.jpg"),
+        inputBuf: stage1.structureJpegBuf,
+        inputName: tile.label.replace(/\//g, "-") + "-structure.jpg",
         refBuf: ref.buf,
         refName: ref.name,
         guidance: GUIDANCE,
         seed: SEED,
       });
+      outBuf = callRes.buf;
+      fluxMeta = { inferenceId: callRes.inferenceId, model: MODEL, input: "structure_map.png", ref: ref.name };
       calls++;
+      console.log(`style-fanout: ${tile.label} style=${style} inferenceId=${callRes.inferenceId} ref=${ref.name}`);
     }
-    // Geometry-proxy QA + low-detail routing: building_mask.png is read only
-    // here (QA/fallback). A high-recall flat proxy copy is re-routed once
-    // through the style workflow with the mask detached; if it still lacks
-    // interior detail it is reported as FAIL_LOW_DETAIL instead of PASS.
-    let proxyQa = null;
-    if (px.active && !isDerived) {
-      saveProxyArtifacts(px, tile);
-      let qa = await proxyQaFor(outBuf, px, style, { attempts: 0 });
-      outBuf = qa.outBuf;
-      const initialStatus = qa.proxyQa.status;
-      let rerouted = false;
-      let rerouteAttempts = 0;
-      let rerouteError = null;
-      if (qa.route.status === "REROUTE_STYLE_WORKFLOW") {
-        if (calls < MAX_CALLS) {
-          rerouted = true;
-          rerouteAttempts = 1;
-          const retryBuilt = buildIso3dPrompt({ ...promptArgs, proxyGeometry: true, proxyDetailRetry: true });
-          const retryRef = await swatchBuf(style, refKind, swatchVariant);
-          console.log(
-            `style-workflow: ${tile.label} style=${style} input=proxy_input.png ref=${retryRef.name} mode=flux retry=low-detail mask=detached`
-          );
-          try {
-            const retryBuf = await callFlux({
-              prompt: retryBuilt.prompt,
-              inputBuf: finalInputJpeg,
-              inputName: tile.label.replace(/\//g, "-") + "-proxy-retry.jpg",
-              refBuf: retryRef.buf,
-              refName: retryRef.name,
-              guidance: GUIDANCE,
-              seed: SEED,
-            });
-            calls++;
-            qa = await proxyQaFor(retryBuf, px, style, { attempts: 1 });
-            outBuf = qa.outBuf;
-          } catch (e) {
-            rerouteError = String(e.message).slice(0, 200);
-            qa.proxyQa.status = "FAIL_LOW_DETAIL";
-            qa.proxyQa.detailStatus = "FAIL_LOW_DETAIL";
-            qa.proxyQa.detail.status = "FAIL_LOW_DETAIL";
-            qa.proxyQa.routing = { ...qa.proxyQa.routing, status: "FAIL_LOW_DETAIL", reroute: false, reason: "reroute-error:" + rerouteError };
-          }
-        } else {
-          qa.proxyQa.status = "FAIL_LOW_DETAIL";
-          qa.proxyQa.detailStatus = "FAIL_LOW_DETAIL";
-          qa.proxyQa.detail.status = "FAIL_LOW_DETAIL";
-          qa.proxyQa.routing = { ...qa.proxyQa.routing, status: "FAIL_LOW_DETAIL", reroute: false, reason: "max-calls" };
+    if (!detEligible) {
+      if (PHOTO_GRADE) {
+        const rawRgb = await decodedRgb3(outBuf);
+        const gr = gradeIso3dPhotoRgb({ rgb: rawRgb, style, strength: GRADE_STRENGTH });
+        if (gr.applied) {
+          outBuf = await sharp(gr.data, { raw: { width: gr.width, height: gr.height, channels: 3 } }).png().toBuffer();
         }
+        photoGrade = gr.stats;
       }
-      proxyQa = qa.proxyQa;
-      proxyQa.initialStatus = initialStatus;
-      proxyQa.rerouted = rerouted;
-      proxyQa.rerouteAttempts = rerouteAttempts;
-      if (rerouteError) proxyQa.rerouteError = rerouteError;
-      proxyQa.status = qa.proxyQa.status === "PASS" ? "PASS" : "FAIL_LOW_DETAIL";
-      proxyQa.detailStatus = proxyQa.status;
-      proxyQa.detail.status = proxyQa.status;
-    }
-    // Post-pass photo grade on the canonical base render (derived styles are
-    // graded inside transferIso3dStyleRgb above; the cached base stays raw so
-    // derived styles are graded once in their own style). Tone-dependent
-    // split-tone + micro-contrast + soft highlight roll-off; water skipped.
-    if (PHOTO_GRADE && !detEligible && !baseReused && !isDerived) {
-      const rawRgb = await decodedRgb3(outBuf);
-      const gr = gradeIso3dPhotoRgb({ rgb: rawRgb, style, strength: GRADE_STRENGTH });
-      if (gr.applied) {
-        outBuf = await sharp(gr.data, { raw: { width: gr.width, height: gr.height, channels: 3 } }).png().toBuffer();
+      if (DETAIL_REFINE) {
+        const preRefine = await decodedRgb3(outBuf);
+        const rf = refineIso3dDetailRgb({ rgb: preRefine, style, strength: DETAIL_REFINE_STRENGTH });
+        if (rf.applied) {
+          outBuf = await sharp(rf.data, { raw: { width: rf.width, height: rf.height, channels: 3 } }).png().toBuffer();
+        }
+        detailRefine = rf.stats;
       }
-      photoGrade = gr.stats;
-    }
-    // Optional light final detail refinement (--detail-refine): coarse local
-    // clarity + soft roll-off on the graded render, water skipped.
-    if (DETAIL_REFINE && !detEligible && !baseReused) {
-      const preRefine = await decodedRgb3(outBuf);
-      const rf = refineIso3dDetailRgb({ rgb: preRefine, style, strength: DETAIL_REFINE_STRENGTH });
-      if (rf.applied) {
-        outBuf = await sharp(rf.data, { raw: { width: rf.width, height: rf.height, channels: 3 } }).png().toBuffer();
-      }
-      detailRefine = rf.stats;
     }
     let finalBuf = outBuf;
-    let waterComposite = null;
-    if (WATER_COMPOSITE && !isDerived) {
-      // Deterministic water pass: paint the verified source water footprint in
-      // the style tone and flatten invented off-footprint water to local ground
-      // (lib/iso3d_water_composite.mjs). Buildings are untouched.
+    if (WATER_COMPOSITE) {
       const comp = await compositeIso3dWater({ renderBuf: outBuf, sourceBuf: si.srcBuf, style, grid: GRID, thinWater: si.waterVerified });
       if (comp.applied) finalBuf = comp.buf;
       waterComposite = { applied: comp.applied, ...comp.stats };
-    } else if (WATER_COMPOSITE && isDerived) {
-      // Derived rows were water-composited inside transferIso3dStyleRgb before
-      // the signature repair loop; do not composite them a second time.
-      waterComposite = transferWaterComposite || { applied: false };
     }
-    if (TWO_STAGE && style === BASE_STYLE && !detEligible && !baseReused && !baseRenderCache.has(tile.srcPath)) {
-      // Cache the canonical base render AFTER the photo grade (and proxy
-      // fallback) AND its water composite, so every derived style inherits the
-      // exact block signature the saved base render carries (C1).
-      baseRenderCache.set(tile.srcPath, { rawBuf: finalBuf, rgb: await decodedRgb3(finalBuf) });
+    // Stage 3: selective vector re-compositing (road centerlines + water
+    // boundary strokes only; roofs, facades and foliage stay untouched).
+    let preOverlayBuf = null;
+    if (!detEligible && VECTOR_OVERLAY) {
+      preOverlayBuf = finalBuf;
+      const beforeRgb = await decodedRgb3(finalBuf);
+      const ov = compositeIso3dVectorOverlayRgb({
+        renderRgb: beforeRgb,
+        qaMask: stage1.qaMaskRgb,
+        opacity: OVERLAY_OPACITY,
+      });
+      if (ov.applied) {
+        finalBuf = await sharp(ov.data, { raw: { width: ov.width, height: ov.height, channels: 3 } }).png().toBuffer();
+      }
+      vectorOverlay = { applied: ov.applied, ...ov.stats };
+    } else if (!detEligible) {
+      vectorOverlay = { applied: false, reason: "disabled", opacity: OVERLAY_OPACITY };
     }
     const meta = await sharp(finalBuf).metadata();
     const outDir = path.join(OUT, "renders", style, "z" + tile.z);
     fs.mkdirSync(outDir, { recursive: true });
     const outPath = path.join(outDir, `${tile.x}_${tile.y}.png`);
     await sharp(finalBuf).png().toFile(outPath);
-    // CRITICAL: every paid render ships with the ORIGINAL input satellite
-    // tile beside it (lib/iso3d_pairs.mjs) so the delivered output can always
-    // be reviewed against the ground truth it was conditioned on.
     const pairDir = path.join(OUT, "pairs", style, "z" + tile.z);
     fs.mkdirSync(pairDir, { recursive: true });
     const pairPath = path.join(pairDir, `${tile.x}_${tile.y}.png`);
@@ -1121,23 +1045,37 @@ for (const task of tasks) {
       style,
       grid: GRID,
     });
-    // Optional global luminance leveling (lib/iso3d_lightnorm.mjs): a
-    // deterministic exposure pass applied AFTER the gate verdict, so the gate
-    // keeps judging the model output exactly as before while the delivered tile
-    // is pinned to the style median OKLab L. Normalize the RAW model render
-    // first, then re-apply the water composite, so water keeps its canonical
-    // style tone regardless of the exposure gain. The leveled tile is written
-    // as a sibling under <out>/renders-light/ and never replaces the gated
-    // render under <out>/renders/.
+    // Stage 4: per-style QA (geometry vs qa_mask.png, style vs *_ref.jpg, seam).
+    let fanoutQa = null;
+    if (!detEligible) {
+      const pre256 = preOverlayBuf ? await loadIso3dRgb(preOverlayBuf, 256) : null;
+      const ref256 = await styleRefRgb(style);
+      fanoutQa = evaluateIso3dFanoutQa({
+        renderRgb,
+        preOverlayRgb: pre256,
+        qaMask: stage1.qaMaskRgb,
+        refRgb: ref256,
+        style,
+        limits: ISO3D_FANOUT_QA_LIMITS,
+        overlayApplied: !!(vectorOverlay && vectorOverlay.applied),
+      });
+      fanoutQa.styleRef = refChoice.refName;
+      fanoutQa.qaMask = stage1.artifacts.qaMask;
+    }
     let lightNormalize = null;
     let lightPath = null;
     let lightPairPath = null;
     if (LIGHT_NORMALIZE) {
-      const ln = await normalizeIso3dLight({ renderBuf: outBuf, style });
+      const ln = await normalizeIso3dLight({ renderBuf: finalBuf, style });
       let lightBuf = ln.buf;
       if (WATER_COMPOSITE) {
         const compLight = await compositeIso3dWater({ renderBuf: ln.buf, sourceBuf: si.srcBuf, style, grid: GRID, thinWater: si.waterVerified });
         if (compLight.applied) lightBuf = compLight.buf;
+      }
+      if (!detEligible && VECTOR_OVERLAY) {
+        const lightRgb = await decodedRgb3(lightBuf);
+        const ovLight = compositeIso3dVectorOverlayRgb({ renderRgb: lightRgb, qaMask: stage1.qaMaskRgb, opacity: OVERLAY_OPACITY });
+        if (ovLight.applied) lightBuf = await sharp(ovLight.data, { raw: { width: ovLight.width, height: ovLight.height, channels: 3 } }).png().toBuffer();
       }
       const lightDir = path.join(OUT, "renders-light", style, "z" + tile.z);
       fs.mkdirSync(lightDir, { recursive: true });
@@ -1152,18 +1090,14 @@ for (const task of tasks) {
       fs.writeFileSync(lightPairPath, lightPair.buf);
       lightNormalize = ln.stats;
     }
-    let proxyQaForRec = proxyQa;
-    if (px.active && isDerived) {
-      // Derived proxy styles inherit the base render's proxy QA verdict.
-      const baseProxyRec = report.results.find((r) => r.tile === tile.label && r.style === BASE_STYLE && r.ok && r.proxyQa);
-      proxyQaForRec = { ...(baseProxyRec ? baseProxyRec.proxyQa : {}), inheritedFrom: BASE_STYLE };
-    }
     const rec = {
       ...baseRec,
       ok: true,
-      renderMode: deterministic ? "deterministic" : styleTransfer ? "style-transfer" : baseReused ? "base-reuse" : "flux",
+      renderMode: deterministic ? "deterministic" : "flux",
       ...(deterministic ? { deterministic } : {}),
-      ...(styleTransfer ? { derivedFrom, styleTransfer } : {}),
+      ...(fluxMeta ? { flux: fluxMeta } : {}),
+      ...(vectorOverlay ? { vectorOverlay } : {}),
+      ...(fanoutQa ? { fanoutQa } : {}),
       outPath,
       outDims: `${meta.width}x${meta.height}`,
       cellId: tile.label + "|" + style,
@@ -1171,16 +1105,15 @@ for (const task of tasks) {
       waterComposite,
       photoGrade,
       ...(DETAIL_REFINE ? { detailRefine } : {}),
-      ...(px.active ? { proxyQa: proxyQaForRec, ...(px.artifacts ? { proxyArtifacts: px.artifacts } : {}) } : {}),
       gate,
       ...(LIGHT_NORMALIZE ? { lightNormalize, lightPath, lightPairPath } : {}),
       ms: Date.now() - t0,
     };
     report.results.push(rec);
     saveReport();
-    const proxyTag = proxyQa ? ` proxy=${proxyQa.status}${proxyQa.rerouted ? "+rerouted" : ""}` : "";
+    const qaTag = fanoutQa ? ` fanout=${fanoutQa.ok ? "PASS" : "FAIL"} geo=${fanoutQa.geometry.recall ?? "n/a"} style=${fanoutQa.styleMatch.histDistance ?? "n/a"}` : "";
     console.log(
-      `[${report.results.filter((r) => r.ok).length}] ${tile.label} ${style} class=${si.cls} gate=${gate.ok ? "PASS" : "FAIL"}${proxyTag} ${gate.failures.join(";")}`
+      `[${report.results.filter((r) => r.ok).length}] ${tile.label} ${style} class=${si.cls} gate=${gate.ok ? "PASS" : "FAIL"}${qaTag} ${gate.failures.join(";")}`
     );
   } catch (e) {
     report.results.push({ ...baseRec, ok: false, error: String(e.message).slice(0, 300), ms: Date.now() - t0 });
@@ -1188,33 +1121,73 @@ for (const task of tasks) {
     console.log(`FAIL ${tile.label} ${style}: ${String(e.message).slice(0, 160)}`);
   }
 }
-if (!DRY_RUN && GEOMETRY_PROXY && report.proxy) {
-  const qaCells = report.results.filter((r) => r.ok && r.proxyQa);
-  const detailOk = qaCells.filter((r) => r.proxyQa.detail && r.proxyQa.detail.ok).length;
-  const passCount = qaCells.filter((r) => r.proxyQa.status === "PASS").length;
-  const failLowDetail = qaCells.filter((r) => r.proxyQa.status === "FAIL_LOW_DETAIL").length;
-  const rerouted = qaCells.filter((r) => r.proxyQa.rerouted).length;
-  const recallMin = qaCells.length ? Math.min(...qaCells.map((r) => (r.proxyQa.after ? r.proxyQa.after.footprintRecall : r.proxyQa.presence.footprintRecall))) : null;
-  const edgeMin = qaCells.length ? Math.min(...qaCells.map((r) => {
-    const e = r.proxyQa.after && r.proxyQa.after.edgeOverlap ? r.proxyQa.after.edgeOverlap : r.proxyQa.edgeOverlap;
-    return e && typeof e.recall === "number" ? e.recall : null;
-  }).filter((v) => v !== null)) : null;
-  report.proxy.qa = {
-    checkedAt: new Date().toISOString(),
-    cells: qaCells.length,
-    recallMin,
-    edgeMin,
-    detailOk,
-    pass: passCount,
-    failLowDetail,
-    rerouted,
-    statuses: qaCells.map((r) => ({ cellId: r.cellId, style: r.style, status: r.proxyQa.status, initialStatus: r.proxyQa.initialStatus || null, rerouted: !!r.proxyQa.rerouted, detailFraction: r.proxyQa.detail ? r.proxyQa.detail.detailFraction : null })),
-    detailAllOk: qaCells.length > 0 && passCount === qaCells.length && failLowDetail === 0,
-    ok: qaCells.length > 0 && passCount === qaCells.length && failLowDetail === 0,
-  };
-  saveReport();
-  console.log(`iso3d-proxy: cells=${qaCells.length} recallMin=${recallMin} edgeMin=${edgeMin} detailOk=${detailOk}/${qaCells.length} pass=${passCount} FAIL_LOW_DETAIL=${failLowDetail} rerouted=${rerouted}`);
-  for (const r of qaCells) if (r.proxyQa.status !== "PASS") console.log(`  proxy detail FAIL_LOW_DETAIL ${r.cellId}: frac=${r.proxyQa.detail ? r.proxyQa.detail.detailFraction : "n/a"} bins=${r.proxyQa.detail ? r.proxyQa.detail.meanEdgeBins : "n/a"} initial=${r.proxyQa.initialStatus || "n/a"} rerouted=${r.proxyQa.rerouted ? 1 : 0}`);
+// Stage 4 aggregation: per-cell fan-out QA summary + inter-style divergence
+// gate (FAIL_STYLE_COLLAPSE when two style columns are too close in LAB).
+if (!DRY_RUN && report.results.some((r) => r.ok && r.fanoutQa)) {
+  try {
+    const groups = new Map();
+    for (const rec of report.results) {
+      if (!rec || rec.dryRun || !rec.ok || !rec.outPath || !rec.style || !fs.existsSync(rec.outPath)) continue;
+      const key = rec.tile || `z${rec.z}/${rec.x}_${rec.y}`;
+      let g = groups.get(key);
+      if (!g) { g = { tile: key, renders: new Map() }; groups.set(key, g); }
+      g.renders.set(rec.style, rec);
+    }
+    const divergenceTiles = [];
+    for (const g of groups.values()) {
+      const renders = [];
+      for (const rec of g.renders.values()) {
+        const rgb = await loadIso3dRgb(fs.readFileSync(rec.outPath), 256);
+        renders.push({ style: rec.style, renderRgb: rgb });
+      }
+      const dv = evaluateIso3dStyleDivergence({ renders, threshold: ISO3D_FANOUT_QA_LIMITS.minStyleDivergence });
+      divergenceTiles.push({ tile: g.tile, ...dv });
+      if (!dv.ok) {
+        for (const rec of g.renders.values()) {
+          if (!rec.fanoutQa) rec.fanoutQa = { ok: false, failures: [] };
+          rec.fanoutQa.styleCollapse = true;
+          rec.fanoutQa.failures = [...new Set([...(rec.fanoutQa.failures || []), "FAIL_STYLE_COLLAPSE"])];
+          rec.fanoutQa.styleDivergence = { minDistance: dv.minDistance, minPair: dv.minPair, threshold: dv.threshold };
+          rec.fanoutQa.ok = false;
+        }
+      }
+    }
+    const qaCells = report.results.filter((r) => r.ok && r.fanoutQa);
+    const geometryOk = qaCells.filter((r) => r.fanoutQa.geometry && r.fanoutQa.geometry.ok).length;
+    const styleOk = qaCells.filter((r) => r.fanoutQa.styleMatch && r.fanoutQa.styleMatch.ok).length;
+    const seamOk = qaCells.filter((r) => r.fanoutQa.seam && r.fanoutQa.seam.ok).length;
+    const cellOk = qaCells.filter((r) => r.fanoutQa.ok).length;
+    const collapseTiles = divergenceTiles.filter((t) => !t.ok);
+    const minDistance = divergenceTiles.length ? Math.min(...divergenceTiles.map((t) => (t.minDistance == null ? 1 : t.minDistance))) : null;
+    const geomMin = qaCells.length ? Math.min(...qaCells.map((r) => (r.fanoutQa.geometry && typeof r.fanoutQa.geometry.recall === "number" ? r.fanoutQa.geometry.recall : 1))) : null;
+    const histMax = qaCells.length ? Math.max(...qaCells.map((r) => (r.fanoutQa.styleMatch && typeof r.fanoutQa.styleMatch.histDistance === "number" ? r.fanoutQa.styleMatch.histDistance : 0))) : null;
+    report.fanout = report.fanout || {};
+    report.fanout.qa = {
+      checkedAt: new Date().toISOString(),
+      limits: ISO3D_FANOUT_QA_LIMITS,
+      cells: qaCells.length,
+      geometryOk,
+      styleOk,
+      seamOk,
+      cellOk,
+      geometryMinRecall: geomMin,
+      styleHistMax: histMax,
+      styleDivergence: {
+        threshold: ISO3D_FANOUT_QA_LIMITS.minStyleDivergence,
+        ok: collapseTiles.length === 0,
+        minDistance,
+        tiles: divergenceTiles,
+        failures: collapseTiles.map((t) => `${t.tile}:FAIL_STYLE_COLLAPSE`),
+      },
+      styleCollapse: collapseTiles.length > 0,
+      ok: qaCells.length > 0 && geometryOk === qaCells.length && styleOk === qaCells.length && seamOk === qaCells.length && cellOk === qaCells.length && collapseTiles.length === 0,
+    };
+    saveReport();
+    console.log(`iso3d-fanout: cells=${qaCells.length} geometryOk=${geometryOk} styleOk=${styleOk} seamOk=${seamOk} cellOk=${cellOk} styleCollapseTiles=${collapseTiles.length} minDivergence=${minDistance}`);
+    for (const r of qaCells) if (!r.fanoutQa.ok) console.log(`  fanout QA FAIL ${r.cellId}: ${(r.fanoutQa.failures || []).join(";")}`);
+  } catch (e) {
+    console.log("iso3d-fanout: error " + String(e.message).slice(0, 160));
+  }
 }
 saveReport();
 // Cross-style consistency gate: group the finished renders per tile and check
