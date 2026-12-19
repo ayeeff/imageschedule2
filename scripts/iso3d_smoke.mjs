@@ -174,6 +174,10 @@ import {
   ISO3D_FANOUT_SURFACE_DIRECTIVES,
   ISO3D_FANOUT_BIOME_DIRECTIVES,
   ISO3D_FANOUT_PROMPT_MAX_CHARS,
+  ISO3D_GEOMETRY_PASS_PROMPT,
+  ISO3D_GEOMETRY_PASS_PROMPT_MAX_CHARS,
+  auditIso3dGeometryPassPrompt,
+  buildIso3dGeometryPassPrompt,
   auditIso3dFanoutPrompt,
   buildIso3dFanoutPrompt,
 } from "./lib/iso3d_prompts.mjs";
@@ -2113,6 +2117,19 @@ check("biome prompt: all styles stay under the 1400-char cap with a biome direct
 check("biome prompt: URBAN_DENSE adds no biome directive", buildIso3dFanoutPrompt({ style: "cyberpunk", promptClass: "LAND", builtFrac: 0.6, densityClass: "DENSE", route: "STANDARD", biomeTier: "URBAN_DENSE", strict: true }).prompt === buildIso3dFanoutPrompt({ style: "cyberpunk", promptClass: "LAND", builtFrac: 0.6, densityClass: "DENSE", route: "STANDARD", strict: true }).prompt);
 const biomeRefsPresent = ["isometric", "studioghibli", "cyberpunk", "sinosphere", "rainforest"].every((s) => ["URBAN_DENSE", "SUBURBAN_MIXED", "EMPTY_PLAINS_COASTAL"].every((t) => /_ref(_(suburban|empty))?\.jpg$/.test(biomeRefName(s, t))));
 check("biome ref: 5 styles x 3 tiers all resolve to distinct ref names", biomeRefsPresent && new Set(ISO3D_STYLES.flatMap((s) => ISO3D_BIOME_TIERS.map((t) => biomeRefName(s, t)))).size === 15);
+// v15 two-stage geometry pass
+const geoPass = buildIso3dGeometryPassPrompt({ strict: true });
+check("geometry pass: prompt mentions only input_image_0 and passes audit", geoPass.ok === true && geoPass.prompt.includes("input_image_0") && !geoPass.prompt.includes("input_image_1") && geoPass.prompt.length <= ISO3D_GEOMETRY_PASS_PROMPT_MAX_CHARS, geoPass.audit.failures.join(","));
+check("geometry pass: audit rejects input_image_1 references", auditIso3dGeometryPassPrompt({ prompt: ISO3D_GEOMETRY_PASS_PROMPT + " match input_image_1." }).failures.includes("unexpected-input1"));
+check("geometry pass: audit flags hex palette wording", auditIso3dGeometryPassPrompt({ prompt: ISO3D_GEOMETRY_PASS_PROMPT + " use #ff00aa." }).failures.includes("hex-palette-wording"));
+const renderPrompt = buildIso3dFanoutPrompt({ style: "sinosphere", promptClass: "LAND", builtFrac: 0.2, densityClass: "SPARSE", route: "COASTAL_SPARSE", biomeTier: "SUBURBAN_MIXED", geometrySource: "render", strict: true });
+check("two-stage prompt: render source switches input wording and keeps biome directive", renderPrompt.ok === true && renderPrompt.geometrySource === "render" && renderPrompt.prompt.includes("Restyle the rendered 2.5D map in input_image_0") && !renderPrompt.prompt.includes("axonometric map structure plate") && renderPrompt.prompt.includes(ISO3D_FANOUT_BIOME_DIRECTIVES.SUBURBAN_MIXED));
+check("two-stage prompt: structure source stays the default wording", buildIso3dFanoutPrompt({ style: "sinosphere", promptClass: "LAND", builtFrac: 0.2, densityClass: "SPARSE", route: "COASTAL_SPARSE", biomeTier: "SUBURBAN_MIXED", strict: true }).geometrySource === "structure");
+check("two-stage prompt: all styles stay under the 1400-char cap with render source", ISO3D_STYLES.every((s) => {
+  const a = buildIso3dFanoutPrompt({ style: s, promptClass: "LAND", waterFrac: 0.2, builtFrac: 0.04, forestFrac: 0.1, densityClass: "SPARSE", route: "COASTAL_SPARSE", biomeTier: "EMPTY_PLAINS_COASTAL", geometrySource: "render", strict: true });
+  const b = buildIso3dFanoutPrompt({ style: s, promptClass: "LAND", builtFrac: 0.2, forestFrac: 0.2, densityClass: "SPARSE", route: "COASTAL_SPARSE", biomeTier: "SUBURBAN_MIXED", geometrySource: "render", strict: true });
+  return a.ok && b.ok && a.prompt.length <= ISO3D_FANOUT_PROMPT_MAX_CHARS && b.prompt.length <= ISO3D_FANOUT_PROMPT_MAX_CHARS;
+}));
 console.log(fails.length
   ? `iso3d-smoke: ${pass} passed, ${fails.length} failed\n  ${fails.join("\n  ")}`
   : `iso3d-smoke: ${pass} passed, 0 failed`);

@@ -846,6 +846,34 @@ export const ISO3D_FANOUT_BIOME_DIRECTIVES = Object.freeze({
   EMPTY_PLAINS_COASTAL: "input_image_1 shows empty plains/shore: open grass, sand, dirt tracks, ripples, shoreline foam; zero buildings, towers, domes or timber.",
 });
 
+// v15 Stage 1 geometry-only pass (two-stage fan-out): renders the structure
+// plate into a clean neutral architectural base with NO style reference
+// (input_image_0 = structure_map.png only, input_image_1 omitted), so the
+// buildings and open ground exist before any style/biome reference is applied.
+export const ISO3D_GEOMETRY_PASS_PROMPT_MAX_CHARS = 900;
+export const ISO3D_GEOMETRY_PASS_PROMPT =
+  "Render the 2.5D axonometric map structure plate in input_image_0 as a clean untextured architectural base model: extrude every outlined building footprint into a low-rise block with a clear pitched or hip roof, crisp eave lines and short shaded side walls at its exact position and size; keep every road centerline as a plain grey lane and every marked water area as a calm flat water surface; keep all open ground plain and empty between the outlined footprints; do not add any buildings, towers, domes, timber frames, landmarks, trees or vehicle clusters that are not outlined in input_image_0; neutral light-grey and white materials with soft daylight shading, crisp full-bleed isometric map view; no text, no borders, no frame.";
+
+export function auditIso3dGeometryPassPrompt({ prompt = ISO3D_GEOMETRY_PASS_PROMPT, maxChars = ISO3D_GEOMETRY_PASS_PROMPT_MAX_CHARS } = {}) {
+  const failures = [];
+  const text = String(prompt || "");
+  if (!text.trim()) failures.push("empty");
+  if (text.length > maxChars) failures.push("too-long");
+  if (!text.includes("input_image_0")) failures.push("missing-input0");
+  if (text.includes("input_image_1")) failures.push("unexpected-input1");
+  if (/#[0-9a-f]{6}/i.test(text)) failures.push("hex-palette-wording");
+  if (/swatch/i.test(text)) failures.push("swatch-wording");
+  if (/\bGIS\b/i.test(text)) failures.push("gis-wording");
+  if (/photo(graph)?|aerial drone/i.test(text)) failures.push("photo-wording");
+  return { ok: failures.length === 0, failures, length: text.length };
+}
+
+export function buildIso3dGeometryPassPrompt({ strict = true, maxChars = ISO3D_GEOMETRY_PASS_PROMPT_MAX_CHARS } = {}) {
+  const prompt = ISO3D_GEOMETRY_PASS_PROMPT;
+  const audit = auditIso3dGeometryPassPrompt({ prompt, maxChars });
+  if (strict && !audit.ok) throw new Error("iso3d geometry pass prompt audit failed: " + audit.failures.join(", "));
+  return { prompt, audit, ok: audit.ok };
+}
 export function auditIso3dFanoutPrompt({ prompt, style = null, promptClass = "LAND", maxChars = ISO3D_FANOUT_PROMPT_MAX_CHARS } = {}) {
   const failures = [];
   const text = String(prompt || "");
@@ -870,6 +898,7 @@ export function buildIso3dFanoutPrompt({
   densityClass = null,
   route = "STANDARD",
   biomeTier = null,
+  geometrySource = "structure",
   strict = true,
 } = {}) {
   if (!ISO3D_STYLES.includes(style)) throw new Error(`Unknown iso3d style: ${style}`);
@@ -879,21 +908,34 @@ export function buildIso3dFanoutPrompt({
   const tokens = ISO3D_FANOUT_STYLE_TOKENS[style];
   const density = densityClass || (built >= SPARSE_BUILT_MAX_FRAC ? "DENSE" : "SPARSE");
   const coastal = route === "COASTAL_SPARSE";
+  const renderInput = geometrySource === "render";
   const hasWater = cls === "WATER_STYLE" || cls === "WATER_ONLY" || water >= COASTAL_PROMPT_MIN_WATER;
   const D = ISO3D_FANOUT_SURFACE_DIRECTIVES;
   const biomeDirective = biomeTier && ISO3D_FANOUT_BIOME_DIRECTIVES[biomeTier] ? ISO3D_FANOUT_BIOME_DIRECTIVES[biomeTier] : "";
+  const refKind = coastal ? "shoreline, water and vegetation study" : "style reference image";
+  const baseClause = renderInput
+    ? `Restyle the rendered 2.5D map in input_image_0 as ${tokens}, matching the art style, colors, lighting, linework and surface materials of the ${refKind} in input_image_1.`
+    : `Restyle the 2.5D axonometric map structure plate in input_image_0 as ${tokens}, matching the art style, colors, lighting, linework and surface materials of the ${refKind} in input_image_1.`;
+  const keepClause = renderInput
+    ? "Keep every building, roof, road and water shape from input_image_0 in place; add no new buildings."
+    : "Keep every building footprint, road and water shape from input_image_0 in the same position and relative size.";
+  const tileClause = cls === "FOREST"
+    ? "Render the green areas as dense unbroken tree canopy with no buildings."
+    : renderInput
+      ? (coastal
+          ? "Sparse open or coastal tile: keep only buildings already in input_image_0; keep open land open, add no skylines or clusters."
+          : density === "DENSE"
+            ? "This is a dense built tile: keep the existing urban fabric from input_image_0 and refine its roofs and facades without changing layout."
+            : "This is a sparse tile: keep open land open and do not add new building clusters.")
+      : (coastal
+          ? "This is a sparse open or coastal tile: draw buildings only inside the outlined footprints, keep all open land open, and do not add skylines or new building clusters."
+          : density === "DENSE"
+            ? "This is a dense built tile: fill the existing urban fabric with detailed buildings."
+            : "This is a sparse tile: keep open land open and do not add new building clusters.");
   const parts = [
-    coastal
-      ? `Restyle the 2.5D axonometric map structure plate in input_image_0 as ${tokens}, matching the art style, colors, lighting, linework and surface materials of the shoreline, water and vegetation study in input_image_1.`
-      : `Restyle the 2.5D axonometric map structure plate in input_image_0 as ${tokens}, matching the art style, colors, lighting, linework and surface materials of the style reference image in input_image_1.`,
-    "Keep every building footprint, road and water shape from input_image_0 in the same position and relative size.",
-    cls === "FOREST"
-      ? "Render the green areas as dense unbroken tree canopy with no buildings."
-      : coastal
-        ? "This is a sparse open or coastal tile: draw buildings only inside the outlined footprints, keep all open land open, and do not add skylines or new building clusters."
-        : density === "DENSE"
-          ? "This is a dense built tile: fill the existing urban fabric with detailed buildings."
-          : "This is a sparse tile: keep open land open and do not add new building clusters.",
+    baseClause,
+    keepClause,
+    tileClause,
     ...(coastal
       ? [
           hasWater
@@ -909,7 +951,7 @@ export function buildIso3dFanoutPrompt({
   const prompt = parts.filter(Boolean).join(" ");
   const audit = auditIso3dFanoutPrompt({ prompt, style, promptClass: cls, maxChars: ISO3D_FANOUT_PROMPT_MAX_CHARS });
   if (strict && !audit.ok) throw new Error(`iso3d fanout prompt audit failed for ${style}/${cls}: ${audit.failures.join(", ")}`);
-  return { style, promptClass: cls, densityClass: density, route: coastal ? "COASTAL_SPARSE" : "STANDARD", biomeTier: biomeTier || null, hasBuilt: built >= ISO3D_BUILT_MIN_FRAC, hasWater, prompt, audit, ok: audit.ok };
+  return { style, promptClass: cls, densityClass: density, route: coastal ? "COASTAL_SPARSE" : "STANDARD", biomeTier: biomeTier || null, geometrySource: renderInput ? "render" : "structure", hasBuilt: built >= ISO3D_BUILT_MIN_FRAC, hasWater, prompt, audit, ok: audit.ok };
 }
 
 export {

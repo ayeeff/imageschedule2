@@ -42,6 +42,7 @@ import {
   routeIso3dClass,
   buildIso3dPrompt,
   buildIso3dFanoutPrompt,
+  buildIso3dGeometryPassPrompt,
   auditIso3dFanoutPrompt,
   ISO3D_BUILT_MIN_FRAC,
   SPARSE_BUILT_MAX_FRAC,
@@ -214,6 +215,11 @@ const TWO_STAGE = argv.includes("--two-stage") || !!REUSE_BASE;
 // Deprecated: the 4-stage fan-out pipeline runs every style through its own
 // FLUX call; --two-stage / --base-renders are accepted as no-ops.
 if (TWO_STAGE) console.warn("iso3d-batch: --two-stage/--base-renders are deprecated; fan-out runs one FLUX call per style (structure_map.png + <style>_ref.jpg)");
+// v15 two-stage fan-out (--two-stage-pass): Stage 1 geometry-only FLUX pass on
+// structure_map.png with no reference (input_image_1 omitted), then Stage 2
+// restyles that geometry-pass render against the style/biome reference.
+const TWO_STAGE_PASS = argv.includes("--two-stage-pass");
+if (TWO_STAGE_PASS) console.log("iso3d-batch: --two-stage-pass enabled: Stage 1 geometry-only FLUX pass (structure_map.png, no ref) -> Stage 2 style/biome ref restyle (input_image_0 = geometry-pass render, input_image_1 = style/biome ref), 2 paid calls per cell");
 if (argv.includes("--help") || argv.includes("-h")) {
   console.log("usage: node scripts/iso3d_batch.mjs --tiles <z<z>/<x>_<y>.png[::CLASS],...> --out <dir> [--styles all|a,b] [--input-size 1024] [--out-size 1024] [--guidance 1.0] [--seed 42] [--water-composite] [--light-normalize] [--overlay-opacity 0.55] [--no-vector-overlay] [--deterministic-sparse [--deterministic-max-built 0.08]] [--dry-run] [--max-calls 25]");
   console.log("       4-stage decoupled fan-out pipeline:");
@@ -313,14 +319,16 @@ async function refRgbForEntry(entry) {
   return rgb;
 }
 
-async function callFlux({ prompt, inputBuf, inputName, refBuf, refName, guidance = 1.0, seed = 42 }) {
+async function callFlux({ prompt, inputBuf, inputName, refBuf = null, refName = null, guidance = 1.0, seed = 42 }) {
   let lastErr = "";
   for (let attempt = 1; attempt <= 6; attempt++) {
     const form = new FormData();
     form.append("prompt", prompt);
     form.append("input_image_0", new Blob([inputBuf], { type: "image/jpeg" }), inputName);
-    const refMime = /\.png$/i.test(refName) ? "image/png" : "image/jpeg";
-    form.append("input_image_1", new Blob([refBuf], { type: refMime }), refName);
+    if (refBuf && refName) {
+      const refMime = /\.png$/i.test(refName) ? "image/png" : "image/jpeg";
+      form.append("input_image_1", new Blob([refBuf], { type: refMime }), refName);
+    }
     form.append("width", String(OUT_SIZE));
     form.append("height", String(OUT_SIZE));
     form.append("guidance", String(guidance));
@@ -394,8 +402,9 @@ if (RETRY_FROM) {
   for (const style of STYLES) tasks.push({ tile, style });
 }
 const paidTaskList = tasks;
-if (!DRY_RUN && !REUSE_BASE && !DETERMINISTIC_SPARSE && paidTaskList.length > MAX_CALLS) {
-  console.error(`refusing ${paidTaskList.length} paid calls (cap ${MAX_CALLS}); raise --max-calls to proceed`);
+const CALLS_PER_TASK = TWO_STAGE_PASS ? 2 : 1;
+if (!DRY_RUN && !REUSE_BASE && !DETERMINISTIC_SPARSE && paidTaskList.length * CALLS_PER_TASK > MAX_CALLS) {
+  console.error(`refusing ${paidTaskList.length * CALLS_PER_TASK} paid calls (cap ${MAX_CALLS}); raise --max-calls to proceed`);
   process.exit(2);
 }
 if (!DRY_RUN && !REUSE_BASE && !DETERMINISTIC_SPARSE && (!ACCOUNT_ID || !API_TOKEN)) {
@@ -422,6 +431,7 @@ let report = {
     stage4: { geometry: true, styleRef: true, seam: true, unrendered: true, unrenderedLimits: ISO3D_UNRENDERED_LIMITS, styleDivergenceThreshold: ISO3D_FANOUT_QA_LIMITS.minStyleDivergence },
   },
   twoStage: TWO_STAGE ? { deprecated: true, ignored: true } : null,
+  twoStagePass: TWO_STAGE_PASS ? { enabled: true, stage1: "geometry_only (structure_map.png, no ref)", stage2: "style/biome ref restyle over geometry-pass render", callsPerCell: 2 } : null,
   retryFrom: RETRY_FROM ? path.resolve(RETRY_FROM) : null,
   photo: {
     plate: PHOTO_PLATE ? { deprecated: true, ignoredInput: true } : { enabled: false },
@@ -485,7 +495,7 @@ if (!DRY_RUN && !REUSE_BASE && DETERMINISTIC_SPARSE) {
   let paidTasks = 0;
   for (const task of paidTaskList) {
     const si = await sourceInfo(task.tile);
-    if (!detEligibleFor(si)) paidTasks++;
+    if (!detEligibleFor(si)) paidTasks += CALLS_PER_TASK;
   }
   if (paidTasks > MAX_CALLS) {
     console.error(`refusing ${paidTasks} paid calls (cap ${MAX_CALLS}); raise --max-calls to proceed`);
@@ -960,6 +970,7 @@ for (const task of tasks) {
           densityClass: stage1.density.densityClass,
           route,
           biomeTier: biome.tier,
+          geometrySource: TWO_STAGE_PASS ? "render" : "structure",
           strict: true,
         });
     return {
@@ -1006,6 +1017,7 @@ for (const task of tasks) {
       pipeline: "fanout-4stage",
       styleDispatch: detEligible ? "deterministic" : "flux-fanout",
       tileRoute: { ...routeInfo, selected: plan.route },
+      twoStagePass: TWO_STAGE_PASS ? { stage1: "geometry_only", stage2: "style_ref_over_geometry_pass" } : null,
       biomeTier: { tier: biome.tier, reason: biome.reason, builtFrac: biome.builtFrac, waterFrac: biome.waterFrac, thresholds: biome.thresholds },
       densityClass: stage1 ? stage1.density.densityClass : null,
       decomposition: stage1 ? stage1.artifacts : null,
@@ -1014,13 +1026,16 @@ for (const task of tasks) {
   };
   if (DRY_RUN) {
     const rc = plan.refChoice;
-    console.log(`[dry] ${tile.label} ${style} class=${si.cls}${tile.forcedClass ? "(forced)" : ""} route=${plan.route} tier=${biome.tier} ref=${rc.refName} density=${stage1 ? stage1.density.densityClass : "-"} footprints=${stage1 ? stage1.stats.footprintCount : 0} roadCenter=${stage1 ? stage1.stats.roadCenterlinePixels : 0} waterBoundary=${stage1 ? stage1.stats.waterBoundaryPixels : 0} promptLen=${plan.prompt.length} det=${detEligible ? 1 : 0}`);
+    console.log(`[dry] ${tile.label} ${style} class=${si.cls}${tile.forcedClass ? "(forced)" : ""} route=${plan.route} tier=${biome.tier} ref=${rc.refName} passes=${CALLS_PER_TASK} density=${stage1 ? stage1.density.densityClass : "-"} footprints=${stage1 ? stage1.stats.footprintCount : 0} roadCenter=${stage1 ? stage1.stats.roadCenterlinePixels : 0} waterBoundary=${stage1 ? stage1.stats.waterBoundaryPixels : 0} promptLen=${plan.prompt.length} det=${detEligible ? 1 : 0}`);
     report.results.push({ ...makeBaseRec(), dryRun: true });
     continue;
   }
   const t0 = Date.now();
   try {
     // One Stage 2 + post-pass + Stage 3 attempt for a route plan.
+    // Two-stage pass (--two-stage-pass) caches the geometry-only render per
+    // cell so a FAIL_UNRENDERED retry only pays for the style pass again.
+    let geometryPassCache = null;
     const runAttempt = async (attemptPlan) => {
       const a = {
         route: attemptPlan.route,
@@ -1058,19 +1073,49 @@ for (const task of tasks) {
       }
       // Stage 2: per-style FLUX fan-out. input_image_0 = structure_map.png,
       // input_image_1 = the style master reference or its coastal crop.
+      // With --two-stage-pass: Stage 1 = geometry-only FLUX pass on
+      // structure_map.png (no reference), Stage 2 = style/biome ref restyle of
+      // that geometry-pass render (input_image_0 = geometry-pass.jpg).
+      let styleInputBuf = stage1.structureJpegBuf;
+      let styleInputName = tile.label.replace(/\//g, "-") + "-structure.jpg";
+      let geometryPass = null;
+      if (TWO_STAGE_PASS) {
+        if (!geometryPassCache) {
+          const geoPrompt = buildIso3dGeometryPassPrompt({ strict: true });
+          console.log(`geometry-pass: ${tile.label} style=${style} input=structure_map.png ref=none promptLen=${geoPrompt.prompt.length}`);
+          const geoRes = await callFlux({
+            prompt: geoPrompt.prompt,
+            inputBuf: stage1.structureJpegBuf,
+            inputName: tile.label.replace(/\//g, "-") + "-structure.jpg",
+            guidance: GUIDANCE,
+            seed: SEED,
+          });
+          calls++;
+          const geoJpeg = await sharp(geoRes.buf).resize(INPUT_SIZE, INPUT_SIZE, { fit: "fill" }).jpeg({ quality: 95, chromaSubsampling: "4:4:4" }).toBuffer();
+          const geoDir = path.join(OUT, "geometry-pass", style, "z" + tile.z);
+          fs.mkdirSync(geoDir, { recursive: true });
+          const geoPath = path.join(geoDir, `${tile.x}_${tile.y}.png`);
+          await sharp(geoJpeg).png().toFile(geoPath);
+          geometryPassCache = { buf: geoJpeg, inferenceId: geoRes.inferenceId, prompt: geoPrompt.prompt, audit: geoPrompt.audit, path: geoPath };
+          console.log(`geometry-pass: ${tile.label} style=${style} inferenceId=${geoRes.inferenceId} -> ${geoPath}`);
+        }
+        geometryPass = geometryPassCache;
+        styleInputBuf = geometryPass.buf;
+        styleInputName = tile.label.replace(/\//g, "-") + "-geometry-pass.jpg";
+      }
       const ref = attemptPlan.refEntry;
-      console.log(`style-fanout: ${tile.label} style=${style} route=${attemptPlan.route} input=structure_map.png ref=${ref.name} promptLen=${attemptPlan.prompt.length}`);
+      console.log(`style-fanout: ${tile.label} style=${style} route=${attemptPlan.route} input=${TWO_STAGE_PASS ? "geometry-pass" : "structure_map.png"} ref=${ref.name} promptLen=${attemptPlan.prompt.length}`);
       const callRes = await callFlux({
         prompt: attemptPlan.prompt,
-        inputBuf: stage1.structureJpegBuf,
-        inputName: tile.label.replace(/\//g, "-") + "-structure.jpg",
+        inputBuf: styleInputBuf,
+        inputName: styleInputName,
         refBuf: ref.buf,
         refName: ref.name,
         guidance: GUIDANCE,
         seed: SEED,
       });
       a.outBuf = callRes.buf;
-      a.fluxMeta = { inferenceId: callRes.inferenceId, model: MODEL, input: "structure_map.png", ref: ref.name, route: attemptPlan.route };
+      a.fluxMeta = { inferenceId: callRes.inferenceId, model: MODEL, input: TWO_STAGE_PASS ? "geometry_pass.png" : "structure_map.png", ref: ref.name, route: attemptPlan.route, ...(geometryPass ? { stage1: { inferenceId: geometryPass.inferenceId, prompt: geometryPass.prompt, audit: geometryPass.audit, path: geometryPass.path } } : {}) };
       calls++;
       console.log(`style-fanout: ${tile.label} style=${style} inferenceId=${callRes.inferenceId} ref=${ref.name}`);
       let outBuf = a.outBuf;
