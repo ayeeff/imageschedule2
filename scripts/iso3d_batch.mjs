@@ -86,6 +86,7 @@ import {
   computeIso3dEdgeOverlap,
   evaluateIso3dProxyPresence,
   evaluateIso3dRoofDetail,
+  routeIso3dProxyDetail,
   applyIso3dProxyFallback,
   detectIso3dHeroStructures,
 } from "./lib/iso3d_proxy.mjs";
@@ -149,8 +150,13 @@ const DETERMINISTIC_SPARSE = argv.includes("--deterministic-sparse");
 const DET_MAX_BUILT = parseFloat(arg("deterministic-max-built", String(ISO3D_DETERMINISTIC_DEFAULTS.maxBuilt)));
 if (!Number.isFinite(DET_MAX_BUILT) || DET_MAX_BUILT <= 0 || DET_MAX_BUILT > 1) { console.error("bad --deterministic-max-built: " + arg("deterministic-max-built", "")); process.exit(2); }
 const GEOMETRY_PROXY = argv.includes("--geometry-proxy");
-const PROXY_MASK_INPUT = argv.includes("--proxy-mask-input");
-if (PROXY_MASK_INPUT && !GEOMETRY_PROXY) { console.error("--proxy-mask-input requires --geometry-proxy"); process.exit(2); }
+// Legacy flag: building_mask.png is QA/fallback only now. The style workflow
+// always sends proxy_input.png (cue plate) as input_image_0 and the per-style
+// swatch as input_image_1, so --proxy-mask-input is accepted but ignored.
+const PROXY_MASK_INPUT_LEGACY = argv.includes("--proxy-mask-input");
+if (PROXY_MASK_INPUT_LEGACY && !GEOMETRY_PROXY) { console.error("--proxy-mask-input requires --geometry-proxy (legacy flag, ignored for conditioning)"); process.exit(2); }
+if (PROXY_MASK_INPUT_LEGACY) console.warn("iso3d-batch: --proxy-mask-input is deprecated and ignored: building_mask.png stays QA/fallback only (style workflow uses proxy_input.png + style swatch)");
+const PER_STYLE_DIFFUSION = argv.includes("--per-style-diffusion");
 const PROXY_MAX_BUILT = parseFloat(arg("proxy-max-built", String(ISO3D_PROXY_DEFAULTS.maxBuilt)));
 if (!Number.isFinite(PROXY_MAX_BUILT) || PROXY_MAX_BUILT <= 0 || PROXY_MAX_BUILT > 1) { console.error("bad --proxy-max-built: " + arg("proxy-max-built", "")); process.exit(2); }
 const PROXY_MIN_SIDE = parseInt(arg("proxy-min-side", String(ISO3D_PROXY_DEFAULTS.minSideOut)), 10);
@@ -186,8 +192,8 @@ if (argv.includes("--help") || argv.includes("-h")) {
   console.log("       --deterministic-sparse routes LAND/WATER_STYLE tiles with source built < --deterministic-max-built straight to the deterministic 2.5D vector plate (lib/iso3d_deterministic.mjs) with zero FLUX calls; dense, FOREST and WATER_ONLY tiles stay on the model path.");
   console.log("       node scripts/iso3d_batch.mjs --retry-from <report.json> --out <dir> [--seed 43] [--water-composite] [--light-normalize] [--dry-run]");
   console.log("       node scripts/iso3d_batch.mjs --tiles ... --out <dir> --two-stage [--base-style isometric] [--deterministic-sparse --deterministic-max-built 0.30] [--model <cf-model-id>]");
-  console.log("       --two-stage: one canonical FLUX call per tile (base style) and the other styles are derived by geometry-locked style transfer (lib/iso3d_style_transfer.mjs); low-coverage tiles bypass FLUX via --deterministic-sparse. --base-renders <dir> reuses saved base renders (0 paid calls) for the style stage.");
-  console.log("       --geometry-proxy [--proxy-mask-input] [--proxy-max-built 0.45] [--proxy-min-side 30]: sparse LAND/WATER_STYLE tiles route through a deterministic geometry-proxy pre-pass (lib/iso3d_proxy.mjs). Source footprints are dilated to --proxy-min-side and rasterized as beveled roof quads + shadows into <out>/proxy/z<z>/<x>_<y>/proxy_rgb.png with an aligned building_mask.png (QA/fallback layers); input_image_0 becomes the cue-mode conditioning plate proxy_input.png (flat low-contrast roof tint + thin ridge/eave lines inside the footprint mask, no pre-baked shaded walls) and proxy prompts carry roof-plane synthesis wording (pitched gable/hip roofs, ridge, eaves, overhangs, material variation) with a concise layout lock. --proxy-mask-input sends building_mask as input_image_1 instead of the swatch card. After diffusion, contour/edge overlap, per-box presence and interior roof-detail QA (local variance + edge-orientation diversity, flags flat proxy slab copies) are measured, omitted footprint boxes are composited from the style proxy patch with LAB mean/std matching, and unprompted hero structures outside the footprint mask are reported.");
+  console.log("       --two-stage: one canonical FLUX call per tile (base style) and the other styles are derived by geometry-locked style transfer (lib/iso3d_style_transfer.mjs); --per-style-diffusion replaces the 0-call derived path with an explicit FLUX call per style; low-coverage tiles bypass FLUX via --deterministic-sparse. --base-renders <dir> reuses saved base renders (0 paid calls) for the style stage.");
+  console.log("       --geometry-proxy [--proxy-max-built 0.45] [--proxy-min-side 30]: sparse LAND/WATER_STYLE tiles route through a deterministic geometry-proxy pre-pass (lib/iso3d_proxy.mjs). Source footprints are dilated to --proxy-min-side and rasterized into proxy_rgb.png + aligned building_mask.png (QA/fallback layers only, never sent to FLUX); input_image_0 becomes the cue-mode conditioning plate proxy_input.png (flat low-contrast roof tint + thin ridge/eave lines inside the footprint mask, no pre-baked shaded walls), input_image_1 is the per-style palette/swatch card, and every style runs its own FLUX style-workflow call with roof-plane synthesis wording (pitched gable/hip roofs, ridge, eaves, overhangs, material variation). After diffusion, contour/edge overlap, per-box presence and interior roof-detail QA (local variance + edge-orientation diversity) are measured; flat proxy copies with high silhouette recall are re-routed once through the style workflow with building_mask detached and otherwise flagged FAIL_LOW_DETAIL. Omitted footprint boxes are composited from the style proxy patch with LAB mean/std matching, and unprompted hero structures outside the footprint mask are reported. --proxy-mask-input is accepted as a deprecated no-op.");
   console.log("       --photo pipeline (default on, lib/iso3d_photo.mjs): input_image_0 is enhanced before encoding with material-aware micro-texture, softened dark vector outlines, contact ambient occlusion, a short directional cast shadow, hillshade and road-curb AO; the canonical base render and every derived style get a tone-dependent split-tone grade (cool blue-grey shadows, slightly warm highlights, neutral mid-tones, micro-contrast, soft highlight roll-off, water skipped). --no-photo-plate / --no-photo-grade disable the two stages; --grade-strength 0..1 scales the grade; --detail-refine [--detail-refine-strength 0.5] adds a light final clarity/roll-off pass.");
   console.log("       every produced render also writes a reference pair <out>/pairs/<style>/z<z>/<x>_<y>.png (ORIGINAL SAT | AI RENDER); --light-normalize adds <out>/pairs-light/.");
   process.exit(0);
@@ -301,7 +307,8 @@ if (RETRY_FROM) {
   const styleOrder = TWO_STAGE ? [BASE_STYLE, ...STYLES.filter((s) => s !== BASE_STYLE)] : STYLES;
   for (const style of styleOrder) tasks.push({ tile, style });
 }
-const paidTaskList = TWO_STAGE ? tasks.filter((t) => t.style === BASE_STYLE) : tasks;
+const perStylePaid = PER_STYLE_DIFFUSION || GEOMETRY_PROXY;
+const paidTaskList = TWO_STAGE && !perStylePaid ? tasks.filter((t) => t.style === BASE_STYLE) : tasks;
 if (!DRY_RUN && !REUSE_BASE && !DETERMINISTIC_SPARSE && paidTaskList.length > MAX_CALLS) {
   console.error(`refusing ${paidTaskList.length} paid calls (cap ${MAX_CALLS}); raise --max-calls to proceed`);
   process.exit(2);
@@ -313,7 +320,7 @@ if (!DRY_RUN && !REUSE_BASE && !DETERMINISTIC_SPARSE && (!ACCOUNT_ID || !API_TOK
 
 fs.mkdirSync(OUT, { recursive: true });
 const REPORT = path.join(OUT, "report.json");
-let report = { startedAt: new Date().toISOString(), model: MODEL, inputSize: INPUT_SIZE, outSize: OUT_SIZE, guidance: GUIDANCE, seed: SEED, deterministic: DETERMINISTIC_SPARSE ? { enabled: true, maxBuilt: DET_MAX_BUILT } : null, twoStage: TWO_STAGE ? { enabled: true, baseStyle: BASE_STYLE, reuseBaseDir: REUSE_BASE || null } : null, proxy: GEOMETRY_PROXY ? { enabled: true, maxBuilt: PROXY_MAX_BUILT, minSideOut: PROXY_MIN_SIDE, maskInput: PROXY_MASK_INPUT, fallback: true, plateMode: "cue", detail: { minBoxShare: ISO3D_PROXY_DEFAULTS.detailMinBoxShare, orientMinBins: ISO3D_PROXY_DEFAULTS.detailOrientMinBins, texMinFrac: ISO3D_PROXY_DEFAULTS.detailTexMinFrac } } : null, infill: INFILL_HOUSES || INFILL_TREES ? { maxHouses: INFILL_HOUSES ? INFILL_MAX : 0, maxTrees: INFILL_TREES ? INFILL_TREES_MAX : 0 } : null, retryFrom: RETRY_FROM ? path.resolve(RETRY_FROM) : null, photo: { plate: PHOTO_PLATE ? { enabled: true, grain: true, outlineSoften: true, ao: true, shadow: true, hillshade: true, curbAO: true } : { enabled: false }, grade: PHOTO_GRADE ? { enabled: true, strength: GRADE_STRENGTH } : { enabled: false }, detailRefine: DETAIL_REFINE ? { enabled: true, strength: DETAIL_REFINE_STRENGTH } : { enabled: false } }, results: [] };
+let report = { startedAt: new Date().toISOString(), model: MODEL, inputSize: INPUT_SIZE, outSize: OUT_SIZE, guidance: GUIDANCE, seed: SEED, deterministic: DETERMINISTIC_SPARSE ? { enabled: true, maxBuilt: DET_MAX_BUILT } : null, twoStage: TWO_STAGE ? { enabled: true, baseStyle: BASE_STYLE, reuseBaseDir: REUSE_BASE || null, perStyleDiffusion: PER_STYLE_DIFFUSION } : null, proxy: GEOMETRY_PROXY ? { enabled: true, maxBuilt: PROXY_MAX_BUILT, minSideOut: PROXY_MIN_SIDE, maskInput: false, maskDetached: true, styleWorkflow: "per-style-flux", fallback: true, plateMode: "cue", detail: { minBoxShare: ISO3D_PROXY_DEFAULTS.detailMinBoxShare, orientMinBins: ISO3D_PROXY_DEFAULTS.detailOrientMinBins, texMinFrac: ISO3D_PROXY_DEFAULTS.detailTexMinFrac, rerouteRecallMin: ISO3D_PROXY_DEFAULTS.detailRerouteRecallMin, maxReroutes: ISO3D_PROXY_DEFAULTS.detailMaxReroutes } } : null, infill: INFILL_HOUSES || INFILL_TREES ? { maxHouses: INFILL_HOUSES ? INFILL_MAX : 0, maxTrees: INFILL_TREES ? INFILL_TREES_MAX : 0 } : null, retryFrom: RETRY_FROM ? path.resolve(RETRY_FROM) : null, photo: { plate: PHOTO_PLATE ? { enabled: true, grain: true, outlineSoften: true, ao: true, shadow: true, hillshade: true, curbAO: true } : { enabled: false }, grade: PHOTO_GRADE ? { enabled: true, strength: GRADE_STRENGTH } : { enabled: false }, detailRefine: DETAIL_REFINE ? { enabled: true, strength: DETAIL_REFINE_STRENGTH } : { enabled: false } }, results: [] };
 if (fs.existsSync(REPORT)) {
   try {
     const prev = JSON.parse(fs.readFileSync(REPORT, "utf8"));
@@ -675,15 +682,69 @@ function saveProxyArtifacts(px, tile) {
   return px.artifacts;
 }
 
+// Proxy post-generation QA: contour/edge overlap, per-box presence, LAB-matched
+// fallback for omitted boxes, hero structures, and interior roof-detail check.
+// Returns the (possibly fallback-composited) render buffer plus a detail route
+// verdict: PASS, REROUTE_STYLE_WORKFLOW, or FAIL_LOW_DETAIL. building_mask.png
+// is read here for QA/fallback only and is never sent to the style workflow.
+async function proxyQaFor(outBuf, px, style, { attempts = 0 } = {}) {
+  const renderRgb = await decodedRgb3(outBuf);
+  const proxyW = px.proxySize;
+  const edgeOverlap = computeIso3dEdgeOverlap({ renderRgb, mask: px.maskData, maskWidth: proxyW, maskHeight: proxyW });
+  const presence = evaluateIso3dProxyPresence({ renderRgb, polygons: px.polygons, proxyWidth: proxyW, proxyHeight: proxyW, style });
+  const fb = applyIso3dProxyFallback({
+    renderRgb, polygons: px.polygons, proxyWidth: proxyW, proxyHeight: proxyW,
+    presence, style, anchorRgb: renderRgb,
+  });
+  let qaOutBuf = outBuf;
+  let afterRgb = renderRgb;
+  if (fb.applied) {
+    qaOutBuf = await sharp(fb.data, { raw: { width: fb.width, height: fb.height, channels: 3 } }).png().toBuffer();
+    afterRgb = { data: fb.data, width: fb.width, height: fb.height };
+  }
+  const presenceAfter = fb.applied
+    ? evaluateIso3dProxyPresence({ renderRgb: afterRgb, polygons: px.polygons, proxyWidth: proxyW, proxyHeight: proxyW, style })
+    : presence;
+  const edgeOverlapAfter = fb.applied
+    ? computeIso3dEdgeOverlap({ renderRgb: afterRgb, mask: px.maskData, maskWidth: proxyW, maskHeight: proxyW })
+    : edgeOverlap;
+  const hero = detectIso3dHeroStructures({ renderRgb: afterRgb, polygons: px.polygons, proxyWidth: proxyW, proxyHeight: proxyW, style, roadBlockMask: px.roadBlockMask });
+  const detail = evaluateIso3dRoofDetail({ renderRgb: afterRgb, polygons: px.polygons, proxyWidth: proxyW, proxyHeight: proxyW, style });
+  const route = routeIso3dProxyDetail({ detail, recall: presenceAfter.footprintRecall, attempts });
+  const detailStatus = route.status === "REROUTE_STYLE_WORKFLOW"
+    ? "LOW_DETAIL_REROUTE"
+    : (route.status === "PASS" ? "PASS" : "FAIL_LOW_DETAIL");
+  const proxyQa = {
+    status: route.status,
+    detailStatus,
+    routing: route,
+    styleWorkflow: "flux",
+    inputMode: "proxy_input.png(cue-plate)+swatch",
+    maskInput: false,
+    maskDetached: true,
+    presence: { total: presence.total, present: presence.presentCount, omitted: presence.omittedCount, footprintRecall: presence.footprintRecall },
+    edgeOverlap,
+    fallback: fb.stats,
+    after: { footprintRecall: presenceAfter.footprintRecall, omitted: presenceAfter.omittedCount, edgeOverlap: edgeOverlapAfter },
+    hero: { ok: hero.ok, components: hero.heroComponents, blocks: hero.heroBlocks, outsideStructureBlocks: hero.outsideStructureBlocks, ignoredRoadBlocks: hero.ignoredRoadBlocks, boxes: hero.boxes },
+    detail: { ok: detail.ok, status: detailStatus, total: detail.total, boxesWithDetail: detail.boxesWithDetail, detailFraction: detail.detailFraction, meanLocalStd: detail.meanLocalStd, meanTexturedFrac: detail.meanTexturedFrac, meanEdgeBins: detail.meanEdgeBins, meanEdgeEntropy: detail.meanEdgeEntropy, badBoxIndices: detail.badBoxIndices.slice(0, 20) },
+  };
+  return { outBuf: qaOutBuf, proxyQa, route };
+}
+
 let calls = 0;
 for (const task of tasks) {
   const { tile, style } = task;
   const si = await sourceInfo(tile);
   const detEligible = detEligibleFor(si);
-  const isDerived = TWO_STAGE && style !== BASE_STYLE && !detEligible;
   const px = GEOMETRY_PROXY && !detEligible
     ? await proxyInfo(si, tile)
     : { active: false, route: { sparse: false, reason: "disabled-or-deterministic" } };
+  // Proxy rows never take the 0-call derived recolor path: every style runs its
+  // own FLUX style-workflow call. --per-style-diffusion extends that dispatch to
+  // non-proxy rows as well.
+  const proxyStyleDispatch = px.active || (TWO_STAGE && PER_STYLE_DIFFUSION);
+  const isDerived = TWO_STAGE && style !== BASE_STYLE && !detEligible && !proxyStyleDispatch;
   let infill, treeInfill, preGrain, photoPlate, finalInputJpeg;
   if (isDerived) {
     // Derived styles inherit the canonical base geometry: no model call, no
@@ -718,7 +779,7 @@ for (const task of tasks) {
     }
   }
   const pct = Math.round(si.waterTruth * 100);
-  const built = buildIso3dPrompt({
+  const promptArgs = {
     style,
     promptClass: si.cls,
     waterFrac: si.waterTruth,
@@ -729,21 +790,21 @@ for (const task of tasks) {
     spatialAnchor: si.sparseAnchor,
     retryLock: !!RETRY_FROM,
     proxyGeometry: px.active,
-    proxyMaskInput: px.active && PROXY_MASK_INPUT && !isDerived,
+    proxyFootprintCount: px.active ? px.polygons.length : 0,
     strict: true,
-  });
+  };
+  const built = buildIso3dPrompt(promptArgs);
   const promptText = built.prompt;
   const refKind = classRefSuffix(si.cls);
   const swatchVariant = si.sparseBuilt ? "sparse" : null;
-  const proxyMaskRef = px.active && PROXY_MASK_INPUT && !isDerived;
-  const refChoice = proxyMaskRef
-    ? { refName: "building_mask.png", refKind: "mask", refVariant: "proxy", refPath: "proxy://building_mask" }
-    : {
-        refName: iso3dSwatchName(style, refKind, swatchVariant),
-        refKind,
-        refVariant: swatchVariant,
-        refPath: "swatch://" + style + "/" + refKind + (swatchVariant ? "_" + swatchVariant : ""),
-      };
+  // The style pass always conditions input_image_1 on the per-style swatch
+  // card (or class style reference); building_mask.png is QA/fallback only.
+  const refChoice = {
+    refName: iso3dSwatchName(style, refKind, swatchVariant),
+    refKind,
+    refVariant: swatchVariant,
+    refPath: "swatch://" + style + "/" + refKind + (swatchVariant ? "_" + swatchVariant : ""),
+  };
   const baseRec = {
     tile: tile.label, z: tile.z, x: tile.x, y: tile.y, srcPath: tile.srcPath, style, guidance: GUIDANCE, seed: SEED,
     promptClass: si.cls, routedClass: si.routedClass, forcedClass: tile.forcedClass,
@@ -761,6 +822,7 @@ for (const task of tasks) {
     preGrain,
     photoPlate,
     deterministicEligible: DETERMINISTIC_SPARSE ? detEligible : null,
+    styleDispatch: proxyStyleDispatch ? "per-style-flux" : (isDerived ? "style-transfer" : "flux"),
     ...(GEOMETRY_PROXY ? {
       proxy: {
         active: px.active,
@@ -771,14 +833,17 @@ for (const task of tasks) {
           verify: px.verify,
           plate: px.plateStats,
           photoPlate: px.photoPlate,
-          inputMode: PROXY_MASK_INPUT ? "proxy_rgb+building_mask" : "proxy_rgb+swatch",
+          inputMode: "proxy_input.png(cue-plate)+swatch",
+          maskInput: false,
+          maskDetached: true,
+          styleWorkflow: "per-style-flux",
         } : {}),
       },
     } : {}),
     prompt: promptText,
   };
   if (DRY_RUN) {
-    console.log(`[dry] ${tile.label} ${style} class=${si.cls}${tile.forcedClass ? '(forced)' : ''} ref=${refChoice.refName} built=${built.hasBuilt} waterTruth=${si.waterTruth.toFixed(3)} forest=${si.a.forestFrac.toFixed(3)} struct=${si.a.structureFrac.toFixed(3)} infill=${infill.applied ? infill.houses + "houses" : "off"} trees=${treeInfill.applied ? treeInfill.trees + "trees" : "off"} sparse=${si.sparseBuilt ? 1 : 0} grain=${preGrain.applied ? preGrain.pixels : 0} photo=${photoPlate && photoPlate.applied ? 1 : 0} det=${detEligible ? 1 : 0} retryLock=${RETRY_FROM ? 1 : 0} derived=${isDerived ? 1 : 0} proxy=${px.active ? 1 : 0}`);
+    console.log(`[dry] ${tile.label} ${style} class=${si.cls}${tile.forcedClass ? '(forced)' : ''} ref=${refChoice.refName} built=${built.hasBuilt} waterTruth=${si.waterTruth.toFixed(3)} forest=${si.a.forestFrac.toFixed(3)} struct=${si.a.structureFrac.toFixed(3)} infill=${infill.applied ? infill.houses + "houses" : "off"} trees=${treeInfill.applied ? treeInfill.trees + "trees" : "off"} sparse=${si.sparseBuilt ? 1 : 0} grain=${preGrain.applied ? preGrain.pixels : 0} photo=${photoPlate && photoPlate.applied ? 1 : 0} det=${detEligible ? 1 : 0} retryLock=${RETRY_FROM ? 1 : 0} derived=${isDerived ? 1 : 0} proxy=${px.active ? 1 : 0} styleDispatch=${baseRec.styleDispatch}${px.active ? " mask=detached" : ""}`);
     report.results.push({ ...baseRec, dryRun: true, ...(isDerived ? { derivedFrom: BASE_STYLE } : {}) });
     continue;
   }
@@ -836,10 +901,11 @@ for (const task of tasks) {
       outBuf = entry.rawBuf;
       baseReused = true;
     } else {
-      const ref = proxyMaskRef
-        ? { buf: px.maskPngBuf, name: tile.label.replace(/\//g, "-") + "-building-mask.png" }
-        : await swatchBuf(style, refKind, swatchVariant);
+      const ref = await swatchBuf(style, refKind, swatchVariant);
       if (px.active) saveProxyArtifacts(px, tile);
+      console.log(
+        `style-workflow: ${tile.label} style=${style} input=${px.active ? "proxy_input.png" : "source"} ref=${ref.name} mode=flux${px.active ? " mask=detached" : ""}`
+      );
       outBuf = await callFlux({
         prompt: promptText,
         inputBuf: finalInputJpeg,
@@ -851,41 +917,63 @@ for (const task of tasks) {
       });
       calls++;
     }
-    // Geometry-proxy QA fallback: measure contour/edge overlap and per-box
-    // presence against building_mask; composite omitted proxy patches with LAB
-    // mean/std matching; report unprompted hero structures outside the mask.
+    // Geometry-proxy QA + low-detail routing: building_mask.png is read only
+    // here (QA/fallback). A high-recall flat proxy copy is re-routed once
+    // through the style workflow with the mask detached; if it still lacks
+    // interior detail it is reported as FAIL_LOW_DETAIL instead of PASS.
     let proxyQa = null;
     if (px.active) {
       saveProxyArtifacts(px, tile);
-      const renderRgb = await decodedRgb3(outBuf);
-      const proxyW = px.proxySize;
-      const edgeOverlap = computeIso3dEdgeOverlap({ renderRgb, mask: px.maskData, maskWidth: proxyW, maskHeight: proxyW });
-      const presence = evaluateIso3dProxyPresence({ renderRgb, polygons: px.polygons, proxyWidth: proxyW, proxyHeight: proxyW, style });
-      const fb = applyIso3dProxyFallback({
-        renderRgb, polygons: px.polygons, proxyWidth: proxyW, proxyHeight: proxyW,
-        presence, style, anchorRgb: renderRgb,
-      });
-      let afterRgb = renderRgb;
-      if (fb.applied) {
-        outBuf = await sharp(fb.data, { raw: { width: fb.width, height: fb.height, channels: 3 } }).png().toBuffer();
-        afterRgb = { data: fb.data, width: fb.width, height: fb.height };
+      let qa = await proxyQaFor(outBuf, px, style, { attempts: 0 });
+      outBuf = qa.outBuf;
+      const initialStatus = qa.proxyQa.status;
+      let rerouted = false;
+      let rerouteAttempts = 0;
+      let rerouteError = null;
+      if (qa.route.status === "REROUTE_STYLE_WORKFLOW") {
+        if (calls < MAX_CALLS) {
+          rerouted = true;
+          rerouteAttempts = 1;
+          const retryBuilt = buildIso3dPrompt({ ...promptArgs, proxyGeometry: true, proxyDetailRetry: true });
+          const retryRef = await swatchBuf(style, refKind, swatchVariant);
+          console.log(
+            `style-workflow: ${tile.label} style=${style} input=proxy_input.png ref=${retryRef.name} mode=flux retry=low-detail mask=detached`
+          );
+          try {
+            const retryBuf = await callFlux({
+              prompt: retryBuilt.prompt,
+              inputBuf: finalInputJpeg,
+              inputName: tile.label.replace(/\//g, "-") + "-proxy-retry.jpg",
+              refBuf: retryRef.buf,
+              refName: retryRef.name,
+              guidance: GUIDANCE,
+              seed: SEED,
+            });
+            calls++;
+            qa = await proxyQaFor(retryBuf, px, style, { attempts: 1 });
+            outBuf = qa.outBuf;
+          } catch (e) {
+            rerouteError = String(e.message).slice(0, 200);
+            qa.proxyQa.status = "FAIL_LOW_DETAIL";
+            qa.proxyQa.detailStatus = "FAIL_LOW_DETAIL";
+            qa.proxyQa.detail.status = "FAIL_LOW_DETAIL";
+            qa.proxyQa.routing = { ...qa.proxyQa.routing, status: "FAIL_LOW_DETAIL", reroute: false, reason: "reroute-error:" + rerouteError };
+          }
+        } else {
+          qa.proxyQa.status = "FAIL_LOW_DETAIL";
+          qa.proxyQa.detailStatus = "FAIL_LOW_DETAIL";
+          qa.proxyQa.detail.status = "FAIL_LOW_DETAIL";
+          qa.proxyQa.routing = { ...qa.proxyQa.routing, status: "FAIL_LOW_DETAIL", reroute: false, reason: "max-calls" };
+        }
       }
-      const presenceAfter = fb.applied
-        ? evaluateIso3dProxyPresence({ renderRgb: afterRgb, polygons: px.polygons, proxyWidth: proxyW, proxyHeight: proxyW, style })
-        : presence;
-      const edgeOverlapAfter = fb.applied
-        ? computeIso3dEdgeOverlap({ renderRgb: afterRgb, mask: px.maskData, maskWidth: proxyW, maskHeight: proxyW })
-        : edgeOverlap;
-      const hero = detectIso3dHeroStructures({ renderRgb: afterRgb, polygons: px.polygons, proxyWidth: proxyW, proxyHeight: proxyW, style, roadBlockMask: px.roadBlockMask });
-      const detail = evaluateIso3dRoofDetail({ renderRgb: afterRgb, polygons: px.polygons, proxyWidth: proxyW, proxyHeight: proxyW, style });
-      proxyQa = {
-        presence: { total: presence.total, present: presence.presentCount, omitted: presence.omittedCount, footprintRecall: presence.footprintRecall },
-        edgeOverlap,
-        fallback: fb.stats,
-        after: { footprintRecall: presenceAfter.footprintRecall, omitted: presenceAfter.omittedCount, edgeOverlap: edgeOverlapAfter },
-        hero: { ok: hero.ok, components: hero.heroComponents, blocks: hero.heroBlocks, outsideStructureBlocks: hero.outsideStructureBlocks, ignoredRoadBlocks: hero.ignoredRoadBlocks, boxes: hero.boxes },
-        detail: { ok: detail.ok, total: detail.total, boxesWithDetail: detail.boxesWithDetail, detailFraction: detail.detailFraction, meanLocalStd: detail.meanLocalStd, meanTexturedFrac: detail.meanTexturedFrac, meanEdgeBins: detail.meanEdgeBins, meanEdgeEntropy: detail.meanEdgeEntropy, badBoxIndices: detail.badBoxIndices.slice(0, 20) },
-      };
+      proxyQa = qa.proxyQa;
+      proxyQa.initialStatus = initialStatus;
+      proxyQa.rerouted = rerouted;
+      proxyQa.rerouteAttempts = rerouteAttempts;
+      if (rerouteError) proxyQa.rerouteError = rerouteError;
+      proxyQa.status = qa.proxyQa.status === "PASS" ? "PASS" : "FAIL_LOW_DETAIL";
+      proxyQa.detailStatus = proxyQa.status;
+      proxyQa.detail.status = proxyQa.status;
     }
     if (TWO_STAGE && style === BASE_STYLE && !detEligible && !baseReused && !baseRenderCache.has(tile.srcPath)) {
       // Cache the canonical base render (post proxy fallback, pre water
@@ -1004,8 +1092,9 @@ for (const task of tasks) {
     };
     report.results.push(rec);
     saveReport();
+    const proxyTag = proxyQa ? ` proxy=${proxyQa.status}${proxyQa.rerouted ? "+rerouted" : ""}` : "";
     console.log(
-      `[${report.results.filter((r) => r.ok).length}] ${tile.label} ${style} class=${si.cls} gate=${gate.ok ? "PASS" : "FAIL"} ${gate.failures.join(";")}`
+      `[${report.results.filter((r) => r.ok).length}] ${tile.label} ${style} class=${si.cls} gate=${gate.ok ? "PASS" : "FAIL"}${proxyTag} ${gate.failures.join(";")}`
     );
   } catch (e) {
     report.results.push({ ...baseRec, ok: false, error: String(e.message).slice(0, 300), ms: Date.now() - t0 });
@@ -1016,15 +1105,30 @@ for (const task of tasks) {
 if (!DRY_RUN && GEOMETRY_PROXY && report.proxy) {
   const qaCells = report.results.filter((r) => r.ok && r.proxyQa);
   const detailOk = qaCells.filter((r) => r.proxyQa.detail && r.proxyQa.detail.ok).length;
+  const passCount = qaCells.filter((r) => r.proxyQa.status === "PASS").length;
+  const failLowDetail = qaCells.filter((r) => r.proxyQa.status === "FAIL_LOW_DETAIL").length;
+  const rerouted = qaCells.filter((r) => r.proxyQa.rerouted).length;
   const recallMin = qaCells.length ? Math.min(...qaCells.map((r) => (r.proxyQa.after ? r.proxyQa.after.footprintRecall : r.proxyQa.presence.footprintRecall))) : null;
   const edgeMin = qaCells.length ? Math.min(...qaCells.map((r) => {
     const e = r.proxyQa.after && r.proxyQa.after.edgeOverlap ? r.proxyQa.after.edgeOverlap : r.proxyQa.edgeOverlap;
     return e && typeof e.recall === "number" ? e.recall : null;
   }).filter((v) => v !== null)) : null;
-  report.proxy.qa = { checkedAt: new Date().toISOString(), cells: qaCells.length, recallMin, edgeMin, detailOk, detailAllOk: qaCells.length > 0 && detailOk === qaCells.length };
+  report.proxy.qa = {
+    checkedAt: new Date().toISOString(),
+    cells: qaCells.length,
+    recallMin,
+    edgeMin,
+    detailOk,
+    pass: passCount,
+    failLowDetail,
+    rerouted,
+    statuses: qaCells.map((r) => ({ cellId: r.cellId, style: r.style, status: r.proxyQa.status, initialStatus: r.proxyQa.initialStatus || null, rerouted: !!r.proxyQa.rerouted, detailFraction: r.proxyQa.detail ? r.proxyQa.detail.detailFraction : null })),
+    detailAllOk: qaCells.length > 0 && passCount === qaCells.length && failLowDetail === 0,
+    ok: qaCells.length > 0 && passCount === qaCells.length && failLowDetail === 0,
+  };
   saveReport();
-  console.log(`iso3d-proxy: cells=${qaCells.length} recallMin=${recallMin} edgeMin=${edgeMin} detailOk=${detailOk}/${qaCells.length}`);
-  for (const r of qaCells) if (!r.proxyQa.detail || !r.proxyQa.detail.ok) console.log(`  proxy detail FAIL ${r.cellId}: frac=${r.proxyQa.detail ? r.proxyQa.detail.detailFraction : "n/a"} bins=${r.proxyQa.detail ? r.proxyQa.detail.meanEdgeBins : "n/a"}`);
+  console.log(`iso3d-proxy: cells=${qaCells.length} recallMin=${recallMin} edgeMin=${edgeMin} detailOk=${detailOk}/${qaCells.length} pass=${passCount} FAIL_LOW_DETAIL=${failLowDetail} rerouted=${rerouted}`);
+  for (const r of qaCells) if (r.proxyQa.status !== "PASS") console.log(`  proxy detail FAIL_LOW_DETAIL ${r.cellId}: frac=${r.proxyQa.detail ? r.proxyQa.detail.detailFraction : "n/a"} bins=${r.proxyQa.detail ? r.proxyQa.detail.meanEdgeBins : "n/a"} initial=${r.proxyQa.initialStatus || "n/a"} rerouted=${r.proxyQa.rerouted ? 1 : 0}`);
 }
 saveReport();
 // Cross-style consistency gate: group the finished renders per tile and check
@@ -1075,4 +1179,6 @@ if (!DRY_RUN && report.results.some((r) => r.ok && r.outPath)) {
     console.log("iso3d-consistency: error " + String(e.message).slice(0, 160));
   }
 }
+report.calls = calls;
+saveReport();
 console.log(`iso3d-batch: tasks=${tasks.length} calls=${calls} dryRun=${DRY_RUN} report=${REPORT}`);

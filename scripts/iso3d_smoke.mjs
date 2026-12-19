@@ -17,8 +17,8 @@ import {
   sparseGroundLockClause,
   PRESERVE_ONLY_CLAUSE,
   DRY_LAND_CLAUSE,
-  DRY_LAND_MASK_CLAUSE,
   proxyRoofClause,
+  proxyDetailRetryClause,
   BUILT_OBJECT_WORDS,
   EXTRUSION_WORDS,
   FLAT2D_WORDS,
@@ -60,6 +60,7 @@ import {
   COUNT_LOCK_CLAUSES,
   countLockClause,
   ISO3D_PHOTO_STYLE_TOKENS,
+  ISO3D_PROXY_STYLE_TOKENS,
   PHOTOREAL_AERIAL_CLAUSE,
   PHOTOREAL_LAND_MATERIAL_CLAUSE,
   PHOTOREAL_EMPTY_LAND_MATERIAL_CLAUSE,
@@ -121,6 +122,7 @@ import {
   computeIso3dEdgeOverlap,
   evaluateIso3dProxyPresence,
   evaluateIso3dRoofDetail,
+  routeIso3dProxyDetail,
   applyIso3dProxyFallback,
   detectIso3dHeroStructures,
 } from "./lib/iso3d_proxy.mjs";
@@ -1661,19 +1663,34 @@ for (let by = 12; by < 15; by++) for (let bx = 12; bx < 15; bx++) prRoadMask.dat
 const prHeroRoad = detectIso3dHeroStructures({ renderRgb: prHeroRender, polygons: prPlan.polygons, proxyWidth: 256, proxyHeight: 256, style: "isometric", roadBlockMask: prRoadMask });
 check("proxy: hero detector flags off-mask structure clusters", prHero.ok === false && prHero.heroComponents >= 1 && prHero.heroBlocks >= ISO3D_PROXY_DEFAULTS.heroMinBlocks, JSON.stringify(prHero));
 check("proxy: source road blocks are ignored by the hero detector", prHeroRoad.ok === true && prHeroRoad.ignoredRoadBlocks >= 1, JSON.stringify(prHeroRoad));
-// proxy prompt: two aligned inputs description, no bottom-right infill / life clauses
-const prPromptMask = buildIso3dPrompt({ style: "isometric", promptClass: "LAND", builtFrac: 0.332, waterFrac: 0, proxyGeometry: true, proxyMaskInput: true, strict: true });
-const prPromptSwatch = buildIso3dPrompt({ style: "isometric", promptClass: "LAND", builtFrac: 0.332, waterFrac: 0, proxyGeometry: true, proxyMaskInput: false, strict: true });
-check("proxy prompt: mask input describes the aligned building footprint mask without swatch-card claims", prPromptMask.ok === true && prPromptMask.prompt.includes("aligned building footprint mask") && !prPromptMask.prompt.includes("palette and surface swatch card in input_image_1") && !prPromptMask.prompt.includes("Use input_image_1 (palette and surface swatch card)") && prPromptMask.prompt.includes(DRY_LAND_MASK_CLAUSE), prPromptMask.audit.failures.join(","));
-check("proxy prompt: swatch input keeps the swatch card wording", prPromptSwatch.ok === true && prPromptSwatch.prompt.includes("palette and surface swatch card in input_image_1"), prPromptSwatch.audit.failures.join(","));
+// proxy prompt: cue plate (input_image_0) + style swatch (input_image_1), no
+// building-mask wording, no bottom-right infill / life clauses
+const prPromptProxy = buildIso3dPrompt({ style: "isometric", promptClass: "LAND", builtFrac: 0.332, waterFrac: 0, proxyGeometry: true, proxyFootprintCount: 83, strict: true });
+const prPromptRetry = buildIso3dPrompt({ style: "cyberpunk", promptClass: "LAND", builtFrac: 0.332, waterFrac: 0, proxyGeometry: true, proxyDetailRetry: true, strict: true });
+check("proxy prompt: style pass keeps the swatch card wording and never describes a footprint mask", prPromptProxy.ok === true && prPromptProxy.prompt.includes("palette and surface swatch card in input_image_1") && !prPromptProxy.prompt.includes("aligned building footprint mask") && !prPromptProxy.prompt.includes("building footprint mask") && prPromptProxy.prompt.includes(DRY_LAND_CLAUSE) && !prPromptProxy.prompt.includes("Use input_image_1 ONLY as"), prPromptProxy.audit.failures.join(","));
+check("proxy prompt: pins the marked footprint count and bans added towns/clusters", prPromptProxy.prompt.includes("(exactly 83 marked footprints)") && prPromptProxy.prompt.includes("do not add, invent, merge or relocate any extra building, town, village or building cluster") && proxyRoofClause("isometric", { footprintCount: 83 }).includes("(exactly 83 marked footprints)"));
+check("proxy style tokens: layout-neutral while preserving each style palette", ISO3D_STYLES.every((style) => !/\bcity\b|\btown\b/i.test(ISO3D_PROXY_STYLE_TOKENS[style]) && ISO3D_PROXY_STYLE_TOKENS[style].length > 40) && ISO3D_PROXY_STYLE_TOKENS.sinosphere.includes("East Asian palette") && ISO3D_PROXY_STYLE_TOKENS.rainforest.includes("tropical palette") && /\bcity\b/i.test(ISO3D_PHOTO_STYLE_TOKENS.sinosphere) && /\btown\b/i.test(ISO3D_PHOTO_STYLE_TOKENS.rainforest));
+check("proxy prompt: detail retry adds the low-detail re-synthesis clause for every style", ISO3D_STYLES.every((style) => {
+  const r = buildIso3dPrompt({ style, promptClass: "LAND", builtFrac: 0.332, waterFrac: 0, proxyGeometry: true, proxyDetailRetry: true, strict: true });
+  return r.ok && r.prompt.includes(proxyDetailRetryClause(style)) && r.prompt.includes("Replace every flat slab with an articulated pitched gable or hip roof") && r.prompt.includes(proxyRoofClause(style)) && !r.prompt.includes("aligned building footprint mask");
+}), "detail retry clause missing");
 check("proxy prompt: carries roof-plane synthesis wording for every style", ISO3D_STYLES.every((style) => {
-  const r = buildIso3dPrompt({ style, promptClass: "LAND", builtFrac: 0.332, waterFrac: 0, proxyGeometry: true, proxyMaskInput: true, strict: true });
-  const c = proxyRoofClause(style, { maskInput: true });
+  const r = buildIso3dPrompt({ style, promptClass: "LAND", builtFrac: 0.332, waterFrac: 0, proxyGeometry: true, strict: true });
+  const c = proxyRoofClause(style);
   return r.ok && r.prompt.includes(c) && r.prompt.includes("pitched gable or hip roof") && r.prompt.includes("clear ridge line") && r.prompt.includes("sloped roof planes") && r.prompt.includes("eave overhangs") && r.prompt.includes("roof materials") && r.prompt.includes("do not add, invent, merge or relocate any extra building") && !r.prompt.includes("beveled roof quad") && !r.prompt.includes("flat geometry proxy plate") && !r.prompt.includes("bottom-right quadrant");
 }), "roof synthesis clause missing");
-const prPromptW = buildIso3dPrompt({ style: "cyberpunk", promptClass: "WATER_STYLE", builtFrac: 0.332, waterFrac: 0.35, forestFrac: 0, proxyGeometry: true, proxyMaskInput: true, strict: true });
-check("proxy prompt: WATER_STYLE mask input swaps the swatch sentence for the aligned mask and keeps roof synthesis", prPromptW.ok === true && prPromptW.prompt.includes("aligned building footprint mask") && prPromptW.prompt.includes(proxyRoofClause("cyberpunk", { maskInput: true })) && !prPromptW.prompt.includes("(palette and surface swatch card) ONLY for style, sand palette") && prPromptW.prompt.includes("do not widen, shrink, or reshape the water"), prPromptW.audit.failures.join(","));
-check("proxy prompt: suppresses bottom-right infill and life-detail clauses", !prPromptMask.prompt.includes("bottom-right quadrant") && !prPromptMask.prompt.includes("Populate the gray roads with") && !prPromptSwatch.prompt.includes("bottom-right quadrant") && !prPromptSwatch.prompt.includes("Populate the gray roads with"));
+const prPromptW = buildIso3dPrompt({ style: "cyberpunk", promptClass: "WATER_STYLE", builtFrac: 0.332, waterFrac: 0.35, forestFrac: 0, proxyGeometry: true, strict: true });
+check("proxy prompt: WATER_STYLE keeps the swatch sentence and roof synthesis without mask wording", prPromptW.ok === true && prPromptW.prompt.includes("palette and surface swatch card in input_image_1") && prPromptW.prompt.includes("(palette and surface swatch card) ONLY for style, surface palette, lighting and water palette") && prPromptW.prompt.includes(proxyRoofClause("cyberpunk")) && !prPromptW.prompt.includes("aligned building footprint mask") && prPromptW.prompt.includes("do not widen, shrink, or reshape the water"), prPromptW.audit.failures.join(","));
+check("proxy prompt: suppresses bottom-right infill and life-detail clauses", !prPromptProxy.prompt.includes("bottom-right quadrant") && !prPromptProxy.prompt.includes("Populate the gray roads with") && !prPromptRetry.prompt.includes("bottom-right quadrant") && !prPromptRetry.prompt.includes("Populate the gray roads with"));
+// low-detail routing: high recall + flat interior re-routes once; still flat -> FAIL_LOW_DETAIL
+const prRoutePass = routeIso3dProxyDetail({ detail: prDetailArt, recall: 1, attempts: 0 });
+const prRouteReroute = routeIso3dProxyDetail({ detail: prDetailCopy, recall: 1, attempts: 0 });
+const prRouteExhausted = routeIso3dProxyDetail({ detail: prDetailCopy, recall: 1, attempts: 1 });
+const prRouteLowRecall = routeIso3dProxyDetail({ detail: prDetailFlat, recall: 0, attempts: 0 });
+check("proxy QA routing: articulated roofs PASS", prRoutePass.status === "PASS" && prRoutePass.reroute === false && prRoutePass.detailOk === true, JSON.stringify(prRoutePass));
+check("proxy QA routing: flat proxy copy with recall 1.0 re-routes to style workflow", prRouteReroute.status === "REROUTE_STYLE_WORKFLOW" && prRouteReroute.reroute === true && prRouteReroute.detailOk === false && prRouteReroute.detailFraction === 0, JSON.stringify(prRouteReroute));
+check("proxy QA routing: flat copy is flagged FAIL_LOW_DETAIL after reroute or with low recall", prRouteExhausted.status === "FAIL_LOW_DETAIL" && prRouteExhausted.reroute === false && prRouteLowRecall.status === "FAIL_LOW_DETAIL" && prRouteLowRecall.reroute === false, JSON.stringify({ exhausted: prRouteExhausted, lowRecall: prRouteLowRecall }));
+check("proxy QA routing: reroute threshold and max reroutes exported", ISO3D_PROXY_DEFAULTS.detailRerouteRecallMin === 0.9 && ISO3D_PROXY_DEFAULTS.detailMaxReroutes === 1);
 console.log(fails.length
   ? `iso3d-smoke: ${pass} passed, ${fails.length} failed\n  ${fails.join("\n  ")}`
   : `iso3d-smoke: ${pass} passed, 0 failed`);

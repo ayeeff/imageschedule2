@@ -74,6 +74,10 @@ export const ISO3D_PROXY_DEFAULTS = Object.freeze({
   detailOrientBinShare: 0.06,
   detailEntropyMin: 1.2,
   detailMinBoxShare: 0.6,
+  // Low-detail routing: a flat proxy copy with high silhouette recall is sent
+  // back through the style workflow (building_mask detached) instead of PASS.
+  detailRerouteRecallMin: 0.9,
+  detailMaxReroutes: 1,
 });
 
 // Style-neutral proxy palette: every colour is non-black (min channel 36) so a
@@ -1099,6 +1103,45 @@ export function evaluateIso3dRoofDetail({
     badBoxIndices: boxes.filter((b) => !b.ok).map((b) => b.index),
     boxes,
   };
+}
+
+export function routeIso3dProxyDetail({
+  detail,
+  recall = null,
+  attempts = 0,
+  maxReroutes = ISO3D_PROXY_DEFAULTS.detailMaxReroutes,
+  options = {},
+} = {}) {
+  const O = { ...ISO3D_PROXY_DEFAULTS, ...options };
+  const recallVal = recall === null || recall === undefined ? 0 : Number(recall);
+  const safeRecall = Number.isFinite(recallVal) ? recallVal : 0;
+  const attemptCount = Math.max(0, Math.floor(Number(attempts) || 0));
+  const maxR = Number.isFinite(Number(maxReroutes))
+    ? Math.max(0, Math.floor(Number(maxReroutes)))
+    : O.detailMaxReroutes;
+  const detailOk = !!(detail && detail.ok);
+  const base = {
+    detailOk,
+    recall: +safeRecall.toFixed(4),
+    attempts: attemptCount,
+    maxReroutes: maxR,
+    detailFraction: detail && Number.isFinite(detail.detailFraction) ? detail.detailFraction : null,
+  };
+  if (detailOk) {
+    return { ...base, status: "PASS", reroute: false, reason: "detail-ok" };
+  }
+  if (safeRecall >= O.detailRerouteRecallMin && attemptCount < maxR) {
+    return {
+      ...base,
+      status: "REROUTE_STYLE_WORKFLOW",
+      reroute: true,
+      reason: `low-detail-high-recall:${safeRecall.toFixed(3)}`,
+    };
+  }
+  const reason = safeRecall < O.detailRerouteRecallMin
+    ? `low-detail-low-recall:${safeRecall.toFixed(3)}`
+    : "reroutes-exhausted";
+  return { ...base, status: "FAIL_LOW_DETAIL", reroute: false, reason };
 }
 
 function anchorLabStats(anchorRgb, { style = null, grid = ISO3D_PROXY_DEFAULTS.grid } = {}) {

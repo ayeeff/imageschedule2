@@ -275,13 +275,6 @@ export const EXTRUSION_REQUIRED =
 export const DRY_LAND_CLAUSE =
   "Use input_image_1 (palette and surface swatch card) ONLY for dry palette, surface materials and lighting; it is a colour and material swatch with no scene, so NEVER copy or invent layout or geometry from it. Do not paint any water, sea, bay, harbour, river, lake, pond, shoreline, beach, or blue-teal wet patch anywhere on the tile.";
 
-// Proxy-mask variant of DRY_LAND_CLAUSE used when input_image_1 is the aligned
-// building footprint mask instead of the palette swatch (--proxy-mask-input):
-// same water negation (stripped by auditIso3dPrompt before the W5 scan) and no
-// swatch-card claim that would contradict the mask channel.
-export const DRY_LAND_MASK_CLAUSE =
-  "Use input_image_1 ONLY as the aligned building footprint mask for footprint positions and roof count; it carries no colour, material or lighting style. Do not paint any water, sea, bay, harbour, river, lake, pond, shoreline, beach, or blue-teal wet patch anywhere on the tile.";
-
 // Per-style roof material hints for the proxy roof-plane synthesis clause.
 export const PROXY_ROOF_HINTS = Object.freeze({
   isometric: "warm terracotta clay and sandy-beige tile",
@@ -297,10 +290,19 @@ export const PROXY_ROOF_HINTS = Object.freeze({
 // planes, eave overhangs with short cast shadows and varied roof materials,
 // while the no-extra-building constraint stays explicit so sparse rows never
 // re-trigger the invented-subdivision hallucination.
-export function proxyRoofClause(style, { maskInput = false } = {}) {
+export function proxyRoofClause(style, { footprintCount = 0 } = {}) {
   const hint = PROXY_ROOF_HINTS[style] || "varied roof materials and tones";
-  const where = maskInput ? "shown in input_image_1" : "marked on the input plate";
-  return `ROOF SYNTHESIS: render every footprint ${where} as a building with a pitched gable or hip roof — a clear ridge line, two or more visible sloped roof planes meeting at the ridge, crisp eave overhangs with short cast shadows, and varied ${hint} roof materials and tones across neighbouring roofs — with short shaded side walls beneath each roof. Even the smallest footprint must read as a pitched gable roof with a visible central ridge and two sloped roof planes, never a plain flat-topped cube. Keep every footprint at its exact position, size and count, keep the open ground plain between them, and do not add, invent, merge or relocate any extra building.`;
+  const count = Number.isFinite(Number(footprintCount)) && Number(footprintCount) > 0
+    ? ` (exactly ${Math.round(Number(footprintCount))} marked footprints)`
+    : "";
+  return `ROOF SYNTHESIS: render every footprint marked on the input plate as a building with a pitched gable or hip roof — a clear ridge line, two or more visible sloped roof planes meeting at the ridge, crisp eave overhangs with short cast shadows, and varied ${hint} roof materials and tones across neighbouring roofs — with short shaded side walls beneath each roof. Even the smallest footprint must read as a pitched gable roof with a visible central ridge and two sloped roof planes, never a plain flat-topped cube. Keep every footprint at its exact position, size and count${count}, keep the open ground plain between them, and do not add, invent, merge or relocate any extra building, town, village or building cluster.`;
+}
+
+// Low-detail retry clause appended when interior roof-detail QA routes a flat
+// proxy copy back through the style workflow (building_mask detached).
+export function proxyDetailRetryClause(style) {
+  const hint = PROXY_ROOF_HINTS[style] || "varied roof materials and tones";
+  return `DETAIL RETRY: the previous attempt left flat, uniform roof slabs. Replace every flat slab with an articulated pitched gable or hip roof — a clearly visible crisp dark ridge line, separate sloped roof planes with a clearly lit side and a clearly shaded side, crisp dark eave lines, overlapping eave edges with short cast shadows, and visible panel seams, texture and varied ${hint} roof materials and tones. Keep every footprint at its exact position, size and count, keep the open ground plain between them, and add no extra buildings, town, village or building cluster.`;
 }
 
 // Building / tower nouns that may not appear when the tile has no building
@@ -432,6 +434,17 @@ export const ISO3D_SPARSE_STYLE_TOKENS = Object.freeze(
   )
 );
 
+// Proxy-row style tokens: same palette identities as ISO3D_PHOTO_STYLE_TOKENS
+// but layout-neutral (no "East Asian city" / "tropical town" nouns that made
+// independent per-style FLUX calls invent town clusters on sparse rows).
+export const ISO3D_PROXY_STYLE_TOKENS = Object.freeze({
+  isometric: ISO3D_PHOTO_STYLE_TOKENS.isometric,
+  studioghibli: ISO3D_PHOTO_STYLE_TOKENS.studioghibli,
+  cyberpunk: ISO3D_PHOTO_STYLE_TOKENS.cyberpunk,
+  sinosphere: ISO3D_PHOTO_STYLE_TOKENS.sinosphere.replace("photograph of an East Asian city", "photograph with an East Asian palette"),
+  rainforest: ISO3D_PHOTO_STYLE_TOKENS.rainforest.replace("photograph of a tropical town", "photograph with a tropical palette"),
+});
+
 // Target open-water colour per style. Aligned with the palette swatch cards
 // (lib/iso3d_swatches.mjs) and the gate's per-style water envelopes. Cyberpunk
 // uses a brighter cyan-teal (#1c9aa6, hue ~185) so the water tone separates
@@ -503,7 +516,7 @@ export function auditIso3dPrompt({
   const raw = String(prompt || "");
   // The LAND dry-negation clause names water only to forbid it; strip the exact
   // clause before the shared W5 noun scan.
-  const baseScan = promptClass === "LAND" ? raw.replace(DRY_LAND_CLAUSE, " ").replace(DRY_LAND_MASK_CLAUSE, " ") : raw;
+  const baseScan = promptClass === "LAND" ? raw.replace(DRY_LAND_CLAUSE, " ") : raw;
   const base = auditPrompt({ promptClass, prompt: baseScan, bridgesOverWaterVerified });
   const failures = [...base.failures];
   const warnings = [...base.warnings];
@@ -552,7 +565,8 @@ export function buildIso3dPrompt({
   spatialAnchor = "",
   retryLock = false,
   proxyGeometry = false,
-  proxyMaskInput = false,
+  proxyFootprintCount = 0,
+  proxyDetailRetry = false,
   strict = true,
 } = {}) {
   if (!ISO3D_STYLES.includes(style)) throw new Error(`Unknown iso3d style: ${style}`);
@@ -564,11 +578,14 @@ export function buildIso3dPrompt({
   const hasWater = hasVerifiedWater !== null ? !!hasVerifiedWater : water >= COASTAL_PROMPT_MIN_WATER;
   const hasBuilt = built >= ISO3D_BUILT_MIN_FRAC && (cls === "LAND" || cls === "WATER_STYLE");
   const sparseBuilt = hasBuilt && built < SPARSE_BUILT_MAX_FRAC;
-  const tokens = proxyGeometry && proxyMaskInput
-    ? `input_image_1 is the aligned building footprint mask (white polygons = building footprints, black = open ground): use it only to lock footprint positions and roof count, and take the palette, surface materials and lighting style from this prompt (${(sparseBuilt ? ISO3D_SPARSE_STYLE_TOKENS : ISO3D_PHOTO_STYLE_TOKENS)[style]}).`
-    : `Match the palette and surface swatch card in input_image_1 (${(sparseBuilt ? ISO3D_SPARSE_STYLE_TOKENS : ISO3D_PHOTO_STYLE_TOKENS)[style]}).`;
-  const proxyClause = proxyGeometry ? proxyRoofClause(style, { maskInput: proxyMaskInput }) : "";
-  const dryLandClause = proxyGeometry && proxyMaskInput ? DRY_LAND_MASK_CLAUSE : DRY_LAND_CLAUSE;
+  const styleTokenTable = proxyGeometry
+    ? ISO3D_PROXY_STYLE_TOKENS
+    : (sparseBuilt ? ISO3D_SPARSE_STYLE_TOKENS : ISO3D_PHOTO_STYLE_TOKENS);
+  const tokens = `Match the palette and surface swatch card in input_image_1 (${styleTokenTable[style]}).`;
+  const proxyClause = proxyGeometry
+    ? proxyRoofClause(style, { footprintCount: proxyFootprintCount }) + (proxyDetailRetry ? " " + proxyDetailRetryClause(style) : "")
+    : "";
+  const dryLandClause = DRY_LAND_CLAUSE;
   const photoClause = photorealClause({ cls, hasBuilt });
   const anchor = spatialAnchor ? ` ${String(spatialAnchor).trim()}` : "";
   const pct = pctLabel(water, waterPctLabel);
@@ -718,9 +735,7 @@ export function buildIso3dPrompt({
       countLock,
       proxyClause.trim(),
       anchor.trim(),
-      proxyGeometry && proxyMaskInput
-        ? "Use input_image_1 ONLY as the aligned building footprint mask for footprint positions and roof count; it carries no colour or material style and must not be used as a palette or scene source. Keep the water boundary exactly where input_image_0 shows it: do not widen, shrink, or reshape the water; no rocks or tree fringe along the water's edge."
-        : "Use input_image_1 (palette and surface swatch card) ONLY for style, surface palette, lighting and water palette; it is a colour and material swatch with no scene, so NEVER copy or invent layout or geometry from it. Keep the water boundary exactly where input_image_0 shows it: do not widen, shrink, or reshape the water; no rocks or tree fringe along the water's edge.",
+      "Use input_image_1 (palette and surface swatch card) ONLY for style, surface palette, lighting and water palette; it is a colour and material swatch with no scene, so NEVER copy or invent layout or geometry from it. Keep the water boundary exactly where input_image_0 shows it: do not widen, shrink, or reshape the water; no rocks or tree fringe along the water's edge.",
       suffix,
       FULL_BLEED_CLAUSE,
       lifeClause.trim(),
