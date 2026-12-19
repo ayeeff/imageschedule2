@@ -827,7 +827,7 @@ export const ISO3D_FANOUT_STYLE_TOKENS = Object.freeze({
     "lush vertical-forest timber habitat illustration: exposed honey-blonde glulam frames, cantilevered balconies cascading with emerald greenery, timber skybridges, coral-red blossom accents, dense tropical canopy",
 });
 
-export const ISO3D_FANOUT_PROMPT_MAX_CHARS = 1300;
+export const ISO3D_FANOUT_PROMPT_MAX_CHARS = 1400;
 
 // Explicit surface directives for non-built regions on COASTAL_SPARSE tiles
 // (water, open land, and the dry-land guard when the plate has no open water).
@@ -835,6 +835,7 @@ export const ISO3D_FANOUT_SURFACE_DIRECTIVES = Object.freeze({
   water: "deep stylized coastal water with soft ripples, shoreline foam, and consistent reflection matching the style palette",
   openLand: "textured sandy beach, coastal grass scrub, and low seawall/promenade paving; do not erase shoreline water",
   dry: "keep dry open land dry with natural ground texture; do not turn open land into sea, lakes, or canals",
+  texture: "paint visible ground texture (grass tufts, sand grain, paving joints, layered cast shadows) on every open parcel and never leave flat untextured fills",
 });
 
 export function auditIso3dFanoutPrompt({ prompt, style = null, promptClass = "LAND", maxChars = ISO3D_FANOUT_PROMPT_MAX_CHARS } = {}) {
@@ -889,6 +890,7 @@ export function buildIso3dFanoutPrompt({
             ? `Surface materials - water: ${D.water}. Open land: ${D.openLand}.`
             : `Surface materials - open land: ${D.openLand}. ${D.dry}.`,
           hasWater ? "Keep the marked water areas open, calm and free of buildings." : "Keep dry land dry with no painted water.",
+          `${D.texture}.`,
         ]
       : [hasWater ? "Keep the marked water areas open, calm and free of buildings." : "Keep dry land dry with no painted water."]),
     "Crisp full-bleed isometric map art; no text, no borders, no frame.",

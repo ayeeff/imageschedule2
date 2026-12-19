@@ -2032,7 +2032,7 @@ check("fanout prompt: COASTAL_SPARSE route adds surface directives and dry-land 
   const wet = buildIso3dFanoutPrompt({ style: "studioghibli", promptClass: "LAND", waterFrac: 0.2, builtFrac: 0.15, densityClass: "SPARSE", route: "COASTAL_SPARSE", strict: true });
   const std = buildIso3dFanoutPrompt({ style: "isometric", promptClass: "LAND", waterFrac: 0, builtFrac: 0.35, densityClass: "DENSE", route: "STANDARD", strict: true });
   const allCoastal = ISO3D_STYLES.every((s) => { const r = buildIso3dFanoutPrompt({ style: s, promptClass: "LAND", waterFrac: 0.2, builtFrac: 0.2, densityClass: "SPARSE", route: "COASTAL_SPARSE", strict: true }); return r.ok === true && r.route === "COASTAL_SPARSE" && r.prompt.length <= ISO3D_FANOUT_PROMPT_MAX_CHARS; });
-  return dry.ok === true && dry.route === "COASTAL_SPARSE" && dry.prompt.includes(ISO3D_FANOUT_SURFACE_DIRECTIVES.openLand) && dry.prompt.includes(ISO3D_FANOUT_SURFACE_DIRECTIVES.dry) && dry.prompt.includes("shoreline, water and vegetation study") && !dry.prompt.includes(ISO3D_FANOUT_SURFACE_DIRECTIVES.water)
+  return dry.ok === true && dry.route === "COASTAL_SPARSE" && dry.prompt.includes(ISO3D_FANOUT_SURFACE_DIRECTIVES.openLand) && dry.prompt.includes(ISO3D_FANOUT_SURFACE_DIRECTIVES.dry) && dry.prompt.includes(ISO3D_FANOUT_SURFACE_DIRECTIVES.texture) && dry.prompt.includes("shoreline, water and vegetation study") && !dry.prompt.includes(ISO3D_FANOUT_SURFACE_DIRECTIVES.water)
     && wet.ok === true && wet.prompt.includes(ISO3D_FANOUT_SURFACE_DIRECTIVES.water) && wet.prompt.includes(ISO3D_FANOUT_SURFACE_DIRECTIVES.openLand)
     && std.ok === true && std.route === "STANDARD" && !std.prompt.includes("shoreline, water and vegetation study") && allCoastal;
 })(), "coastal surface directives missing");
