@@ -67,6 +67,7 @@ import {
   renderIso3dDeterministicRgb,
   ISO3D_DETERMINISTIC_DEFAULTS,
 } from "./lib/iso3d_deterministic.mjs";
+import { transferIso3dStyleRgb } from "./lib/iso3d_style_transfer.mjs";
 import {
   stampInfillHouses,
   isInfillEligible,
@@ -77,7 +78,7 @@ import {
   ISO3D_INFILL_TREE_DEFAULTS,
 } from "./lib/iso3d_infill.mjs";
 
-const MODEL = "@cf/black-forest-labs/flux-2-klein-4b";
+const DEFAULT_MODEL = "@cf/black-forest-labs/flux-2-klein-4b";
 const GRID = 16;
 
 function loadEnv(file) {
@@ -102,6 +103,8 @@ const arg = (n, d) => {
   const i = argv.indexOf("--" + n);
   return i >= 0 && argv[i + 1] ? argv[i + 1] : d;
 };
+const MODEL = arg("model", process.env.ISO3D_MODEL || DEFAULT_MODEL);
+if (!MODEL) { console.error("bad --model"); process.exit(2); }
 const DRY_RUN = argv.includes("--dry-run");
 const TILES = (arg("tiles", "") || "").split(",").map((s) => s.trim()).filter(Boolean);
 const OUT = path.resolve(arg("out", "scratch/iso3d-e2e"));
@@ -129,10 +132,21 @@ if (!Number.isFinite(INFILL_TREES_MAX) || INFILL_TREES_MAX < 1 || INFILL_TREES_M
 const SEED = parseInt(arg("seed", "42"), 10);
 if (!Number.isFinite(SEED)) { console.error("bad --seed: " + arg("seed", "")); process.exit(2); }
 const RETRY_FROM = arg("retry-from", "");
+const REUSE_BASE = arg("base-renders", "") ? path.resolve(arg("base-renders", "")) : "";
+const TWO_STAGE = argv.includes("--two-stage") || !!REUSE_BASE;
+const BASE_STYLE = (arg("base-style", "") || (STYLES.includes("isometric") ? "isometric" : STYLES[0])).toLowerCase();
+if (TWO_STAGE) {
+  if (RETRY_FROM) { console.error("--retry-from cannot be combined with --two-stage/--base-renders"); process.exit(2); }
+  if (!ISO3D_STYLES.includes(BASE_STYLE)) { console.error("unknown base style: " + BASE_STYLE); process.exit(2); }
+  if (!STYLES.includes(BASE_STYLE)) { console.error("base style must be included in --styles: " + BASE_STYLE); process.exit(2); }
+  if (REUSE_BASE && !fs.existsSync(REUSE_BASE)) { console.error("base-renders directory not found: " + REUSE_BASE); process.exit(2); }
+}
 if (argv.includes("--help") || argv.includes("-h")) {
   console.log("usage: node scripts/iso3d_batch.mjs --tiles <z<z>/<x>_<y>.png[::CLASS],...> --out <dir> [--styles all|a,b] [--input-size 1024] [--out-size 1024] [--guidance 1.0] [--seed 42] [--water-composite] [--light-normalize] [--infill-houses [--infill-max 24]] [--infill-trees [--infill-trees-max 48]] [--pre-grain] [--deterministic-sparse [--deterministic-max-built 0.08]] [--dry-run] [--max-calls 25]");
   console.log("       --deterministic-sparse routes LAND/WATER_STYLE tiles with source built < --deterministic-max-built straight to the deterministic 2.5D vector plate (lib/iso3d_deterministic.mjs) with zero FLUX calls; dense, FOREST and WATER_ONLY tiles stay on the model path.");
   console.log("       node scripts/iso3d_batch.mjs --retry-from <report.json> --out <dir> [--seed 43] [--water-composite] [--light-normalize] [--dry-run]");
+  console.log("       node scripts/iso3d_batch.mjs --tiles ... --out <dir> --two-stage [--base-style isometric] [--deterministic-sparse --deterministic-max-built 0.30] [--model <cf-model-id>]");
+  console.log("       --two-stage: one canonical FLUX call per tile (base style) and the other styles are derived by geometry-locked style transfer (lib/iso3d_style_transfer.mjs); low-coverage tiles bypass FLUX via --deterministic-sparse. --base-renders <dir> reuses saved base renders (0 paid calls) for the style stage.");
   console.log("       every produced render also writes a reference pair <out>/pairs/<style>/z<z>/<x>_<y>.png (ORIGINAL SAT | AI RENDER); --light-normalize adds <out>/pairs-light/.");
   process.exit(0);
 }
@@ -242,20 +256,22 @@ if (RETRY_FROM) {
   const srcPath = path.resolve(tf);
   if (!fs.existsSync(srcPath)) { console.error("tile not found: " + srcPath); process.exit(2); }
   const tile = { z: Number(m[1]), x: Number(m[2]), y: Number(m[3]), srcPath, forcedClass: forcedClass || null, label: `z${m[1]}/${m[2]}_${m[3]}` };
-  for (const style of STYLES) tasks.push({ tile, style });
+  const styleOrder = TWO_STAGE ? [BASE_STYLE, ...STYLES.filter((s) => s !== BASE_STYLE)] : STYLES;
+  for (const style of styleOrder) tasks.push({ tile, style });
 }
-if (!DRY_RUN && !DETERMINISTIC_SPARSE && tasks.length > MAX_CALLS) {
-  console.error(`refusing ${tasks.length} paid calls (cap ${MAX_CALLS}); raise --max-calls to proceed`);
+const paidTaskList = TWO_STAGE ? tasks.filter((t) => t.style === BASE_STYLE) : tasks;
+if (!DRY_RUN && !REUSE_BASE && !DETERMINISTIC_SPARSE && paidTaskList.length > MAX_CALLS) {
+  console.error(`refusing ${paidTaskList.length} paid calls (cap ${MAX_CALLS}); raise --max-calls to proceed`);
   process.exit(2);
 }
-if (!DRY_RUN && !DETERMINISTIC_SPARSE && (!ACCOUNT_ID || !API_TOKEN)) {
+if (!DRY_RUN && !REUSE_BASE && !DETERMINISTIC_SPARSE && (!ACCOUNT_ID || !API_TOKEN)) {
   console.error("missing Cloudflare credentials (workers_ai in .env)");
   process.exit(2);
 }
 
 fs.mkdirSync(OUT, { recursive: true });
 const REPORT = path.join(OUT, "report.json");
-let report = { startedAt: new Date().toISOString(), model: MODEL, inputSize: INPUT_SIZE, outSize: OUT_SIZE, guidance: GUIDANCE, seed: SEED, deterministic: DETERMINISTIC_SPARSE ? { enabled: true, maxBuilt: DET_MAX_BUILT } : null, infill: INFILL_HOUSES || INFILL_TREES ? { maxHouses: INFILL_HOUSES ? INFILL_MAX : 0, maxTrees: INFILL_TREES ? INFILL_TREES_MAX : 0 } : null, retryFrom: RETRY_FROM ? path.resolve(RETRY_FROM) : null, results: [] };
+let report = { startedAt: new Date().toISOString(), model: MODEL, inputSize: INPUT_SIZE, outSize: OUT_SIZE, guidance: GUIDANCE, seed: SEED, deterministic: DETERMINISTIC_SPARSE ? { enabled: true, maxBuilt: DET_MAX_BUILT } : null, twoStage: TWO_STAGE ? { enabled: true, baseStyle: BASE_STYLE, reuseBaseDir: REUSE_BASE || null } : null, infill: INFILL_HOUSES || INFILL_TREES ? { maxHouses: INFILL_HOUSES ? INFILL_MAX : 0, maxTrees: INFILL_TREES ? INFILL_TREES_MAX : 0 } : null, retryFrom: RETRY_FROM ? path.resolve(RETRY_FROM) : null, results: [] };
 if (fs.existsSync(REPORT)) {
   try {
     const prev = JSON.parse(fs.readFileSync(REPORT, "utf8"));
@@ -307,9 +323,9 @@ async function sourceInfo(t) {
 function detEligibleFor(si) {
   return DETERMINISTIC_SPARSE && isDeterministicEligible({ cls: si.cls, builtFrac: si.a.structureFrac, maxBuilt: DET_MAX_BUILT });
 }
-if (!DRY_RUN && DETERMINISTIC_SPARSE) {
+if (!DRY_RUN && !REUSE_BASE && DETERMINISTIC_SPARSE) {
   let paidTasks = 0;
-  for (const task of tasks) {
+  for (const task of paidTaskList) {
     const si = await sourceInfo(task.tile);
     if (!detEligibleFor(si)) paidTasks++;
   }
@@ -442,13 +458,63 @@ async function preGrainInput(si, baseInputJpeg, tile) {
   return entry;
 }
 
+// Canonical base renders for the two-stage pipeline (--two-stage /
+// --base-renders). The base style runs once per tile (or is read back from a
+// saved run directory); every other style is derived by geometry-locked style
+// transfer (lib/iso3d_style_transfer.mjs) with zero additional paid calls.
+const baseRenderCache = new Map();
+async function decodedRgb3(buf) {
+  const { data, info } = await sharp(buf)
+    .removeAlpha()
+    .toColourspace("srgb")
+    .raw()
+    .toBuffer({ resolveWithObject: true });
+  return { data, width: info.width, height: info.height };
+}
+function resolveReuseBasePath(dir, style, tile) {
+  const rel = path.join("z" + tile.z, `${tile.x}_${tile.y}.png`);
+  const candidates = [
+    path.join(dir, "renders", style, rel),
+    path.join(dir, style, rel),
+    path.join(dir, rel),
+  ];
+  for (const c of candidates) if (fs.existsSync(c)) return c;
+  return "";
+}
+async function baseRgbEntry(tile) {
+  const key = tile.srcPath;
+  if (baseRenderCache.has(key)) return baseRenderCache.get(key);
+  if (!REUSE_BASE) throw new Error("two-stage base render missing for tile " + tile.label + " (base style " + BASE_STYLE + " must finish before derived styles)");
+  const basePath = resolveReuseBasePath(REUSE_BASE, BASE_STYLE, tile);
+  if (!basePath) throw new Error("base render not found under " + REUSE_BASE + " for " + tile.label + " (" + BASE_STYLE + ")");
+  const rawBuf = fs.readFileSync(basePath);
+  const entry = { rawBuf, rgb: await decodedRgb3(rawBuf), path: basePath };
+  baseRenderCache.set(key, entry);
+  return entry;
+}
+
 let calls = 0;
 for (const task of tasks) {
   const { tile, style } = task;
   const si = await sourceInfo(tile);
-  const { inputJpeg: modelInputJpeg, infill, treeInfill } = await infillInput(si, tile, style);
-  const { inputJpeg: finalInputJpeg, preGrain } = await preGrainInput(si, modelInputJpeg, tile);
   const detEligible = detEligibleFor(si);
+  const isDerived = TWO_STAGE && style !== BASE_STYLE && !detEligible;
+  let infill, treeInfill, preGrain, finalInputJpeg;
+  if (isDerived) {
+    // Derived styles inherit the canonical base geometry: no model call, no
+    // infill/pre-grain preprocessing (those only shape the canonical prompt).
+    infill = { ...blankHouseInfill(si, style), derived: true, inheritedFrom: BASE_STYLE };
+    treeInfill = { ...blankTreeInfill(si, style), derived: true, inheritedFrom: BASE_STYLE };
+    preGrain = { applied: false, pixels: 0, fracGrained: 0, meanAbsDelta: 0 };
+    finalInputJpeg = si.inputJpeg;
+  } else {
+    const inf = await infillInput(si, tile, style);
+    infill = inf.infill;
+    treeInfill = inf.treeInfill;
+    const pg = await preGrainInput(si, inf.inputJpeg, tile);
+    preGrain = pg.preGrain;
+    finalInputJpeg = pg.inputJpeg;
+  }
   const pct = Math.round(si.waterTruth * 100);
   const built = buildIso3dPrompt({
     style,
@@ -489,14 +555,17 @@ for (const task of tasks) {
     prompt: built.prompt,
   };
   if (DRY_RUN) {
-    console.log(`[dry] ${tile.label} ${style} class=${si.cls}${tile.forcedClass ? '(forced)' : ''} ref=${refChoice.refName} built=${built.hasBuilt} waterTruth=${si.waterTruth.toFixed(3)} forest=${si.a.forestFrac.toFixed(3)} struct=${si.a.structureFrac.toFixed(3)} infill=${infill.applied ? infill.houses + "houses" : "off"} trees=${treeInfill.applied ? treeInfill.trees + "trees" : "off"} sparse=${si.sparseBuilt ? 1 : 0} grain=${preGrain.applied ? preGrain.pixels : 0} det=${detEligible ? 1 : 0} retryLock=${RETRY_FROM ? 1 : 0}`);
-    report.results.push({ ...baseRec, dryRun: true });
+    console.log(`[dry] ${tile.label} ${style} class=${si.cls}${tile.forcedClass ? '(forced)' : ''} ref=${refChoice.refName} built=${built.hasBuilt} waterTruth=${si.waterTruth.toFixed(3)} forest=${si.a.forestFrac.toFixed(3)} struct=${si.a.structureFrac.toFixed(3)} infill=${infill.applied ? infill.houses + "houses" : "off"} trees=${treeInfill.applied ? treeInfill.trees + "trees" : "off"} sparse=${si.sparseBuilt ? 1 : 0} grain=${preGrain.applied ? preGrain.pixels : 0} det=${detEligible ? 1 : 0} retryLock=${RETRY_FROM ? 1 : 0} derived=${isDerived ? 1 : 0}`);
+    report.results.push({ ...baseRec, dryRun: true, ...(isDerived ? { derivedFrom: BASE_STYLE } : {}) });
     continue;
   }
   const t0 = Date.now();
   try {
     let outBuf = null;
     let deterministic = null;
+    let styleTransfer = null;
+    let derivedFrom = null;
+    let baseReused = false;
     let gateBuiltMask = si.masks.builtMask;
     let gateSourceBuiltFrac = si.a.structureFrac;
     if (detEligible) {
@@ -517,6 +586,27 @@ for (const task of tasks) {
       });
       outBuf = await sharp(det.data, { raw: { width: det.width, height: det.height, channels: 3 } }).png().toBuffer();
       deterministic = det.stats;
+    } else if (isDerived) {
+      // Two-stage style run: recolour the canonical base render into this
+      // style with its block geometry signature locked (0 paid calls).
+      const entry = await baseRgbEntry(tile);
+      const tr = transferIso3dStyleRgb({
+        baseRgb: entry.rgb,
+        baseStyle: BASE_STYLE,
+        targetStyle: style,
+        grid: GRID,
+      });
+      outBuf = await sharp(
+        Buffer.from(tr.data.buffer, tr.data.byteOffset, tr.data.byteLength),
+        { raw: { width: tr.width, height: tr.height, channels: 3 } }
+      ).png().toBuffer();
+      styleTransfer = tr.stats;
+      derivedFrom = BASE_STYLE;
+    } else if (TWO_STAGE && style === BASE_STYLE && REUSE_BASE) {
+      // Style-stage replay: reuse a saved canonical base render (0 paid calls).
+      const entry = await baseRgbEntry(tile);
+      outBuf = entry.rawBuf;
+      baseReused = true;
     } else {
       const ref = await swatchBuf(style, refKind, swatchVariant);
       outBuf = await callFlux({
@@ -529,6 +619,11 @@ for (const task of tasks) {
         seed: SEED,
       });
       calls++;
+      if (TWO_STAGE && style === BASE_STYLE) {
+        // Cache the canonical base render (pre water composite, so each derived
+        // style applies its own water pass) for the following derived styles.
+        baseRenderCache.set(tile.srcPath, { rawBuf: outBuf, rgb: await decodedRgb3(outBuf) });
+      }
     }
     let finalBuf = outBuf;
     let waterComposite = null;
@@ -603,8 +698,9 @@ for (const task of tasks) {
     const rec = {
       ...baseRec,
       ok: true,
-      renderMode: deterministic ? "deterministic" : "flux",
+      renderMode: deterministic ? "deterministic" : styleTransfer ? "style-transfer" : baseReused ? "base-reuse" : "flux",
       ...(deterministic ? { deterministic } : {}),
+      ...(styleTransfer ? { derivedFrom, styleTransfer } : {}),
       outPath,
       outDims: `${meta.width}x${meta.height}`,
       cellId: tile.label + "|" + style,

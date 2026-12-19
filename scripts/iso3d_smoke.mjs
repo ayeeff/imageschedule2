@@ -85,6 +85,10 @@ import {
   detHash2,
   renderIso3dDeterministicRgb,
 } from "./lib/iso3d_deterministic.mjs";
+import {
+  ISO3D_STYLE_TRANSFER_DEFAULTS,
+  transferIso3dStyleRgb,
+} from "./lib/iso3d_style_transfer.mjs";
 import { pixelIsForest } from "./lib/post_render.mjs";
 import {
   ISO3D_GATE_LIMITS,
@@ -1406,6 +1410,36 @@ const detRenders = ISO3D_STYLES.map((style) => {
 });
 const cDet = evaluateIso3dConsistency({ tile: "t-det", renders: detRenders });
 check("consistency: deterministic renderer five styles agree on geometry", cDet.ok === true && cDet.metrics.structureIoU === 1, cDet.failures.join(",") + " " + JSON.stringify(cDet.metrics.perStyle));
+check("style transfer: defaults exported", ISO3D_STYLE_TRANSFER_DEFAULTS.grid === 16 && ISO3D_STYLE_TRANSFER_DEFAULTS.maxFixPasses >= 1);
+const stIdentityBase = geometryRgb();
+const stIdentity = transferIso3dStyleRgb({ baseRgb: stIdentityBase, baseStyle: "isometric", targetStyle: "isometric" });
+check("style transfer: same base and target style is an identity no-op", stIdentity.applied === false && stIdentity.stats.applied === false && stIdentity.width === stIdentityBase.width && stIdentity.data.length === stIdentityBase.data.length && stIdentity.data.every((v, i) => v === stIdentityBase.data[i]));
+let stMissingThrew = false;
+try { transferIso3dStyleRgb({ baseRgb: null, baseStyle: "isometric", targetStyle: "cyberpunk" }); } catch { stMissingThrew = true; }
+check("style transfer: missing baseRgb throws", stMissingThrew);
+let stUnknownThrew = false;
+try { transferIso3dStyleRgb({ baseRgb: stIdentityBase, baseStyle: "isometric", targetStyle: "not-a-style" }); } catch { stUnknownThrew = true; }
+check("style transfer: unknown target style throws", stUnknownThrew);
+const stBase = detRenders.find((s) => s.style === "isometric").renderRgb;
+const stBaseSig = analyzeIso3dBlockSignature(stBase, { style: "isometric", grid: G });
+const stRenders = [{ style: "isometric", seed: 42, renderRgb: stBase }];
+let stAllMatched = true;
+let stMasksLocked = true;
+for (const style of ISO3D_STYLES.filter((s) => s !== "isometric")) {
+  const tr = transferIso3dStyleRgb({ baseRgb: stBase, baseStyle: "isometric", targetStyle: style, grid: G });
+  if (!tr.applied || !tr.stats.matched || tr.stats.mismatches !== 0 || tr.width !== stBase.width || tr.height !== stBase.height) stAllMatched = false;
+  const trRgb = { data: Buffer.from(tr.data), width: tr.width, height: tr.height };
+  const sig = analyzeIso3dBlockSignature(trRgb, { style, grid: G });
+  for (let i = 0; i < G * G; i++) {
+    if (!!sig.structure[i] !== !!stBaseSig.structure[i] || !!sig.green[i] !== !!stBaseSig.green[i] || !!sig.water[i] !== !!stBaseSig.water[i]) stMasksLocked = false;
+  }
+  stRenders.push({ style, seed: 42, renderRgb: trRgb });
+}
+check("style transfer: all four target styles match base signature", stAllMatched);
+check("style transfer: structure/green/water block masks locked across styles", stMasksLocked);
+const stConsistency = evaluateIso3dConsistency({ tile: "t-style-transfer", renders: stRenders });
+check("style transfer: five styles pass consistency gate with IoU 1", stConsistency.ok === true && stConsistency.metrics.structureIoU === 1 && stConsistency.metrics.greenIoU === 1, stConsistency.failures.join(","));
+check("style transfer: zero structure spread across derived styles", stConsistency.metrics.structureSpread === 0 && stConsistency.metrics.greenSpread === 0, JSON.stringify(stConsistency.metrics));
 console.log(fails.length
   ? `iso3d-smoke: ${pass} passed, ${fails.length} failed\n  ${fails.join("\n  ")}`
   : `iso3d-smoke: ${pass} passed, 0 failed`);
