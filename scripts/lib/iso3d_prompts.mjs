@@ -435,6 +435,21 @@ export function buildIso3dPrompt({
   return { style, promptClass: cls, hasBuilt, hasWater, prompt, audit, ok: audit.ok };
 }
 
+// Class-specific style-ref life clauses consumed by scripts/iso3d_gen_refs.mjs:
+// land/coast refs get crisp cars on the gray roads plus tiny styled pedestrians,
+// water refs get a few small boats, forest refs stay pure canopy (empty string).
+export const REF_TRAFFIC_CLAUSE =
+  "Populate the gray roads with small, crisp, sharp-edged cars aligned parallel to the lane markings with subtle contact shadows, styled to match the scene. Add tiny, cleanly rendered pedestrians walking along sidewalks, waterfront walkways, and park paths, dressed in clothing matching the scene's style. Keep all outlines, edges, and textures sharp and consistent in scale with the existing buildings.";
+
+export const REF_WATER_BOATS_CLAUSE =
+  "Place a few small, distinct boats and watercraft in the open water, spaced apart and aligned with the gentle channel direction and ripple lines, with soft ripples and contact shadows, styled to match the scene and kept well clear of land and bridges. Keep all outlines, edges, and textures sharp and consistent in scale with the existing buildings. Do not add any shoreline, land, pier, dock, beach, bridge, island, or horizon - keep every boat fully inside the open water away from the frame edges.";
+
+export function refSceneDetailClause(kind) {
+  if (kind === "land" || kind === "coast") return REF_TRAFFIC_CLAUSE;
+  if (kind === "water") return REF_WATER_BOATS_CLAUSE;
+  return "";
+}
+
 export {
   WATER_WORDS,
   LAND_OBJECT_WORDS,

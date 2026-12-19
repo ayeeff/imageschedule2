@@ -3,9 +3,9 @@
 // images with paid FLUX.2 Klein 4B edit calls.
 //
 // Outputs <out>/<style>_ref_<kind>.jpg (1024x1024, JPEG q94) for
-//   kind=land   dense dry 2.5D inland fabric, zero water/shoreline/beach
-//   kind=coast  one clean shoreline split, no beach strip / rocks / tree fringe
-//   kind=water  pure calm open water only, zero land/buildings/boats
+//   kind=land   dense dry 2.5D inland fabric with cars + pedestrians, zero water/shoreline/beach
+//   kind=coast  one clean shoreline split with cars + pedestrians, no boats / rocks / tree fringe
+//   kind=water  pure calm open water with a few small boats, zero land/buildings
 //   kind=forest pure canopy only, zero structures/water
 //
 // Each edit passes an existing 2.5D style reference as input_image_0 (the
@@ -31,6 +31,7 @@ import {
   ISO3D_STYLES,
   ISO3D_WATER_SURFACES,
   ISO3D_SURFACES,
+  refSceneDetailClause,
 } from "./lib/iso3d_prompts.mjs";
 import { GLOBAL_STYLE_TOKENS } from "./lib/prompts.mjs";
 import { pixelIsStyleWater } from "./lib/iso3d_gate.mjs";
@@ -64,6 +65,7 @@ const PROMPT_OVERRIDE = Object.freeze({
   "rainforest:forest": "Pure dense tropical forest canopy: overlapping flat top-down round circular tree crowns in layered emerald-green with tiny coral-red blossoms, lush understory and winding dirt trails - zero buildings, zero towers, zero roads, zero roofs, zero water.",
 
   "studioghibli:land": "Fill the ENTIRE frame edge to edge with dense dry city fabric: tightly packed houses, streets, rooftops, courtyards, walls and small green parks. Replace every water, beach or flat empty area in input_image_0 with continuous city blocks, streets, rooftops and park trees so no flat expanse remains. There must be no empty parcels, no flat pale beige or sand-coloured ground, no beach, no sand, no shoreline, no water anywhere.",
+  "studioghibli:coast": "Add clearly visible traffic and people to the streets and waterfront: place several small red, blue and cream cars on the gray streets, each with a crisp dark outline, aligned parallel to the lane markings and with a soft contact shadow, and scatter small groups of clean tiny pedestrians with distinct heads and legs walking along the seaside promenade, sidewalks and park paths in muted pastel clothing. Keep the existing town layout, pale sand beach and calm teal water unchanged, with no boats.",
   "isometric:land": "Fill the ENTIRE frame edge to edge with dense dry city fabric: tightly packed blocks, buildings, streets, rooftops, sidewalks and small green parks. Replace every water, beach or flat empty area in input_image_0 with continuous city blocks, streets, rooftops and park trees so no flat expanse remains. There must be no empty parcels, no flat sandy-beige ground, no green-gradient strip, no beach, no sand, no shoreline, no water anywhere.",
 });
 
@@ -124,6 +126,7 @@ function buildRefPrompt(style, kind) {
   const water = ISO3D_WATER_SURFACES[style];
   const bright = BRIGHTNESS_CLAUSE[`${style}:${kind}`] || "";
   const override = PROMPT_OVERRIDE[`${style}:${kind}`] || "";
+  const sceneDetail = refSceneDetailClause(kind);
   const iso3dTail = "High-angle 65-to-75-degree 2.5D axonometric map view, edge-to-edge full bleed, no borders, no frame, no text, no labels, no watermark.";
   if (kind === "land") {
     return [
@@ -133,6 +136,7 @@ function buildRefPrompt(style, kind) {
       "Completely remove every body of water visible in input_image_0 - no sea, no bay, no harbour, no river, no canal, no lake, no pond, no beach, no shoreline, no docks, no boats - and continue the dry streets, rooftops and ground across those areas.",
       "Zero blue or teal colour on the ground.",
       override,
+      sceneDetail,
       bright,
       iso3dTail,
     ].filter(Boolean).join(" ");
@@ -155,6 +159,7 @@ function buildRefPrompt(style, kind) {
       "Show a clear coastline running diagonally across the tile, like a seaside city master map: dense city blocks cover the land side up to a crisp shoreline road or promenade, then a clean continuous sandy beach strip runs along the water's edge, and calm open water fills roughly one third of the frame beyond the sand.",
       "The sandy beach must be clearly visible as a smooth pale sand band between the buildings and the water, with a thin gentle surf line at the shoreline.",
       "No boats, no piers, no docks, no breakwater, no buildings on the sand or in the water, no rocks.",
+      sceneDetail,
       bright,
       iso3dTail,
     ].filter(Boolean).join(" ");
@@ -162,8 +167,9 @@ function buildRefPrompt(style, kind) {
   return [
     `Edit input_image_0 into a map that matches the art style, water colour and linework of input_image_1 (${tokens}).`,
     `Replace everything in input_image_0 with one pure calm open-water surface filling the whole frame: ${water}, even tone, gentle subtle stylized ripple linework.`,
-    "Completely remove every building, tower, road, tree, boat, dock, beach, rock, island and shoreline from input_image_0.",
+    "Completely remove every building, tower, road, tree, dock, beach, rock, island and shoreline from input_image_0.",
     "No land anywhere, no horizon, no sky.",
+    sceneDetail,
     bright,
     iso3dTail,
   ].filter(Boolean).join(" ");

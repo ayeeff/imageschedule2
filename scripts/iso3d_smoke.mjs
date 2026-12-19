@@ -32,6 +32,9 @@ import {
   buildIso3dPrompt,
   WATER_WORDS,
   LAND_OBJECT_WORDS,
+  REF_TRAFFIC_CLAUSE,
+  REF_WATER_BOATS_CLAUSE,
+  refSceneDetailClause,
 } from "./lib/iso3d_prompts.mjs";
 import {
   CLASS_REF_SUFFIX,
@@ -935,6 +938,15 @@ for (let i = 0; i < infEmpty.length; i += 3) { infEmpty[i] = 136; infEmpty[i + 1
 const infEmptyRes = stampInfillHousesRgb({ data: infEmpty, width: infW, height: infH, maxHouses: 3, searchStep: 2 });
 check("infill houses: no beige ground -> no-op", infEmptyRes.stats.applied === false && infEmptyRes.stats.houses === 0 && infEmptyRes.stats.candidates === 0, JSON.stringify(infEmptyRes.stats));
 
+check("ref scene detail: land and coast carry the cars + pedestrians clause, forest none, water boats",
+  refSceneDetailClause("land") === REF_TRAFFIC_CLAUSE && refSceneDetailClause("coast") === REF_TRAFFIC_CLAUSE && refSceneDetailClause("water") === REF_WATER_BOATS_CLAUSE && refSceneDetailClause("forest") === "",
+  JSON.stringify({ land: refSceneDetailClause("land").length, coast: refSceneDetailClause("coast").length, water: refSceneDetailClause("water").length, forest: refSceneDetailClause("forest").length }));
+check("ref traffic clause: cars parallel to lane markings, contact shadows, pedestrians, sharp edges",
+  /gray roads/i.test(REF_TRAFFIC_CLAUSE) && /parallel to the lane markings/i.test(REF_TRAFFIC_CLAUSE) && /cars/i.test(REF_TRAFFIC_CLAUSE) && /contact shadows/i.test(REF_TRAFFIC_CLAUSE) && /pedestrians/i.test(REF_TRAFFIC_CLAUSE) && /waterfront walkways/i.test(REF_TRAFFIC_CLAUSE) && /park paths/i.test(REF_TRAFFIC_CLAUSE) && /sharp/i.test(REF_TRAFFIC_CLAUSE) && /consistent in scale with the existing buildings/i.test(REF_TRAFFIC_CLAUSE),
+  REF_TRAFFIC_CLAUSE.slice(0, 80));
+check("ref water boats clause: few distinct boats, ripples, contact shadows, clear of land/bridges, no shoreline added",
+  /few small, distinct boats and watercraft/i.test(REF_WATER_BOATS_CLAUSE) && /channel direction/i.test(REF_WATER_BOATS_CLAUSE) && /soft ripples/i.test(REF_WATER_BOATS_CLAUSE) && /contact shadows/i.test(REF_WATER_BOATS_CLAUSE) && /well clear of land and bridges/i.test(REF_WATER_BOATS_CLAUSE) && /Do not add any shoreline, land, pier, dock, beach, bridge, island, or horizon/i.test(REF_WATER_BOATS_CLAUSE) && /consistent in scale with the existing buildings/i.test(REF_WATER_BOATS_CLAUSE),
+  REF_WATER_BOATS_CLAUSE.slice(0, 80));
 console.log(fails.length
   ? `iso3d-smoke: ${pass} passed, ${fails.length} failed\n  ${fails.join("\n  ")}`
   : `iso3d-smoke: ${pass} passed, 0 failed`);
