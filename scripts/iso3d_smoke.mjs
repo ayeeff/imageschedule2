@@ -151,6 +151,8 @@ import {
   ISO3D_BIOME_TIERS,
   ISO3D_BIOME_TIER_DEFAULTS,
   ISO3D_BIOME_REF_SUFFIX,
+  ISO3D_BIOME_PATCH_CROPS,
+  biomePatchRect,
 } from "./lib/iso3d_sparse_refs.mjs";
 import {
   ISO3D_VECTOR_OVERLAY_DEFAULTS,
@@ -2103,7 +2105,7 @@ check("biome tier: 0.05 <= built < 0.25 routes SUBURBAN_MIXED", bio(0.05).tier =
 check("biome tier: built >= 0.25 routes URBAN_DENSE", bio(0.25).tier === "URBAN_DENSE" && bio(0.9).tier === "URBAN_DENSE", JSON.stringify(bio(0.25)));
 check("biome tier: WATER_ONLY class routes EMPTY_PLAINS_COASTAL", bio(0.4, { promptClass: "WATER_ONLY" }).tier === "EMPTY_PLAINS_COASTAL" && bio(0.4, { promptClass: "WATER_ONLY" }).reason === "water-only-class");
 check("biome tier: thresholds default to 0.05 / 0.25", ISO3D_BIOME_TIER_DEFAULTS.emptyMaxBuilt === 0.05 && ISO3D_BIOME_TIER_DEFAULTS.suburbanMaxBuilt === 0.25 && ISO3D_BIOME_TIERS.length === 3);
-check("biome ref: names map tiers to style ref files", biomeRefName("sinosphere", "SUBURBAN_MIXED") === "sinosphere_ref_suburban.jpg" && biomeRefName("rainforest", "EMPTY_PLAINS_COASTAL") === "rainforest_ref_empty.jpg" && biomeRefName("isometric", "URBAN_DENSE") === "isometric_ref.jpg");
+check("biome ref: names map tiers to style ref files", biomeRefName("sinosphere", "SUBURBAN_MIXED") === "sinosphere_ref_suburban_patch.jpg" && biomeRefName("rainforest", "EMPTY_PLAINS_COASTAL") === "rainforest_ref_empty_patch.jpg" && biomeRefName("isometric", "URBAN_DENSE") === "isometric_ref.jpg");
 check("biome ref: unknown tier throws", (() => { try { biomeRefName("isometric", "DESERT"); return false; } catch (e) { return /unknown biome tier/.test(e.message); } })());
 const bioSub = buildIso3dFanoutPrompt({ style: "sinosphere", promptClass: "LAND", builtFrac: 0.195, forestFrac: 0.3, densityClass: "SPARSE", route: "COASTAL_SPARSE", biomeTier: "SUBURBAN_MIXED", strict: true });
 const bioEmpty = buildIso3dFanoutPrompt({ style: "rainforest", promptClass: "LAND", waterFrac: 0.2, builtFrac: 0.02, densityClass: "SPARSE", route: "COASTAL_SPARSE", biomeTier: "EMPTY_PLAINS_COASTAL", strict: true });
@@ -2115,8 +2117,10 @@ check("biome prompt: all styles stay under the 1400-char cap with a biome direct
   return a.ok && b.ok && a.prompt.length <= ISO3D_FANOUT_PROMPT_MAX_CHARS && b.prompt.length <= ISO3D_FANOUT_PROMPT_MAX_CHARS;
 }));
 check("biome prompt: URBAN_DENSE adds no biome directive", buildIso3dFanoutPrompt({ style: "cyberpunk", promptClass: "LAND", builtFrac: 0.6, densityClass: "DENSE", route: "STANDARD", biomeTier: "URBAN_DENSE", strict: true }).prompt === buildIso3dFanoutPrompt({ style: "cyberpunk", promptClass: "LAND", builtFrac: 0.6, densityClass: "DENSE", route: "STANDARD", strict: true }).prompt);
-const biomeRefsPresent = ["isometric", "studioghibli", "cyberpunk", "sinosphere", "rainforest"].every((s) => ["URBAN_DENSE", "SUBURBAN_MIXED", "EMPTY_PLAINS_COASTAL"].every((t) => /_ref(_(suburban|empty))?\.jpg$/.test(biomeRefName(s, t))));
+const biomeRefsPresent = ["isometric", "studioghibli", "cyberpunk", "sinosphere", "rainforest"].every((s) => ["URBAN_DENSE", "SUBURBAN_MIXED", "EMPTY_PLAINS_COASTAL"].every((t) => /_ref(_(suburban|empty)_patch)?\.jpg$/.test(biomeRefName(s, t))));
 check("biome ref: 5 styles x 3 tiers all resolve to distinct ref names", biomeRefsPresent && new Set(ISO3D_STYLES.flatMap((s) => ISO3D_BIOME_TIERS.map((t) => biomeRefName(s, t)))).size === 15);
+check("biome patch: patch rects exist for both patch tiers on all styles", ISO3D_STYLES.every((s) => { const a = biomePatchRect(s, "SUBURBAN_MIXED"); const b = biomePatchRect(s, "EMPTY_PLAINS_COASTAL"); return a && b && a.width >= 320 && b.width >= 320 && a.left + a.width <= 1024 && b.top + b.height <= 1024; }) && biomePatchRect("isometric", "URBAN_DENSE") === null);
+check("biome patch: ref suffix points at _patch files", ISO3D_BIOME_REF_SUFFIX.SUBURBAN_MIXED === "_ref_suburban_patch.jpg" && ISO3D_BIOME_REF_SUFFIX.EMPTY_PLAINS_COASTAL === "_ref_empty_patch.jpg" && ISO3D_BIOME_REF_SUFFIX.URBAN_DENSE === null);
 // v15 two-stage geometry pass
 const geoPass = buildIso3dGeometryPassPrompt({ strict: true });
 check("geometry pass: prompt mentions only input_image_0 and passes audit", geoPass.ok === true && geoPass.prompt.includes("input_image_0") && !geoPass.prompt.includes("input_image_1") && geoPass.prompt.length <= ISO3D_GEOMETRY_PASS_PROMPT_MAX_CHARS, geoPass.audit.failures.join(","));

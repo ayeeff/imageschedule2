@@ -112,9 +112,29 @@ export function classifyIso3dBiomeTier({
 
 export const ISO3D_BIOME_REF_SUFFIX = Object.freeze({
   URBAN_DENSE: null,
-  SUBURBAN_MIXED: "_ref_suburban.jpg",
-  EMPTY_PLAINS_COASTAL: "_ref_empty.jpg",
+  SUBURBAN_MIXED: "_ref_suburban_patch.jpg",
+  EMPTY_PLAINS_COASTAL: "_ref_empty_patch.jpg",
 });
+
+// v16 texture-patch refs: the v14 full-tile suburban/empty refs (paid runs)
+// are cropped to a 320-384 px local material cluster (roofs/yards or grass/sand/
+// water) and upscaled to 1024x1024, so input_image_1 carries palette, linework
+// and surface materials without a full street/neighbourhood layout that FLUX
+// copies onto open tiles. Rects are on the 1024x1024 <style>_ref_<kind>.jpg.
+export const ISO3D_BIOME_PATCH_CROPS = Object.freeze({
+  isometric: Object.freeze({ suburban: Object.freeze({ left: 520, top: 540, width: 384, height: 384 }), empty: Object.freeze({ left: 540, top: 580, width: 384, height: 384 }) }),
+  studioghibli: Object.freeze({ suburban: Object.freeze({ left: 540, top: 580, width: 384, height: 384 }), empty: Object.freeze({ left: 560, top: 540, width: 384, height: 384 }) }),
+  cyberpunk: Object.freeze({ suburban: Object.freeze({ left: 560, top: 120, width: 384, height: 384 }), empty: Object.freeze({ left: 620, top: 20, width: 320, height: 320 }) }),
+  sinosphere: Object.freeze({ suburban: Object.freeze({ left: 40, top: 40, width: 384, height: 384 }), empty: Object.freeze({ left: 30, top: 40, width: 384, height: 384 }) }),
+  rainforest: Object.freeze({ suburban: Object.freeze({ left: 40, top: 540, width: 384, height: 384 }), empty: Object.freeze({ left: 50, top: 60, width: 384, height: 384 }) }),
+});
+
+export function biomePatchRect(style, tier) {
+  const row = ISO3D_BIOME_PATCH_CROPS[style];
+  const kind = tier === "SUBURBAN_MIXED" ? "suburban" : tier === "EMPTY_PLAINS_COASTAL" ? "empty" : null;
+  if (!row || !kind) return null;
+  return { ...row[kind] };
+}
 
 /** File name of the biome reference image for a style/tier pair. */
 export function biomeRefName(style, tier) {
