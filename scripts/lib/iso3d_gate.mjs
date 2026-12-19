@@ -39,6 +39,7 @@ import {
   classifyRenderCover,
   coverBlocks,
 } from "./cover_classify.mjs";
+import { ISO3D_STYLES } from "./iso3d_prompts.mjs";
 
 export const ISO3D_GATE_LIMITS = Object.freeze({
   // Hallucinated water on a dry cell: the shared 3D inland cap (0.05). The 2D
@@ -577,3 +578,290 @@ export function buildIso3dSourceMasks(rgb, G = 16) {
     builtMask: { grid: G, data: builtData },
   };
 }
+
+// ---------------------------------------------------------------------------
+// Cross-style consistency gate (C1)
+// ---------------------------------------------------------------------------
+//
+// The per-cell gate judges one style against the source tile, so a batch can
+// pass every cell while the five styles disagree wildly on how many building
+// blocks and tree blocks they drew (50-call paid run: structure spread up to
+// 0.54, green spread up to 0.85, structure IoU down to 0.23 between styles on
+// the same tile). This gate groups the five styled renders of one tile and
+// compares their block signatures using the SAME block classification the
+// per-cell gate uses (structure = textured, non-water, non-green block; green =
+// green-dominant non-water block; water = KIND_WATER or >=30% water pixels),
+// so palette differences do not hide geometry drift:
+//   - structure / green / (water on water tiles) block-share spread;
+//   - mean pairwise IoU of the structure / green block masks;
+//   - max pairwise centroid shift of the structure / green block masks;
+//   - every style in the expected set present, all runs on the same seed.
+// Defaults are calibrated on the 50-call paid run (all 10 tiles fail the
+// limits except the calm dry tiles) and on the deterministic renderer (all
+// five styles share identical geometry, so they pass with zero spread).
+export const ISO3D_CONSISTENCY_LIMITS = Object.freeze({
+  maxStructureSpread: 0.08,
+  maxGreenSpread: 0.12,
+  maxWaterSpread: 0.10,
+  minStructureIoU: 0.5,
+  minGreenIoU: 0.5,
+  minWaterIoU: 0.5,
+  maxCentroidShiftBlocks: 3.0,
+});
+
+function maskCentroid(mask, G) {
+  let sx = 0, sy = 0, n = 0;
+  for (let i = 0; i < G * G; i++) {
+    if (!mask[i]) continue;
+    sx += i % G;
+    sy += Math.floor(i / G);
+    n++;
+  }
+  if (!n) return null;
+  return { x: +(sx / n).toFixed(3), y: +(sy / n).toFixed(3), n };
+}
+
+function maskIoU(a, b) {
+  let inter = 0, uni = 0;
+  for (let i = 0; i < a.length; i++) {
+    const ai = a[i] ? 1 : 0, bi = b[i] ? 1 : 0;
+    if (ai && bi) inter++;
+    if (ai || bi) uni++;
+  }
+  return uni ? inter / uni : 1;
+}
+
+function centroidDistance(a, b, G) {
+  if (!a && !b) return 0;
+  // One style drew nothing where another drew blocks: treat as the grid width
+  // so the identity check can never hide an empty-vs-built divergence.
+  if (!a || !b) return G;
+  return Math.hypot(a.x - b.x, a.y - b.y);
+}
+
+/**
+ * Per-block signature of one styled render, using the per-cell gate's exact
+ * block classification. Returns byte masks over the 16x16 grid plus block
+ * counts, shares and centroids.
+ */
+export function analyzeIso3dBlockSignature(renderRgb, { style = null, grid = 16 } = {}) {
+  if (!renderRgb || !renderRgb.data) throw new Error("iso3d consistency: renderRgb required");
+  const { data, width, height } = renderRgb;
+  // The batch gate and re-score both measure styled tiles on the 16x16 block
+  // grid (GRID = 16), not COVER_GRID = 32; consistency must use the same grid
+  // or palette water/green classification shifts at the finer block size.
+  const G = grid || 16;
+  const pxByBlock = new Uint32Array(G * G);
+  const waterByBlock = new Uint32Array(G * G);
+  const isWater = style ? (r, g, b) => pixelIsStyleWater(style, r, g, b) : pixelIsIso3dWater;
+  for (let y = 0; y < height; y++) {
+    const by = Math.min(G - 1, Math.floor((y * G) / height));
+    for (let x = 0; x < width; x++) {
+      const i = (y * width + x) * 3;
+      const bx = Math.min(G - 1, Math.floor((x * G) / width));
+      const bi = by * G + bx;
+      pxByBlock[bi]++;
+      if (isWater(data[i], data[i + 1], data[i + 2])) waterByBlock[bi]++;
+    }
+  }
+  const blocks = coverBlocks(renderRgb, { grid: G });
+  const structure = new Uint8Array(G * G);
+  const green = new Uint8Array(G * G);
+  const water = new Uint8Array(G * G);
+  let structureBlocks = 0, greenBlocks = 0, waterBlocks = 0;
+  for (let i = 0; i < G * G; i++) {
+    const o = i * COVER_FLOATS;
+    const mr = blocks.data[o], mg = blocks.data[o + 1], mb = blocks.data[o + 2];
+    const cv = blocks.data[o + 4];
+    const waterShare = pxByBlock[i] ? waterByBlock[i] / pxByBlock[i] : 0;
+    // Water uses the calibrated per-style pixel envelope only: the gate's
+    // KIND_WATER floor also tags flat blue-gray dry ground (deterministic
+    // cyberpunk ground), which is not water on a dry tile. Style water masks
+    // are compared only on water tiles anyway.
+    const blockWater = waterShare >= 0.30;
+    // Green *canopy* requires texture, so flat green pasture / grass ground
+    // (deterministic ghibli and rainforest ground locks) does not count as
+    // tree cover; green-coloured textured blocks are canopy, all other
+    // textured blocks are structure, mirroring the gate's blockGreen rule.
+    const greenColor = !blockWater && mg >= mr + 5 && mg >= mb + 12;
+    const textured = cv >= RENDER_FOREST_CV_MIN;
+    if (blockWater) {
+      water[i] = 1;
+      waterBlocks++;
+    } else if (textured && greenColor) {
+      green[i] = 1;
+      greenBlocks++;
+    } else if (textured && !greenColor) {
+      structure[i] = 1;
+      structureBlocks++;
+    }
+  }
+  const total = G * G;
+  return {
+    grid: G,
+    style,
+    structure,
+    green,
+    water,
+    structureBlocks,
+    greenBlocks,
+    waterBlocks,
+    structureFrac: structureBlocks / total,
+    greenFrac: greenBlocks / total,
+    waterFrac: waterBlocks / total,
+    structureCentroid: maskCentroid(structure, G),
+    greenCentroid: maskCentroid(green, G),
+    waterCentroid: maskCentroid(water, G),
+  };
+}
+
+/**
+ * Evaluate cross-style consistency for one tile.
+ *
+ * renders  array of { style, renderRgb, seed? }; the last entry per style wins
+ * styles   expected style keys (default: all five ISO3D_STYLES); any missing
+ *          style is a C1-missing-style failure
+ * hasWater true when the source tile is a coastal / water class; water checks
+ *          only run then because dry tiles produce spurious palette water on
+ *          some styles (cyberpunk teal roofs)
+ * limits   overrides for ISO3D_CONSISTENCY_LIMITS
+ */
+export function evaluateIso3dConsistency({
+  tile = "",
+  renders = [],
+  styles = ISO3D_STYLES,
+  limits = {},
+  hasWater = false,
+  grid = 16,
+} = {}) {
+  const L = { ...ISO3D_CONSISTENCY_LIMITS, ...limits };
+  const expected = [...(styles || [])];
+  const failures = [];
+  const byStyle = new Map();
+  const seeds = new Set();
+  for (const r of renders || []) {
+    if (!r || !r.style || !r.renderRgb || !r.renderRgb.data) continue;
+    byStyle.set(r.style, r);
+    if (r.seed !== undefined && r.seed !== null) seeds.add(r.seed);
+  }
+  for (const s of expected) if (!byStyle.has(s)) failures.push(`C1-missing-style:${s}`);
+  if (seeds.size > 1) failures.push(`C1-seed-mismatch:${[...seeds].sort((a, b) => a - b).join(",")}`);
+  const present = [...byStyle.values()];
+  const sigs = present.map((r) => ({ style: r.style, ...analyzeIso3dBlockSignature(r.renderRgb, { style: r.style, grid }) }));
+  const base = {
+    tile,
+    skipped: false,
+    failures: [],
+    metrics: { styles: sigs.map((s) => s.style) },
+  };
+  if (expected.length < 2 && sigs.length < 2) {
+    return { ...base, ok: failures.length === 0, failures: [...new Set(failures)], skipped: failures.length === 0 };
+  }
+  if (sigs.length < 2) {
+    failures.push("C1-insufficient-styles");
+    return { ...base, ok: false, failures: [...new Set(failures)] };
+  }
+  const G = sigs[0].grid;
+  const spreadOf = (f) => Math.max(...sigs.map(f)) - Math.min(...sigs.map(f));
+  // Worst-pair (minimum) IoU is the limit metric: one diverged style must not
+  // be diluted by the other six identical pairs (mean IoU stayed 0.71 when a
+  // single style added 24 structure blocks). The mean is still reported.
+  const iouStats = (key) => {
+    let sum = 0, n = 0, min = 1;
+    for (let i = 0; i < sigs.length; i++) {
+      for (let j = i + 1; j < sigs.length; j++) {
+        const v = maskIoU(sigs[i][key], sigs[j][key]);
+        sum += v;
+        if (v < min) min = v;
+        n++;
+      }
+    }
+    return n ? { mean: sum / n, min } : { mean: 1, min: 1 };
+  };
+  const maxShift = (centKey) => {
+    let m = 0;
+    for (let i = 0; i < sigs.length; i++) {
+      for (let j = i + 1; j < sigs.length; j++) {
+        m = Math.max(m, centroidDistance(sigs[i][centKey], sigs[j][centKey], G));
+      }
+    }
+    return m;
+  };
+  const structureSpread = spreadOf((s) => s.structureFrac);
+  const greenSpread = spreadOf((s) => s.greenFrac);
+  const waterSpread = spreadOf((s) => s.waterFrac);
+  const structureIoUStats = iouStats("structure");
+  const greenIoUStats = iouStats("green");
+  const structureIoU = structureIoUStats.min;
+  const greenIoU = greenIoUStats.min;
+  const structureCentroidShift = maxShift("structureCentroid");
+  const greenCentroidShift = maxShift("greenCentroid");
+  const waterIoUStats = hasWater ? iouStats("water") : null;
+  const waterIoU = waterIoUStats ? waterIoUStats.min : null;
+  const waterCentroidShift = hasWater ? maxShift("waterCentroid") : null;
+
+  if (structureSpread > L.maxStructureSpread) {
+    failures.push(`C1-structure-spread:${structureSpread.toFixed(3)}>${L.maxStructureSpread}`);
+  }
+  if (greenSpread > L.maxGreenSpread) {
+    failures.push(`C1-green-spread:${greenSpread.toFixed(3)}>${L.maxGreenSpread}`);
+  }
+  if (structureIoU < L.minStructureIoU) {
+    failures.push(`C1-structure-iou:${structureIoU.toFixed(3)}<${L.minStructureIoU}`);
+  }
+  if (greenIoU < L.minGreenIoU) {
+    failures.push(`C1-green-iou:${greenIoU.toFixed(3)}<${L.minGreenIoU}`);
+  }
+  if (structureCentroidShift > L.maxCentroidShiftBlocks) {
+    failures.push(`C1-structure-centroid:${structureCentroidShift.toFixed(2)}>${L.maxCentroidShiftBlocks}`);
+  }
+  if (greenCentroidShift > L.maxCentroidShiftBlocks) {
+    failures.push(`C1-green-centroid:${greenCentroidShift.toFixed(2)}>${L.maxCentroidShiftBlocks}`);
+  }
+  if (hasWater) {
+    if (waterSpread > L.maxWaterSpread) {
+      failures.push(`C1-water-spread:${waterSpread.toFixed(3)}>${L.maxWaterSpread}`);
+    }
+    if (waterIoU < L.minWaterIoU) {
+      failures.push(`C1-water-iou:${waterIoU.toFixed(3)}<${L.minWaterIoU}`);
+    }
+  }
+  const perStyle = {};
+  for (const s of sigs) {
+    perStyle[s.style] = {
+      structureBlocks: s.structureBlocks,
+      greenBlocks: s.greenBlocks,
+      waterBlocks: s.waterBlocks,
+      structureFrac: +s.structureFrac.toFixed(4),
+      greenFrac: +s.greenFrac.toFixed(4),
+      waterFrac: +s.waterFrac.toFixed(4),
+      structureCentroid: s.structureCentroid,
+      greenCentroid: s.greenCentroid,
+    };
+  }
+  const uniq = [...new Set(failures)];
+  return {
+    tile,
+    ok: uniq.length === 0,
+    skipped: false,
+    failures: uniq,
+    metrics: {
+      styles: sigs.map((s) => s.style),
+      hasWater: !!hasWater,
+      structureSpread: +structureSpread.toFixed(4),
+      greenSpread: +greenSpread.toFixed(4),
+      waterSpread: +waterSpread.toFixed(4),
+      structureIoU: +structureIoU.toFixed(4),
+      greenIoU: +greenIoU.toFixed(4),
+      waterIoU: waterIoU === null ? null : +waterIoU.toFixed(4),
+      structureIoUMean: +structureIoUStats.mean.toFixed(4),
+      greenIoUMean: +greenIoUStats.mean.toFixed(4),
+      waterIoUMean: waterIoUStats ? +waterIoUStats.mean.toFixed(4) : null,
+      structureCentroidShift: +structureCentroidShift.toFixed(2),
+      greenCentroidShift: +greenCentroidShift.toFixed(2),
+      waterCentroidShift: waterCentroidShift === null ? null : +waterCentroidShift.toFixed(2),
+      perStyle,
+    },
+  };
+}
+

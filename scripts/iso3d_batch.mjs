@@ -48,6 +48,8 @@ import {
   analyzeIso3dRgb,
   evaluateIso3dGate,
   buildIso3dSourceMasks,
+  evaluateIso3dConsistency,
+  ISO3D_CONSISTENCY_LIMITS,
 } from "./lib/iso3d_gate.mjs";
 import { compositeIso3dWater } from "./lib/iso3d_water_composite.mjs";
 import { normalizeIso3dLight } from "./lib/iso3d_lightnorm.mjs";
@@ -624,4 +626,52 @@ for (const task of tasks) {
   }
 }
 saveReport();
+// Cross-style consistency gate: group the finished renders per tile and check
+// that the five styles agree on built structure, canopy and (on water tiles)
+// water geometry. Stored separately from each per-cell gate verdict.
+if (!DRY_RUN && report.results.some((r) => r.ok && r.outPath)) {
+  try {
+    const groups = new Map();
+    for (const rec of report.results) {
+      if (!rec || rec.dryRun || !rec.ok || !rec.outPath || !rec.style || !fs.existsSync(rec.outPath)) continue;
+      const key = rec.tile || `z${rec.z}/${rec.x}_${rec.y}`;
+      let g = groups.get(key);
+      if (!g) { g = { tile: key, hasWater: false, renders: new Map() }; groups.set(key, g); }
+      if (rec.promptClass === "WATER_STYLE" || rec.promptClass === "WATER_ONLY") g.hasWater = true;
+      g.renders.set(rec.style, rec);
+    }
+    const consistencyTiles = [];
+    for (const g of groups.values()) {
+      const renders = [];
+      for (const rec of g.renders.values()) {
+        const renderRgb = await loadIso3dRgb(fs.readFileSync(rec.outPath), 256);
+        renders.push({ style: rec.style, seed: rec.seed, renderRgb });
+      }
+      // A retry batch only re-runs the failed styles of a tile, so it checks
+      // the styles it rendered; a normal run expects the whole --styles set.
+      const expectedStyles = RETRY_FROM ? [...g.renders.keys()] : STYLES;
+      consistencyTiles.push(evaluateIso3dConsistency({
+        tile: g.tile,
+        renders,
+        styles: expectedStyles,
+        hasWater: g.hasWater,
+      }));
+    }
+    const passed = consistencyTiles.filter((t) => t.ok).length;
+    report.consistency = {
+      checkedAt: new Date().toISOString(),
+      limits: ISO3D_CONSISTENCY_LIMITS,
+      ok: consistencyTiles.every((t) => t.ok),
+      summary: { tiles: consistencyTiles.length, passed, failed: consistencyTiles.length - passed, expectedStyles: RETRY_FROM ? null : [...STYLES] },
+      tiles: consistencyTiles,
+    };
+    saveReport();
+    console.log(`iso3d-consistency: tiles=${consistencyTiles.length} passed=${passed} failed=${consistencyTiles.length - passed}`);
+    for (const t of consistencyTiles) {
+      if (!t.ok) console.log(`  consistency FAIL ${t.tile}: ${t.failures.join(";")}`);
+    }
+  } catch (e) {
+    console.log("iso3d-consistency: error " + String(e.message).slice(0, 160));
+  }
+}
 console.log(`iso3d-batch: tasks=${tasks.length} calls=${calls} dryRun=${DRY_RUN} report=${REPORT}`);

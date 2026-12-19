@@ -56,6 +56,8 @@ import {
   describeSparseBuiltAnchor,
   ISO3D_SPARSE_SURFACES,
   ISO3D_SPARSE_STYLE_TOKENS,
+  COUNT_LOCK_CLAUSES,
+  countLockClause,
 } from "./lib/iso3d_prompts.mjs";
 import {
   CLASS_REF_SUFFIX,
@@ -95,6 +97,9 @@ import {
   builtHaloLimitFor,
   evaluateIso3dGate,
   buildIso3dSourceMasks,
+  ISO3D_CONSISTENCY_LIMITS,
+  analyzeIso3dBlockSignature,
+  evaluateIso3dConsistency,
 } from "./lib/iso3d_gate.mjs";
 import { compositeIso3dWaterRgb } from "./lib/iso3d_water_composite.mjs";
 import {
@@ -1313,6 +1318,94 @@ const trEmpty = Buffer.alloc(trW * trH * 3);
 for (let i = 0; i < trEmpty.length; i += 3) { trEmpty[i] = 136; trEmpty[i + 1] = 168; trEmpty[i + 2] = 184; }
 const trEmptyRes = stampInfillTreesRgb({ data: trEmpty, width: trW, height: trH, maxTrees: 3, searchStep: 2 });
 check("infill trees: no green parkland -> no-op", trEmptyRes.stats.applied === false && trEmptyRes.stats.trees === 0 && trEmptyRes.stats.candidates === 0);
+// ---------------------------------------------------------------------------
+// Cross-style consistency gate (C1) + style-neutral count lock
+// ---------------------------------------------------------------------------
+check("consistency limits: tight defaults exported", ISO3D_CONSISTENCY_LIMITS.maxStructureSpread === 0.08 && ISO3D_CONSISTENCY_LIMITS.maxGreenSpread === 0.12 && ISO3D_CONSISTENCY_LIMITS.maxWaterSpread === 0.10 && ISO3D_CONSISTENCY_LIMITS.minStructureIoU === 0.5 && ISO3D_CONSISTENCY_LIMITS.minGreenIoU === 0.5 && ISO3D_CONSISTENCY_LIMITS.minWaterIoU === 0.5 && ISO3D_CONSISTENCY_LIMITS.maxCentroidShiftBlocks === 3);
+check("count lock: four class clauses exported and style-neutral", ISO3D_CLASSES.every((c) => typeof COUNT_LOCK_CLAUSES[c] === "string" && COUNT_LOCK_CLAUSES[c].startsWith("COUNT LOCK:")) && /COUNT LOCK: keep the exact number/i.test(countLockClause("LAND")));
+check("count lock: LAND/FOREST clauses avoid water words and built nouns", !WATER_WORDS.test(countLockClause("LAND")) && !BUILT_OBJECT_WORDS.test(countLockClause("LAND")) && !WATER_WORDS.test(countLockClause("FOREST")) && !BUILT_OBJECT_WORDS.test(countLockClause("FOREST")));
+check("count lock: WATER_ONLY clause avoids land objects and built nouns", !LAND_OBJECT_WORDS.test(countLockClause("WATER_ONLY")) && !BUILT_OBJECT_WORDS.test(countLockClause("WATER_ONLY")));
+check("count lock: WATER_STYLE clause avoids built nouns", !BUILT_OBJECT_WORDS.test(countLockClause("WATER_STYLE")));
+for (const style of ISO3D_STYLES) {
+  const land = buildIso3dPrompt({ style, promptClass: "LAND", waterFrac: 0, forestFrac: 0.1, builtFrac: 0.5 });
+  const emptyLand = buildIso3dPrompt({ style, promptClass: "LAND", waterFrac: 0, forestFrac: 0.01, builtFrac: 0.005 });
+  const forest = buildIso3dPrompt({ style, promptClass: "FOREST", waterFrac: 0, forestFrac: 0.7, builtFrac: 0 });
+  const coast = buildIso3dPrompt({ style, promptClass: "WATER_STYLE", waterFrac: 0.15, forestFrac: 0.1, builtFrac: 0.5 });
+  const water = buildIso3dPrompt({ style, promptClass: "WATER_ONLY", waterFrac: 0.8, builtFrac: 0 });
+  check(`count lock ${style}: every class prompt audits ok and carries its class lock`,
+    land.ok && land.prompt.includes(COUNT_LOCK_CLAUSES.LAND)
+    && emptyLand.ok && emptyLand.prompt.includes(COUNT_LOCK_CLAUSES.LAND)
+    && forest.ok && forest.prompt.includes(COUNT_LOCK_CLAUSES.FOREST)
+    && coast.ok && coast.prompt.includes(COUNT_LOCK_CLAUSES.WATER_STYLE)
+    && water.ok && water.prompt.includes(COUNT_LOCK_CLAUSES.WATER_ONLY),
+    [...land.audit.failures, ...emptyLand.audit.failures, ...forest.audit.failures, ...coast.audit.failures, ...water.audit.failures].join(","));
+}
+const STYLE_DENSITY_WORDS = /\b(clean street grids?|lush green|lush emerald|lush parks?|dense tropical|vines|asphalt|highways?|round top-down circular)\b/i;
+check("style surfaces: density / architecture nouns removed from built, empty and sparse tables", ISO3D_STYLES.every((style) =>
+  !STYLE_DENSITY_WORDS.test(ISO3D_SURFACES[style].built) && !STYLE_DENSITY_WORDS.test(ISO3D_SURFACES[style].empty) && !STYLE_DENSITY_WORDS.test(ISO3D_SPARSE_SURFACES[style])));
+function paintGreenChecker(rgb, bx0, by0, bx1, by1) {
+  const B = SIZE / G;
+  for (let by = by0; by < by1; by++) {
+    for (let bx = bx0; bx < bx1; bx++) {
+      for (let y = by * B; y < (by + 1) * B; y++) {
+        for (let x = bx * B; x < (bx + 1) * B; x++) {
+          const c = ((x + y) % 2) ? [70, 132, 72] : [110, 162, 84];
+          const i = (y * rgb.width + x) * 3;
+          rgb.data[i] = c[0]; rgb.data[i + 1] = c[1]; rgb.data[i + 2] = c[2];
+        }
+      }
+    }
+  }
+}
+function geometryRgb(withExtraStructure = false, withExtraGreen = false) {
+  const rgb = makeRgb(BEIGE);
+  paintChecker(rgb, 1, 1, 4, 4);
+  paintGreenChecker(rgb, 10, 10, 13, 13);
+  if (withExtraStructure) paintChecker(rgb, 6, 1, 14, 4);
+  if (withExtraGreen) paintGreenChecker(rgb, 1, 9, 9, 13);
+  return rgb;
+}
+const baseGeometry = geometryRgb();
+check("consistency: block signature uses the 16x16 grid used by the batch gate", analyzeIso3dBlockSignature(baseGeometry, { style: "isometric" }).grid === 16 && analyzeIso3dBlockSignature(baseGeometry, { style: "isometric" }).structureBlocks === 9 && analyzeIso3dBlockSignature(baseGeometry, { style: "isometric" }).greenBlocks === 9);
+const identicalRenders = ISO3D_STYLES.map((style) => ({ style, seed: 42, renderRgb: geometryRgb() }));
+const cPass = evaluateIso3dConsistency({ tile: "t-identical", renders: identicalRenders });
+check("consistency: identical geometry across five styles passes with zero spread and IoU 1", cPass.ok === true && cPass.metrics.structureSpread === 0 && cPass.metrics.greenSpread === 0 && cPass.metrics.structureIoU === 1 && cPass.metrics.greenIoU === 1 && cPass.metrics.structureCentroidShift === 0 && cPass.metrics.greenCentroidShift === 0, cPass.failures.join(","));
+const structureDiverged = ISO3D_STYLES.map((style) => ({ style, seed: 42, renderRgb: style === "cyberpunk" ? geometryRgb(true, false) : geometryRgb() }));
+const cStruct = evaluateIso3dConsistency({ tile: "t-structure", renders: structureDiverged });
+check("consistency: one style adding structure blocks fails spread + IoU + centroid", cStruct.ok === false && cStruct.failures.some((f) => f.startsWith("C1-structure-spread:")) && cStruct.failures.some((f) => f.startsWith("C1-structure-iou:")) && cStruct.failures.some((f) => f.startsWith("C1-structure-centroid:")), cStruct.failures.join(","));
+const greenDiverged = ISO3D_STYLES.map((style) => ({ style, seed: 42, renderRgb: style === "rainforest" ? geometryRgb(false, true) : geometryRgb() }));
+const cGreen = evaluateIso3dConsistency({ tile: "t-green", renders: greenDiverged });
+check("consistency: one style adding canopy blocks fails green spread + IoU + centroid", cGreen.ok === false && cGreen.failures.some((f) => f.startsWith("C1-green-spread:")) && cGreen.failures.some((f) => f.startsWith("C1-green-iou:")) && cGreen.failures.some((f) => f.startsWith("C1-green-centroid:")), cGreen.failures.join(","));
+const missingRenders = ISO3D_STYLES.filter((s) => s !== "isometric").map((style) => ({ style, seed: 42, renderRgb: geometryRgb() }));
+const cMissing = evaluateIso3dConsistency({ tile: "t-missing", renders: missingRenders });
+check("consistency: missing style fails", cMissing.ok === false && cMissing.failures.includes("C1-missing-style:isometric"), cMissing.failures.join(","));
+const seedRenders = ISO3D_STYLES.map((style, i) => ({ style, seed: i === 0 ? 42 : 43, renderRgb: geometryRgb() }));
+const cSeed = evaluateIso3dConsistency({ tile: "t-seed", renders: seedRenders });
+check("consistency: differing seeds fail", cSeed.ok === false && cSeed.failures.some((f) => f.startsWith("C1-seed-mismatch:")), cSeed.failures.join(","));
+const waterRenders = (extraStyle = null) => ISO3D_STYLES.map((style) => {
+  const rgb = makeRgb(BEIGE);
+  const hex = ISO3D_WATER_HEX[style].replace(/^#/, "");
+  const c = [parseInt(hex.slice(0, 2), 16), parseInt(hex.slice(2, 4), 16), parseInt(hex.slice(4, 6), 16)];
+  paintRect(rgb, 0, 192, 256, 256, c);
+  if (style === extraStyle) paintRect(rgb, 0, 0, 192, 128, c);
+  return { style, seed: 42, renderRgb: rgb };
+});
+const cWater = evaluateIso3dConsistency({ tile: "t-water", renders: waterRenders(), hasWater: true });
+check("consistency: identical water footprints pass water spread/IoU", cWater.ok === true && cWater.metrics.waterSpread === 0 && cWater.metrics.waterIoU === 1, cWater.failures.join(","));
+const cWaterBad = evaluateIso3dConsistency({ tile: "t-water-bad", renders: waterRenders("cyberpunk"), hasWater: true });
+check("consistency: extra water footprint fails water spread/IoU", cWaterBad.ok === false && cWaterBad.failures.some((f) => f.startsWith("C1-water-spread:")) && cWaterBad.failures.some((f) => f.startsWith("C1-water-iou:")), cWaterBad.failures.join(","));
+check("consistency: water geometry ignored on dry tiles", evaluateIso3dConsistency({ tile: "t-dry", renders: waterRenders("cyberpunk"), hasWater: false }).ok === true);
+const detSource = makeRgb(BEIGE);
+paintChecker(detSource, 5, 5, 7, 7);
+paintChecker(detSource, 10, 10, 12, 12);
+const detMasks = buildIso3dSourceMasks(detSource, G);
+const detSplit = classifySourceBuiltBlocks({ rgb: detSource, builtMask: detMasks.builtMask, grid: G });
+const detRenders = ISO3D_STYLES.map((style) => {
+  const det = renderIso3dDeterministicRgb({ rgb: detSource, style, builtMask: detSplit.builtMask, treeMask: detSplit.treeMask, waterMask: detMasks.waterMask, grid: G, size: 256 });
+  return { style, seed: 42, renderRgb: { data: Buffer.from(det.data), width: det.width, height: det.height } };
+});
+const cDet = evaluateIso3dConsistency({ tile: "t-det", renders: detRenders });
+check("consistency: deterministic renderer five styles agree on geometry", cDet.ok === true && cDet.metrics.structureIoU === 1, cDet.failures.join(",") + " " + JSON.stringify(cDet.metrics.perStyle));
 console.log(fails.length
   ? `iso3d-smoke: ${pass} passed, ${fails.length} failed\n  ${fails.join("\n  ")}`
   : `iso3d-smoke: ${pass} passed, 0 failed`);

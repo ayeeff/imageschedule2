@@ -83,7 +83,7 @@ export const PARK_TREE_CLAUSE =
 // (the endpoint has no negative-prompt field). Kept free of water words, built
 // nouns, pine/sakura/cherry triggers and SPARSE_FORBIDDEN_RE phrases.
 export const SPARSE_TREE_CANOPY_CLAUSE =
-  "SPARSE TREE CANOPY: render the trees and shrubs visible in input_image_0 as an aerial orthographic view of natural deciduous trees, dense irregular shrubs, and wild understory foliage matched to the surrounding lighting: organic, feathery leaf clusters, visible branching gaps, varying canopy heights, and uneven rounded crowns of mixed olive, deep forest green, and muted sage leaves; add soft dappled cast shadows falling onto the ground, scattered leaf litter, small wild grass tufts, and natural soil and moss transition edges fading into the open ground; matte foliage under neutral overcast daylight, no pixel grid, no sharp straight borders, no pixel art, no blocky edges, no square hedges, no flat vector circles, no glossy plastic leaves, no synthetic turf.";
+  "SPARSE TREE CANOPY: render the trees and shrubs visible in input_image_0 as an aerial orthographic view of natural deciduous trees, clusters of irregular shrubs, and wild understory foliage matched to the surrounding lighting: organic, feathery leaf clusters, visible branching gaps, varying canopy heights, and uneven rounded crowns of mixed olive, deep forest green, and muted sage leaves; add soft dappled cast shadows falling onto the ground, scattered leaf litter, small wild grass tufts, and natural soil and moss transition edges fading into the open ground; matte foliage under neutral overcast daylight, no pixel grid, no sharp straight borders, no pixel art, no blocky edges, no square hedges, no flat vector circles, no glossy plastic leaves, no synthetic turf.";
 
 // Per-style open-ground description for sparse tiles. The five styles drift
 // across sage green, slate blue-grey, warm tan, taupe and saturated green; the
@@ -192,6 +192,27 @@ export const AXONOMETRIC_25D_SPARSE_SUFFIX =
 export const SPARSE_STYLE_SCOPE_CLAUSE =
   "STYLE SCOPE: the art style affects palette, ink outlines, and lighting only; it does not change building count, building size, placement, road layout, or the terrain type of open ground.";
 
+// Cross-style COUNT LOCK shared by every style. The five styles are independent
+// FLUX generations, so any density / architecture / vegetation-quantity noun in
+// a style prompt ("clean street grids", "lush green parks", "dense tropical
+// canopy") biased that style's building and tree counts. The count lock is
+// style-neutral and class-safe (no water nouns on LAND/FOREST, no land or built
+// nouns on WATER_ONLY) and pins counts/size/position to input_image_0.
+export const COUNT_LOCK_CLAUSES = Object.freeze({
+  LAND:
+    "COUNT LOCK: keep the exact number, footprint size and position of every structure, road, parcel, park and vegetation feature visible in input_image_0 unchanged; the art style affects palette, ink outlines and lighting only and must not add, remove, enlarge, shrink or relocate any structure, road, parcel or vegetation.",
+  FOREST:
+    "COUNT LOCK: keep the exact number, footprint size, position and extent of every canopy cluster, clearing, ridge and ground feature visible in input_image_0 unchanged; the art style affects palette, ink outlines and lighting only and must not add, remove, enlarge, shrink or relocate any foliage or terrain.",
+  WATER_STYLE:
+    "COUNT LOCK: keep the exact number, footprint size and position of every structure, road, parcel, vegetation feature and shoreline visible in input_image_0 unchanged; the art style affects palette, ink outlines and lighting only and must not add, remove, enlarge, shrink or relocate any structure, vegetation or shoreline.",
+  WATER_ONLY:
+    "COUNT LOCK: keep the exact number, size, position and extent of every shoreline, channel, open-water area and ripple pattern visible in input_image_0 unchanged; the art style affects palette, ink outlines and lighting only and must not add, remove, enlarge, shrink or relocate any shoreline or open-water feature.",
+});
+
+export function countLockClause(cls) {
+  return COUNT_LOCK_CLAUSES[cls] || "";
+}
+
 export const SPARSE_LOCK_REQUIRED = /FOOTPRINT LOCK:/;
 export const SPARSE_SCOPE_REQUIRED =
   /STYLE SCOPE: the art style affects palette, ink outlines,? and lighting only/i;
@@ -285,24 +306,24 @@ export const FLAT2D_WORDS =
 // footprints; `empty` never names a building, tower, roof, or facade.
 export const ISO3D_SURFACES = Object.freeze({
   isometric: {
-    built: "sunlit 2.5D rooftops with short shaded side facades, clean street grids matching input_image_0, sandy-beige roads, green parks, and flat treetop canopies",
-    empty: "sandy-beige open ground, clean street grids matching input_image_0, gray roads, green parks, and flat treetop canopies",
+    built: "sunlit 2.5D rooftops with short shaded side facades, sandy-beige road surfaces, muted green park surfaces, and flat treetop canopies in the isometric palette",
+    empty: "sandy-beige open ground, pale road surfaces, muted green park surfaces, and flat treetop canopies in the isometric palette",
   },
   studioghibli: {
-    built: "crisp sunlit 2.5D rooftops with short shaded side facades, clean street grids matching input_image_0, sandy-beige roads, lush green parks, and hand-painted flat treetops",
-    empty: "sandy-beige open ground, calm sandy-beige roads, lush green parks, and hand-painted flat treetops",
+    built: "crisp sunlit 2.5D rooftops with short shaded side facades, calm sandy-beige road surfaces, soft green park surfaces, and hand-painted flat treetops in the studio ghibli palette",
+    empty: "sandy-beige open ground, calm sandy-beige road surfaces, soft green park surfaces, and hand-painted flat treetops in the studio ghibli palette",
   },
   cyberpunk: {
     built: "sunlit 2.5D rooftops with short sunlit and shaded side facades over medium cool-gray open ground matching the restyled upper districts (no beige or tan terrain), desaturated slate-gray roadways (#4f5a68) matching input_image_0, muted teal-green parks, flat treetop clusters, and bright cyan, amber and magenta accents restricted to rooftops, trim and window strips",
     empty: "medium cool-gray open ground, desaturated slate-gray roadways (#4f5a68) matching input_image_0, muted teal-green parks, and flat treetop clusters",
   },
   sinosphere: {
-    built: "dark-slate and glazed 2.5D rooftops with short shaded side facades, warm stone streets, grey asphalt highways matching input_image_0, and flat round top-down circular green tree canopies",
-    empty: "warm stone open ground, warm stone streets, grey asphalt highways matching input_image_0, and flat round top-down circular green tree canopies",
+    built: "dark-slate and glazed 2.5D rooftops with short shaded side facades, warm stone paving, grey paved roads matching input_image_0, and green tree canopies in the sinosphere palette",
+    empty: "warm stone open ground, warm stone paving, grey paved roads matching input_image_0, and green tree canopies in the sinosphere palette",
   },
   rainforest: {
-    built: "warm timber and terracotta 2.5D rooftops with short shaded side facades, lush emerald vines, dense tropical canopy with coral-red blossoms, and warm stone paths matching input_image_0",
-    empty: "warm stone paths and open ground matching input_image_0, and lush emerald tropical canopy with coral-red blossoms",
+    built: "warm timber and terracotta 2.5D rooftops with short shaded side facades, emerald foliage accents, coral-red blossom accents, and warm stone paths matching input_image_0",
+    empty: "warm stone paths and open ground matching input_image_0, with emerald tropical foliage accents and coral-red blossom accents",
   },
 });
 
@@ -311,15 +332,15 @@ export const ISO3D_SURFACES = Object.freeze({
 // claims that contradict a sparse source tile.
 export const ISO3D_SPARSE_SURFACES = Object.freeze({
   isometric:
-    "sunlit 2.5D rooftops with short shaded side facades, sandy-beige roads, green vegetation, and flat treetop canopies in the isometric palette",
+    "sunlit 2.5D rooftops with short shaded side facades, sandy-beige roads, muted green vegetation, and flat treetop canopies in the isometric palette",
   studioghibli:
-    "crisp sunlit 2.5D rooftops with short shaded side facades, calm sandy-beige roads, lush green vegetation, and hand-painted flat treetops in the studio ghibli palette",
+    "crisp sunlit 2.5D rooftops with short shaded side facades, calm sandy-beige roads, soft green vegetation, and hand-painted flat treetops in the studio ghibli palette",
   cyberpunk:
     "sunlit 2.5D rooftops with short sunlit and shaded side facades, desaturated slate-gray roadways (#4f5a68) on the existing roads, muted teal-green vegetation, flat treetop clusters, and bright cyan, amber and magenta accents restricted to rooftops, trim and window strips; medium cool-gray ground only on existing built surfaces, keeping open ground in input_image_0's natural colors",
   sinosphere:
-    "dark-slate and glazed 2.5D rooftops with short shaded side facades, grey asphalt roads, and flat round top-down circular green tree canopies in the sinosphere palette",
+    "dark-slate and glazed 2.5D rooftops with short shaded side facades, grey paved roads, and green tree canopies in the sinosphere palette",
   rainforest:
-    "warm timber and terracotta 2.5D rooftops with short shaded side facades, lush emerald tropical vegetation with coral-red blossoms, and warm stone paths in the rainforest palette",
+    "warm timber and terracotta 2.5D rooftops with short shaded side facades, emerald tropical foliage accents with coral-red blossom accents, and warm stone paths in the rainforest palette",
 });
 
 // Sparse-tile style tokens: GLOBAL_STYLE_TOKENS with the cyberpunk whole-frame
@@ -525,6 +546,10 @@ export function buildIso3dPrompt({
   // Sparse tiles lock the open-ground surface per style so the foliage wording
   // never re-tints the empty lower ground.
   const groundLock = sparseBuilt ? " " + sparseGroundLockClause(style) : "";
+  // Style-neutral count lock carried by every class and every style: pins the
+  // number, footprint size and position of scene features to input_image_0 so
+  // palette/linework styles cannot change the built / canopy massing.
+  const countLock = countLockClause(cls);
   let prompt;
   if (cls === "LAND") {
     prompt = [
@@ -541,6 +566,7 @@ export function buildIso3dPrompt({
       groundLock.trim(),
       "The entire tile is dry solid ground.",
       PRESERVE_ONLY_CLAUSE,
+      countLock,
       anchor.trim(),
       DRY_LAND_CLAUSE,
       suffix,
@@ -562,6 +588,7 @@ export function buildIso3dPrompt({
       waterClause.trim(),
       "Solid dry ground everywhere outside any marked blue area.",
       PRESERVE_ONLY_CLAUSE,
+      countLock,
       anchor.trim(),
       "Use input_image_1 (palette and linework swatch card) ONLY for tree linework, foliage palette and canopy tones; it is a colour and ink swatch with no scene, so NEVER copy or invent layout or geometry from it.",
       AXONOMETRIC_25D_GROUND_SUFFIX,
@@ -581,6 +608,7 @@ export function buildIso3dPrompt({
       "Keep all open water calm and open, with no structures on it.",
       bridgeRule.trim(),
       PRESERVE_ONLY_CLAUSE,
+      countLock,
       anchor.trim(),
       "Use input_image_1 (palette and linework swatch card) ONLY for water colour, ripple linework, and ink style; it is a colour and ink swatch with no scene, so NEVER copy or invent layout or geometry from it. Do not widen or decorate the shoreline: no beach, no sand, no rocks, no trees, no land strip along the water's edge.",
       AXONOMETRIC_25D_WATER_SUFFIX,
@@ -608,6 +636,7 @@ export function buildIso3dPrompt({
       UNIFIED_WATER_RULE,
       "Keep all remaining land dry solid ground.",
       PRESERVE_ONLY_CLAUSE,
+      countLock,
       anchor.trim(),
       "Use input_image_1 (palette and linework swatch card) ONLY for style, sand palette, linework and water palette; it is a colour and ink swatch with no scene, so NEVER copy or invent layout or geometry from it. Keep the water boundary exactly where input_image_0 shows it: do not widen, shrink, or reshape the water; no rocks or tree fringe along the water's edge.",
       suffix,
