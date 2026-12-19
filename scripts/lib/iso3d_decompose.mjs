@@ -47,6 +47,17 @@ export const ISO3D_DECOMPOSE_DEFAULTS = Object.freeze({
   scaleCapMinExtrusionPx: 1,
   scaleCapMaxExtrusionPx: 12,
   extrusionShade: Object.freeze([212, 208, 200]),
+  // v18 footprint vs parcel split: a detected box is a parcel / courtyard / lot
+  // hull when its side is at least parcelMinSidePx (at the 1024px reference) and
+  // its component pixels fill at most parcelMaxFill of the bounding rectangle.
+  // Parcels are stripped from the building mask and dimmed to a faint ground
+  // tint in structure_map.png; compact large buildings (high fill) stay
+  // individual footprints. The separate parcel map keeps them for audition/QA.
+  parcelMinSidePx: 64,
+  parcelMaxFill: 0.60,
+  parcelRefSize: 1024,
+  parcelFill: Object.freeze([233, 231, 227]),
+  parcelLine: Object.freeze([182, 185, 190]),
 });
 
 const clampByte = (v) => (v <= 0 ? 0 : v >= 255 ? 255 : Math.round(v));
@@ -338,14 +349,37 @@ export function decomposeIso3dSourceRgb({
   const detection = detectIso3dFootprints({ rgb: sourceRgb, builtMask, grid: G, options: options.detection || {} });
   const footprints = detection.footprints || [];
 
-  // Pixel building mask from detected footprint rectangles.
+  // v18 footprint vs parcel layers. Large low-fill boxes are courtyard/lot/
+  // merged-hull parcels: they stay in the parcel layer only and never enter the
+  // building mask or primary geometry. Compact boxes stay individual footprints.
+  const parcelScale = Math.min(W, H) / Math.max(1, O.parcelRefSize || 1024);
+  const parcelMinSide = Math.max(8, Math.round((O.parcelMinSidePx || 0) * parcelScale));
+  const classified = footprints.map((f, index) => {
+    const bboxArea = Math.max(1, Math.round(f.w) * Math.round(f.h));
+    const compArea = Math.max(1, Math.round(Number.isFinite(f.area) ? f.area : f.w * f.h));
+    const fillRatio = compArea / bboxArea;
+    const side = Math.max(f.w, f.h);
+    const parcel = side >= parcelMinSide && fillRatio <= O.parcelMaxFill;
+    return { index, footprint: f, layer: parcel ? "parcel" : "footprint", fillRatio, side };
+  });
+  const layerFootprints = classified.filter((c) => c.layer === "footprint").map((c) => c.footprint);
+  const layerParcels = classified.filter((c) => c.layer === "parcel").map((c) => c.footprint);
+
+  // Pixel building mask from individual footprint rectangles only.
   const building = new Uint8Array(total);
-  for (const f of footprints) {
+  for (const f of layerFootprints) {
     const x0 = Math.round(f.x), y0 = Math.round(f.y);
     fillRectMask(building, W, H, x0, y0, x0 + Math.max(1, Math.round(f.w)), y0 + Math.max(1, Math.round(f.h)));
   }
   let buildingRawPixels = 0;
   for (let p = 0; p < total; p++) if (building[p]) buildingRawPixels++;
+  const parcelMask = new Uint8Array(total);
+  for (const f of layerParcels) {
+    const x0 = Math.round(f.x), y0 = Math.round(f.y);
+    fillRectMask(parcelMask, W, H, x0, y0, x0 + Math.max(1, Math.round(f.w)), y0 + Math.max(1, Math.round(f.h)));
+  }
+  let parcelPixels = 0;
+  for (let p = 0; p < total; p++) if (parcelMask[p]) parcelPixels++;
 
   // v17 pre-pass clamp: each detected footprint's component pixel area caps the
   // roof extrusion cue proportionally to sqrt(area), and the perimeter guard
@@ -353,7 +387,9 @@ export function decomposeIso3dSourceRgb({
   const guard = resolveBorderGuard(W, H, O);
   const maxExtrusionCap = Math.max(1, Math.round(O.scaleCapMaxExtrusionPx * Math.min(W, H) / Math.max(1, O.borderMarginRef || 1024)));
   const minExtrusionPx = Math.max(1, Math.round(O.scaleCapMinExtrusionPx * Math.min(W, H) / Math.max(1, O.borderMarginRef || 1024)));
-  const footprintScale = footprints.map((f, index) => {
+  const footprintScale = classified.map((entry) => {
+    const f = entry.footprint;
+    const index = entry.index;
     const compArea = Math.max(1, Math.round(Number.isFinite(f.area) ? f.area : f.w * f.h));
     const sqrtArea = Math.sqrt(compArea);
     const rawExtrusion = O.scaleCapExtrusionK * sqrtArea;
@@ -366,7 +402,7 @@ export function decomposeIso3dSourceRgb({
         if (guard.active[y * W + x]) { active = true; break; }
       }
     }
-    return { index, footprint: f, componentArea: compArea, sqrtArea: +sqrtArea.toFixed(2), maxExtrusionPx, capped: rawExtrusion > maxExtrusionCap + 0.5, side: Math.max(f.w, f.h), active };
+    return { index, footprint: f, layer: entry.layer, fillRatio: +entry.fillRatio.toFixed(3), componentArea: compArea, sqrtArea: +sqrtArea.toFixed(2), maxExtrusionPx, capped: rawExtrusion > maxExtrusionCap + 0.5, side: Math.max(f.w, f.h), active };
   });
   // Erase every footprint pixel outside the active interior mask.
   let buildingPixels = 0;
@@ -375,7 +411,10 @@ export function decomposeIso3dSourceRgb({
     if (building[p]) buildingPixels++;
   }
   const erasedBuildingPixels = buildingRawPixels - buildingPixels;
-  const activeFootprintCount = footprintScale.filter((fs) => fs.active).length;
+  const activeFootprintCount = footprintScale.filter((fs) => fs.layer === "footprint" && fs.active).length;
+  const activeParcelCount = footprintScale.filter((fs) => fs.layer === "parcel" && fs.active).length;
+  let parcelActivePixels = 0;
+  for (let p = 0; p < total; p++) if (parcelMask[p] && guard.active[p]) parcelActivePixels++;
 
   const wm = pixelWaterMask({ sourceRgb, waterMask, grid: G, O });
   const waterPx = wm.mask;
@@ -417,12 +456,26 @@ export function decomposeIso3dSourceRgb({
       sData[i] = O.waterFill[0]; sData[i + 1] = O.waterFill[1]; sData[i + 2] = O.waterFill[2];
     }
   }
-  // Light footprint fill (never a dark flat slab) + thin outline + a capped
-  // roof extrusion shade band. The band height is sqrt(component area) capped,
-  // so sub-20px dots stay flat/low-profile and oversized footprints never gain
-  // a tall extrusion cue.
+  // Parcel layer: large low-fill lot/courtyard hulls are stripped from the
+  // primary geometry and only dimmed to a faint ground tint (no outline, no
+  // extrusion band) so adjacent boxes cannot fuse into a compound.
   for (const fs of footprintScale) {
-    if (!fs.active) continue;
+    if (fs.layer !== "parcel" || !fs.active) continue;
+    const f = fs.footprint;
+    const px0 = Math.max(0, Math.min(W, Math.round(f.x)));
+    const py0 = Math.max(0, Math.min(H, Math.round(f.y)));
+    const px1 = Math.max(px0, Math.min(W, Math.round(f.x + f.w)));
+    const py1 = Math.max(py0, Math.min(H, Math.round(f.y + f.h)));
+    for (let y = py0; y < py1; y++) for (let x = px0; x < px1; x++) {
+      if (guard.active[y * W + x]) setPixel(sData, W, H, x, y, O.parcelFill);
+    }
+  }
+  // Light footprint fill (never a dark flat slab) + thin outline + a capped
+  // roof extrusion shade band. Only individual footprints are drawn; the band
+  // height is sqrt(component area) capped, so sub-20px dots stay flat and
+  // oversized footprints never gain a tall extrusion cue.
+  for (const fs of footprintScale) {
+    if (fs.layer !== "footprint" || !fs.active) continue;
     const f = fs.footprint;
     const x0 = Math.max(0, Math.min(W, Math.round(f.x)));
     const y0 = Math.max(0, Math.min(H, Math.round(f.y)));
@@ -479,6 +532,22 @@ export function decomposeIso3dSourceRgb({
   }
 
   const density = classifyIso3dDensityClass({ cls: cls || "LAND", builtFrac: builtFrac == null ? 0 : builtFrac, options: O });
+  // Separate parcel map (audit/QA only, never sent to FLUX): full parcel
+  // outlines on the flat ground base so the stripped lot boxes stay inspectable.
+  const pData = Uint8Array.from(sData);
+  for (const fs of footprintScale) {
+    if (fs.layer !== "parcel" || !fs.active) continue;
+    const f = fs.footprint;
+    const x0 = Math.max(0, Math.min(W, Math.round(f.x)));
+    const y0 = Math.max(0, Math.min(H, Math.round(f.y)));
+    const x1 = Math.max(x0, Math.min(W, Math.round(f.x + f.w)));
+    const y1 = Math.max(y0, Math.min(H, Math.round(f.y + f.h)));
+    for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
+      if (!guard.active[y * W + x]) continue;
+      if (x - x0 < 1 || x1 - 1 - x < 1 || y - y0 < 1 || y1 - 1 - y < 1) setPixel(pData, W, H, x, y, O.parcelLine);
+      else setPixel(pData, W, H, x, y, O.parcelFill);
+    }
+  }
   const sub20 = footprintScale.filter((fs) => fs.side < 20);
   const scaleCap = {
     extrusionK: O.scaleCapExtrusionK,
@@ -510,10 +579,28 @@ export function decomposeIso3dSourceRgb({
     openGroundPixelsLocked: Math.max(0, guard.activePixels - buildingPixels - waterPixels),
     structureBaseVariance: 0,
   };
+  const footprintLayers = {
+    rule: { parcelMinSidePx: O.parcelMinSidePx, parcelMaxFill: O.parcelMaxFill, parcelRefSize: O.parcelRefSize, parcelMinSideAtTile: parcelMinSide },
+    totalDetected: footprints.length,
+    individualCount: layerFootprints.length,
+    parcelCount: layerParcels.length,
+    activeIndividualCount: activeFootprintCount,
+    activeParcelCount,
+    parcelRawPixels: parcelPixels,
+    parcelActivePixels,
+    parcelStrippedPixels: Math.max(0, parcelPixels - parcelActivePixels),
+    parcelMaxSide: layerParcels.reduce((m, f) => Math.max(m, Math.round(Math.max(f.w, f.h))), 0),
+    maxParcelFill: +footprintScale.filter((fs) => fs.layer === "parcel").reduce((m, fs) => Math.max(m, fs.fillRatio), 0).toFixed(3),
+    minIndividualFill: +footprintScale.filter((fs) => fs.layer === "footprint").reduce((m, fs) => Math.min(m, fs.fillRatio), 1).toFixed(3),
+  };
   const stats = {
     width: W,
     height: H,
     footprintCount: footprints.length,
+    individualFootprintCount: footprintLayers.individualCount,
+    parcelCount: footprintLayers.parcelCount,
+    parcelPixels: footprintLayers.parcelRawPixels,
+    footprintLayers,
     buildingPixels,
     roadPixels,
     roadCenterlinePixels,
@@ -534,6 +621,7 @@ export function decomposeIso3dSourceRgb({
     height: H,
     structureRgb: { data: Buffer.from(sData.buffer, sData.byteOffset, sData.byteLength), width: W, height: H },
     qaMaskRgb: { data: Buffer.from(qaData.buffer, qaData.byteOffset, qaData.byteLength), width: W, height: H },
+    parcelRgb: { data: Buffer.from(pData.buffer, pData.byteOffset, pData.byteLength), width: W, height: H },
     channels: {
       building,
       road: roadPx,
@@ -541,6 +629,7 @@ export function decomposeIso3dSourceRgb({
       roadStroke,
       water: waterPx,
       waterBoundary: waterStroke,
+      parcel: parcelMask,
     },
     masks: {
       buildingMask: building,
@@ -548,6 +637,7 @@ export function decomposeIso3dSourceRgb({
       roadCenterlineMask: roadCenterline,
       waterMask: waterPx,
       waterBoundaryMask: waterStroke,
+      parcelMask,
     },
     density,
     densityClass: density.densityClass,
@@ -556,9 +646,12 @@ export function decomposeIso3dSourceRgb({
     perimeterWeight: guard.weight,
     footprintScale: footprintScale.map((fs) => ({
       x: fs.footprint.x, y: fs.footprint.y, w: fs.footprint.w, h: fs.footprint.h,
-      side: fs.side, componentArea: fs.componentArea, sqrtArea: fs.sqrtArea,
+      side: fs.side, layer: fs.layer, fillRatio: fs.fillRatio,
+      componentArea: fs.componentArea, sqrtArea: fs.sqrtArea,
       maxExtrusionPx: fs.maxExtrusionPx, capped: fs.capped, active: fs.active,
     })),
-    isolation: { scaleCap, perimeterGuard, maskIsolation },
+    footprintBoxes: layerFootprints.map((f) => ({ x: f.x, y: f.y, w: f.w, h: f.h, area: f.area, side: f.side })),
+    parcelBoxes: layerParcels.map((f) => ({ x: f.x, y: f.y, w: f.w, h: f.h, area: f.area, side: f.side, fillRatio: +(f.area / (f.w * f.h)).toFixed(3) })),
+    isolation: { scaleCap, perimeterGuard, maskIsolation, footprintLayers },
   };
 }

@@ -17,6 +17,16 @@ export const ISO3D_VECTOR_OVERLAY_DEFAULTS = Object.freeze({
   preserveBuildings: true,
 });
 
+// v18 verification overlay: source contour lines (building footprint contours,
+// road strokes, water boundary) drawn at 30% opacity over the finished render.
+export const ISO3D_CONTOUR_OVERLAY_DEFAULTS = Object.freeze({
+  opacity: 0.30,
+  buildingRgb: Object.freeze([235, 64, 64]),
+  roadRgb: Object.freeze([245, 170, 50]),
+  waterRgb: Object.freeze([64, 168, 255]),
+  channelThreshold: 128,
+});
+
 function clampByte(v) {
   return v <= 0 ? 0 : v >= 255 ? 255 : Math.round(v);
 }
@@ -96,6 +106,75 @@ export function compositeIso3dVectorOverlayRgb({
     waterPixels,
     skippedBuilding,
     changedPixels: changed,
+    roadRgb: [...roadRgb],
+    waterRgb: [...waterRgb],
+  };
+  return { data: Buffer.from(out.buffer, out.byteOffset, out.byteLength), width: W, height: H, applied: stats.applied, stats };
+}
+
+/** Source contour overlay at 30% opacity (verification artifact, not a render pass). */
+export function composeIso3dContourOverlayRgb({
+  renderRgb,
+  qaMask,
+  opacity = ISO3D_CONTOUR_OVERLAY_DEFAULTS.opacity,
+  buildingRgb = ISO3D_CONTOUR_OVERLAY_DEFAULTS.buildingRgb,
+  roadRgb = ISO3D_CONTOUR_OVERLAY_DEFAULTS.roadRgb,
+  waterRgb = ISO3D_CONTOUR_OVERLAY_DEFAULTS.waterRgb,
+  threshold = ISO3D_CONTOUR_OVERLAY_DEFAULTS.channelThreshold,
+} = {}) {
+  if (!renderRgb || !renderRgb.data) throw new Error("iso3d-contour-overlay: renderRgb required");
+  if (!qaMask) throw new Error("iso3d-contour-overlay: qaMask required");
+  const alpha = Math.max(0, Math.min(1, Number(opacity)));
+  const { width: W, height: H } = renderRgb;
+  const src = renderRgb.data;
+  const ch = maskChannels(qaMask);
+  const mw = qaMask.width || W, mh = qaMask.height || H;
+  // Scale the building mask to render resolution for an exact pixel contour.
+  const building = new Uint8Array(W * H);
+  for (let y = 0; y < H; y++) {
+    const my = mh === H ? y : Math.min(mh - 1, Math.floor((y * mh) / H));
+    for (let x = 0; x < W; x++) {
+      const mx = mw === W ? x : Math.min(mw - 1, Math.floor((x * mw) / W));
+      if (ch.building && ch.building[my * mw + mx] >= threshold) building[y * W + x] = 1;
+    }
+  }
+  const atMask = (mask, x, y) => {
+    if (!mask) return false;
+    const mx = mw === W ? x : Math.min(mw - 1, Math.floor((x * mw) / W));
+    const my = mh === H ? y : Math.min(mh - 1, Math.floor((y * mh) / H));
+    return mask[my * mw + mx] >= threshold;
+  };
+  const out = Uint8Array.from(src);
+  let buildingPixels = 0, roadPixels = 0, waterPixels = 0, changed = 0;
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      const p = y * W + x;
+      let line = null, kind = 0;
+      if (building[p]) {
+        const boundary = x === 0 || y === 0 || x === W - 1 || y === H - 1
+          || !building[p - 1] || !building[p + 1] || !building[p - W] || !building[p + W];
+        if (boundary) { line = buildingRgb; kind = 1; }
+      }
+      if (!line && atMask(ch.road, x, y)) { line = roadRgb; kind = 2; }
+      else if (!line && atMask(ch.waterBoundary, x, y)) { line = waterRgb; kind = 3; }
+      if (!line) continue;
+      if (kind === 1) buildingPixels++; else if (kind === 2) roadPixels++; else waterPixels++;
+      const i = p * 3;
+      const r = clampByte(src[i] * (1 - alpha) + line[0] * alpha);
+      const g = clampByte(src[i + 1] * (1 - alpha) + line[1] * alpha);
+      const b = clampByte(src[i + 2] * (1 - alpha) + line[2] * alpha);
+      if (r !== src[i] || g !== src[i + 1] || b !== src[i + 2]) changed++;
+      out[i] = r; out[i + 1] = g; out[i + 2] = b;
+    }
+  }
+  const stats = {
+    applied: changed > 0,
+    opacity: alpha,
+    buildingContourPixels: buildingPixels,
+    roadPixels,
+    waterPixels,
+    changedPixels: changed,
+    buildingRgb: [...buildingRgb],
     roadRgb: [...roadRgb],
     waterRgb: [...waterRgb],
   };

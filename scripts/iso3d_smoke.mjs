@@ -159,17 +159,21 @@ import {
   ISO3D_WATER_LOCK_RGB,
   ISO3D_WATER_LOCK_DEFAULTS,
   compositeIso3dVectorOverlayRgb,
+  composeIso3dContourOverlayRgb,
+  ISO3D_CONTOUR_OVERLAY_DEFAULTS,
   lockIso3dWaterRgb,
 } from "./lib/iso3d_vector_composite.mjs";
 import {
   ISO3D_FANOUT_QA_LIMITS,
   ISO3D_UNRENDERED_LIMITS,
   ISO3D_ISOLATION_LIMITS,
+  ISO3D_ALIGNMENT_LIMITS,
   labHistogramFromRgb,
   labHistogramDistance,
   labStatsFromRgb,
   evaluateIso3dFanoutQa,
   evaluateIso3dIsolationQa,
+  evaluateIso3dFootprintAlignmentQa,
   evaluateIso3dStyleDivergence,
   evaluateIso3dUnrenderedGate,
 } from "./lib/iso3d_fanout_qa.mjs";
@@ -178,11 +182,16 @@ import {
   applyIso3dMaskIsolationRgb,
 } from "./lib/iso3d_mask_isolation.mjs";
 import {
+  ISO3D_COMPONENT_COMPOSITE_DEFAULTS,
+  applyIso3dComponentCompositeRgb,
+} from "./lib/iso3d_component_composite.mjs";
+import {
   ISO3D_FANOUT_STYLE_TOKENS,
   ISO3D_FANOUT_SURFACE_DIRECTIVES,
   ISO3D_FANOUT_BIOME_DIRECTIVES,
   ISO3D_FANOUT_SCALE_LOCK_DIRECTIVE,
   ISO3D_FANOUT_EMPTY_SCALE_LOCK_DIRECTIVE,
+  ISO3D_FANOUT_LAYOUT_LOCK_DIRECTIVE,
   ISO3D_FANOUT_PROMPT_MAX_CHARS,
   ISO3D_GEOMETRY_PASS_PROMPT,
   ISO3D_GEOMETRY_PASS_PROMPT_MAX_CHARS,
@@ -2197,6 +2206,112 @@ check("v17 isolation QA: flags high border edge energy on a striped tile", (() =
   return diag.ok === false && diag.failures.includes("FAIL_BORDER_BLEED") && diag.border_edge_energy > ISO3D_ISOLATION_LIMITS.maxBorderEdgeEnergy && diag.max_box_area_ratio <= ISO3D_ISOLATION_LIMITS.maxBoxAreaRatio;
 })(), "isolation QA did not flag border bleed");
 check("v17 isolation QA: new limits exist without changing existing QA/unrendered limits", ISO3D_ISOLATION_LIMITS.maxBoxAreaRatio > 0 && ISO3D_ISOLATION_LIMITS.maxBorderEdgeEnergy > 0 && ISO3D_FANOUT_QA_LIMITS.minGeometryRecall === 0.35 && ISO3D_FANOUT_QA_LIMITS.minStyleDivergence === 0.08 && ISO3D_UNRENDERED_LIMITS.minLandContrastRatio === 0.45);
+// v18 footprint/parcel split + layout lock + component composite + alignment QA
+const v18Src = makeRgb([205, 198, 182]);
+// Hollow 100x50 outline = one low-fill parcel hull (fill ~0.06).
+paintRect(v18Src, 20, 150, 120, 152, [34, 32, 30]);
+paintRect(v18Src, 20, 198, 120, 200, [34, 32, 30]);
+paintRect(v18Src, 20, 150, 22, 200, [34, 32, 30]);
+paintRect(v18Src, 118, 150, 120, 200, [34, 32, 30]);
+// Compact 60x60 building = high fill, stays an individual footprint.
+paintRect(v18Src, 150, 120, 210, 180, [34, 32, 30]);
+// Small 6x6 dot = individual footprint.
+paintRect(v18Src, 130, 126, 136, 132, [34, 32, 30]);
+const v18Dec = decomposeIso3dSourceRgb({ sourceRgb: v18Src, builtMask: null, waterMask: null, grid: G, cls: "LAND", builtFrac: 0.1 });
+check("v18 decompose: large low-fill parcel hull is split out of the individual footprint layer", (() => {
+  const fl = v18Dec.stats.footprintLayers;
+  const parcel = v18Dec.parcelBoxes.find((b) => b.w >= 80 && b.h >= 40);
+  return fl.rule.parcelMinSideAtTile === 16 && fl.parcelCount === 1 && fl.individualCount >= 2 && fl.maxParcelFill <= 0.6 && !!parcel && parcel.fillRatio < 0.2 && v18Dec.stats.parcelPixels > 0 && v18Dec.stats.individualFootprintCount === fl.individualCount;
+})(), JSON.stringify(v18Dec.stats.footprintLayers));
+check("v18 decompose: parcels stay out of qa_mask/building pixels and are only dimmed in structure_map", (() => {
+  const q = v18Dec.qaMaskRgb.data, sd = v18Dec.structureRgb.data, pd = v18Dec.parcelRgb.data;
+  const pi = (175 * SIZE + 70) * 3;
+  const sMid = (150 * SIZE + 180) * 3;
+  const sEdge = (150 * SIZE + 20) * 3;
+  return q[pi] === 0 && sd[pi] === 233 && sd[pi + 1] === 231 && sd[pi + 2] === 227
+    && sd[sMid] === 226 && sd[sMid + 1] === 223 && sd[sMid + 2] === 216
+    && pd[sEdge] === 182 && pd[sEdge + 1] === 185 && pd[sEdge + 2] === 190
+    && v18Dec.stats.buildingPixels === (() => { let n = 0; for (let p = 0; p < SIZE * SIZE; p++) if (q[p * 3] >= 128) n++; return n; })();
+})());
+const v18Layout = buildIso3dFanoutPrompt({ style: "sinosphere", promptClass: "LAND", waterFrac: 0.2, builtFrac: 0.15, forestFrac: 0.2, densityClass: "SPARSE", route: "COASTAL_SPARSE", biomeTier: "SUBURBAN_MIXED", geometrySource: "structure", strict: true });
+check("v18 layout lock: sparse prompt carries the exact 1:1 box-to-roof directive and never-layout reference cue", v18Layout.ok === true && v18Layout.layoutLock === ISO3D_FANOUT_LAYOUT_LOCK_DIRECTIVE && v18Layout.prompt.includes("strict 1-to-1 footprint alignment, roofs flush with box edges, separate structures per box, no merging boxes into one compound, do not turn boxes into roads") && v18Layout.prompt.includes("Layout lock:") && v18Layout.prompt.includes("palette, texture, linework only, never layout"), v18Layout.audit.failures.join(","));
+check("v18 layout lock: geometry pass carries the exact 1:1 directive", buildIso3dGeometryPassPrompt({ strict: true }).prompt.includes(ISO3D_FANOUT_LAYOUT_LOCK_DIRECTIVE) && ISO3D_GEOMETRY_PASS_PROMPT.includes("roofs flush with box edges"));
+check("v18 layout lock: all style/route/tier/render combinations stay under 1400 chars with the directive", (() => {
+  return ISO3D_STYLES.every((style) => ["STANDARD", "COASTAL_SPARSE"].every((route) => ["URBAN_DENSE", "SUBURBAN_MIXED", "EMPTY_PLAINS_COASTAL"].every((biomeTier) => ["structure", "render"].every((geometrySource) => {
+    const p = buildIso3dFanoutPrompt({ style, promptClass: "LAND", waterFrac: 0.2, builtFrac: 0.04, forestFrac: 0.1, densityClass: "SPARSE", route, biomeTier, geometrySource, strict: true });
+    return p.ok && p.prompt.length <= ISO3D_FANOUT_PROMPT_MAX_CHARS && p.prompt.includes(ISO3D_FANOUT_LAYOUT_LOCK_DIRECTIVE);
+  }))));
+})());
+check("v18 component composite: edge-locks the feathered boundary, preserves the interior, and clamps exterior roof spill", (() => {
+  const W = 64, H = 64;
+  const data = Buffer.alloc(W * H * 3);
+  for (let p = 0; p < W * H; p++) { data[p * 3] = 120; data[p * 3 + 1] = 110; data[p * 3 + 2] = 90; }
+  for (let y = 20; y < 44; y++) for (let x = 20; x < 44; x++) { const i = (y * W + x) * 3; data[i] = 200; data[i + 1] = 50; data[i + 2] = 50; }
+  const spillI = (32 * W + 19) * 3; data[spillI] = 250; data[spillI + 1] = 250; data[spillI + 2] = 250;
+  const building = new Uint8Array(W * H);
+  for (let y = 20; y < 44; y++) for (let x = 20; x < 44; x++) building[y * W + x] = 255;
+  const out = applyIso3dComponentCompositeRgb({ renderRgb: { data, width: W, height: H }, qaMaskRgb: { width: W, height: H, channels: { building } }, style: "isometric" });
+  const insideI = (32 * W + 32) * 3, edgeI = (32 * W + 20) * 3;
+  return out.applied === true && out.stats.components === 1 && out.stats.buildingPixels === 576 && out.stats.interiorPixels > 0 && out.stats.edgePixels > 0 && out.stats.spillPixels > 0 && out.stats.spillClampedPixels > 0
+    && out.data[insideI] === 200 && out.data[insideI + 1] === 50 && out.data[insideI + 2] === 50
+    && out.data[edgeI] < 180 && out.data[edgeI + 1] > 50
+    && out.data[spillI] < 250 && out.data[spillI] >= 120;
+})(), "component composite failed");
+check("v18 component composite: limits default to 2px feather and an empty mask is a no-op", ISO3D_COMPONENT_COMPOSITE_DEFAULTS.featherPx === 2 && ISO3D_COMPONENT_COMPOSITE_DEFAULTS.spillRadiusPx > 0 && (() => {
+  const W = 16, H = 16;
+  const render = { data: Buffer.alloc(W * H * 3, 120), width: W, height: H };
+  const out = applyIso3dComponentCompositeRgb({ renderRgb: render, qaMaskRgb: { width: W, height: H, channels: { building: new Uint8Array(W * H) } }, style: "isometric" });
+  return out.applied === false && out.stats.components === 0 && Buffer.compare(Buffer.from(out.data), render.data) === 0;
+})());
+check("v18 contour overlay: source building/road/water contours blend at 30% opacity and untouched pixels stay", (() => {
+  const W = 64, H = 64;
+  const rdata = Buffer.alloc(W * H * 3);
+  for (let p = 0; p < W * H; p++) { rdata[p * 3] = 150; rdata[p * 3 + 1] = 120; rdata[p * 3 + 2] = 90; }
+  const building = new Uint8Array(W * H), road = new Uint8Array(W * H), water = new Uint8Array(W * H);
+  for (let y = 10; y < 20; y++) for (let x = 10; x < 20; x++) building[y * W + x] = 255;
+  for (let x = 4; x < 60; x++) road[30 * W + x] = 255;
+  for (let y = 4; y < 60; y++) water[y * W + 40] = 255;
+  const ov = composeIso3dContourOverlayRgb({ renderRgb: { data: rdata, width: W, height: H }, qaMask: { width: W, height: H, channels: { building, roadStroke: road, waterBoundary: water } }, opacity: ISO3D_CONTOUR_OVERLAY_DEFAULTS.opacity });
+  const bi = (15 * W + 10) * 3, ri = (30 * W + 30) * 3, wi = (30 * W + 40) * 3, plain = (50 * W + 50) * 3;
+  return ISO3D_CONTOUR_OVERLAY_DEFAULTS.opacity === 0.3 && ov.applied === true && ov.stats.opacity === 0.3 && ov.stats.buildingContourPixels > 0 && ov.stats.roadPixels > 0 && ov.stats.waterPixels > 0
+    && ov.data[bi] === Math.round(150 * 0.7 + 235 * 0.3) && ov.data[bi + 1] === Math.round(120 * 0.7 + 64 * 0.3)
+    && ov.data[plain] === 150 && ov.data[plain + 1] === 120 && ov.data[plain + 2] === 90;
+})(), "contour overlay failed");
+check("v18 alignment QA: upper cluster and isolated lower boxes report edge/corner IoU and zero road crossings", (() => {
+  const W = SIZE, H = SIZE;
+  const render = makeRgb([226, 223, 216]);
+  const bm = new Uint8Array(W * H);
+  for (const [x0, y0, x1, y1] of [[40, 40, 90, 80], [110, 40, 160, 80], [180, 200, 220, 240]]) {
+    for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) bm[y * W + x] = 255;
+    paintRect(render, x0, y0, x1, y1, [96, 84, 72]);
+  }
+  const qm = { width: W, height: H, channels: { building: bm, roadStroke: new Uint8Array(W * H), waterBoundary: new Uint8Array(W * H) } };
+  const diag = evaluateIso3dFootprintAlignmentQa({ renderRgb: render, qaMask: qm, style: "isometric" });
+  return diag.ok === true && diag.upper_cluster.checked === true && diag.isolated_lower.checked === true && diag.upper_cluster.components === 2 && diag.isolated_lower.components === 1
+    && diag.edge_iou_min >= ISO3D_ALIGNMENT_LIMITS.minEdgeIou && diag.corner_iou_min >= ISO3D_ALIGNMENT_LIMITS.minCornerIou && diag.road_crossings === 0 && diag.failures.length === 0;
+})(), "alignment QA fixture failed");
+check("v18 alignment QA: a neutral asphalt band crossing an enclosed building polygon fails FAIL_ROAD_CROSSING", (() => {
+  const W = SIZE, H = SIZE;
+  const render = makeRgb([226, 223, 216]);
+  const bm = new Uint8Array(W * H);
+  for (let y = 200; y < 240; y++) for (let x = 180; x < 220; x++) bm[y * W + x] = 255;
+  paintRect(render, 180, 200, 220, 240, [96, 84, 72]);
+  paintRect(render, 180, 215, 220, 225, [122, 122, 122]);
+  const qm = { width: W, height: H, channels: { building: bm, roadStroke: new Uint8Array(W * H), waterBoundary: new Uint8Array(W * H) } };
+  const diag = evaluateIso3dFootprintAlignmentQa({ renderRgb: render, qaMask: qm, style: "isometric" });
+  return diag.ok === false && diag.failures.includes("FAIL_ROAD_CROSSING") && diag.road_crossings > 0 && diag.render_road_crossings >= 1;
+})(), "road crossing not detected");
+check("v18 alignment QA: a shifted render fails edge/corner IoU and limits leave existing gates unchanged", (() => {
+  const W = SIZE, H = SIZE;
+  const render = makeRgb([226, 223, 216]);
+  const bm = new Uint8Array(W * H);
+  for (let y = 40; y < 80; y++) for (let x = 40; x < 90; x++) bm[y * W + x] = 255;
+  paintRect(render, 130, 150, 180, 190, [96, 84, 72]);
+  const qm = { width: W, height: H, channels: { building: bm, roadStroke: new Uint8Array(W * H), waterBoundary: new Uint8Array(W * H) } };
+  const diag = evaluateIso3dFootprintAlignmentQa({ renderRgb: render, qaMask: qm, style: "isometric" });
+  return diag.ok === false && diag.failures.includes("FAIL_EDGE_IOU") && ISO3D_ALIGNMENT_LIMITS.minEdgeIou > 0 && ISO3D_ALIGNMENT_LIMITS.maxRoadCrossings === 0
+    && ISO3D_FANOUT_QA_LIMITS.minGeometryRecall === 0.35 && ISO3D_FANOUT_QA_LIMITS.minStyleDivergence === 0.08 && ISO3D_UNRENDERED_LIMITS.minLandContrastRatio === 0.45 && ISO3D_ISOLATION_LIMITS.maxBoxAreaRatio === 4;
+})(), "shifted render did not fail edge IoU");
 console.log(fails.length
   ? `iso3d-smoke: ${pass} passed, ${fails.length} failed\n  ${fails.join("\n  ")}`
   : `iso3d-smoke: ${pass} passed, 0 failed`);

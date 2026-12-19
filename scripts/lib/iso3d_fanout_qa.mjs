@@ -11,7 +11,7 @@
 //   divergence  pairwise LAB histogram distance between the style columns of
 //               one tile; too-close styles flag FAIL_STYLE_COLLAPSE even when
 //               the geometry gate passes
-import { rgbToLab, computeIso3dEdgeOverlap } from "./iso3d_proxy.mjs";
+import { rgbToLab, computeIso3dEdgeOverlap, computeIso3dEdgeMask } from "./iso3d_proxy.mjs";
 import { analyzeIso3dBlockSignature } from "./iso3d_gate.mjs";
 
 export const ISO3D_FANOUT_QA_LIMITS = Object.freeze({
@@ -52,6 +52,27 @@ export const ISO3D_ISOLATION_LIMITS = Object.freeze({
   boxMinShare: 0.25,
   borderBandFrac: 0.03,
   minBorderBandPx: 2,
+});
+
+// v18 footprint alignment verification: tolerant edge/corner IoU per region
+// (upper cluster + isolated lower boxes) and road/asphalt crossings inside
+// enclosed building polygons. New limits only; existing QA/gate limits stay.
+export const ISO3D_ALIGNMENT_LIMITS = Object.freeze({
+  refSize: 256,
+  minEdgeIou: 0.25,
+  minCornerIou: 0.4,
+  edgeTolerancePx: 3,
+  cornerTolerancePx: 4,
+  edgeThreshold: 28,
+  upperClusterMaxYFrac: 0.30,
+  minComponentPixels: 2,
+  maxRoadCrossings: 0,
+  roadChromaMax: 18,
+  roadLumaMin: 30,
+  roadLumaMax: 165,
+  roadSpanFrac: 0.55,
+  roadNarrowFrac: 0.50,
+  roadMaxAreaFrac: 0.65,
 });
 
 const round = (v, d = 4) => (Number.isFinite(v) ? +v.toFixed(d) : null);
@@ -406,6 +427,261 @@ export function evaluateIso3dIsolationQa({
   };
 }
 
+function scaleMaskToRender(mask, mw, mh, W, H, threshold = 128) {
+  const out = new Uint8Array(W * H);
+  if (!mask) return out;
+  for (let y = 0; y < H; y++) {
+    const my = mh === H ? y : Math.min(mh - 1, Math.floor((y * mh) / H));
+    for (let x = 0; x < W; x++) {
+      const mx = mw === W ? x : Math.min(mw - 1, Math.floor((x * mw) / W));
+      if (mask[my * mw + mx] >= threshold) out[y * W + x] = 1;
+    }
+  }
+  return out;
+}
+
+function dilateMaskSquare(mask, W, H, r) {
+  const rad = Math.max(0, Math.floor(r));
+  if (rad <= 0) return Uint8Array.from(mask);
+  const tmp = new Uint8Array(W * H);
+  const out = new Uint8Array(W * H);
+  for (let y = 0; y < H; y++) {
+    let last = -1e9;
+    for (let x = 0; x < W; x++) {
+      if (mask[y * W + x]) last = x;
+      if (x - last <= rad) tmp[y * W + x] = 1;
+    }
+    last = 1e9;
+    for (let x = W - 1; x >= 0; x--) {
+      if (mask[y * W + x]) last = x;
+      if (last - x <= rad) tmp[y * W + x] = 1;
+    }
+  }
+  for (let x = 0; x < W; x++) {
+    let last = -1e9;
+    for (let y = 0; y < H; y++) {
+      if (tmp[y * W + x]) last = y;
+      if (y - last <= rad) out[y * W + x] = 1;
+    }
+    last = 1e9;
+    for (let y = H - 1; y >= 0; y--) {
+      if (tmp[y * W + x]) last = y;
+      if (last - y <= rad) out[y * W + x] = 1;
+    }
+  }
+  return out;
+}
+
+function maskContour4(mask, W, H) {
+  const contour = new Uint8Array(W * H);
+  let count = 0;
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      const p = y * W + x;
+      if (!mask[p]) continue;
+      const boundary = x === 0 || y === 0 || x === W - 1 || y === H - 1
+        || !mask[p - 1] || !mask[p + 1] || !mask[p - W] || !mask[p + W];
+      if (boundary) { contour[p] = 1; count++; }
+    }
+  }
+  return { contour, count };
+}
+
+function connectedComponentsDetailed(mask, W, H, minPixels = 1) {
+  const seen = new Uint8Array(W * H);
+  const labels = new Int32Array(W * H).fill(-1);
+  const comps = [];
+  const stack = [];
+  const nb = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]];
+  for (let p0 = 0; p0 < W * H; p0++) {
+    if (!mask[p0] || seen[p0]) continue;
+    stack.length = 0;
+    stack.push(p0);
+    seen[p0] = 1;
+    const pixels = [];
+    let x0 = W, y0 = H, x1 = -1, y1 = -1;
+    while (stack.length) {
+      const p = stack.pop();
+      pixels.push(p);
+      const x = p % W, y = (p - x) / W;
+      if (x < x0) x0 = x;
+      if (x > x1) x1 = x;
+      if (y < y0) y0 = y;
+      if (y > y1) y1 = y;
+      for (const [dx, dy] of nb) {
+        const nx = x + dx, ny = y + dy;
+        if (nx < 0 || ny < 0 || nx >= W || ny >= H) continue;
+        const q = ny * W + nx;
+        if (mask[q] && !seen[q]) { seen[q] = 1; stack.push(q); }
+      }
+    }
+    if (pixels.length < minPixels) continue;
+    const id = comps.length;
+    for (const p of pixels) labels[p] = id;
+    comps.push({ id, pixels, px: pixels.length, x: x0, y: y0, w: x1 - x0 + 1, h: y1 - y0 + 1, cx: (x0 + x1) / 2, cy: (y0 + y1) / 2 });
+  }
+  return { comps, labels };
+}
+
+function evaluateAlignmentRegion({ comps, regionBuilding, renderEdge, W, H, tol, cornerTol, limits }) {
+  if (!comps.length) return { checked: false, ok: true, components: 0, edge_iou: null, corner_iou: null };
+  const { contour, count: contourPixels } = maskContour4(regionBuilding, W, H);
+  const srcBand = dilateMaskSquare(contour, W, H, tol);
+  const nearContour = dilateMaskSquare(contour, W, H, tol * 3);
+  const renderNear = new Uint8Array(W * H);
+  for (let p = 0; p < W * H; p++) if (renderEdge[p] && nearContour[p]) renderNear[p] = 1;
+  const renderBand = dilateMaskSquare(renderNear, W, H, tol);
+  let intersection = 0, union = 0, matchedEdge = 0;
+  for (let p = 0; p < W * H; p++) {
+    const a = srcBand[p], b = renderBand[p];
+    if (a && b) intersection++;
+    if (a || b) union++;
+    if (contour[p] && renderBand[p]) matchedEdge++;
+  }
+  const edgeIou = union > 0 ? +(intersection / union).toFixed(4) : 0;
+  const renderDil = dilateMaskSquare(renderEdge, W, H, cornerTol);
+  const corners = [];
+  for (const c of comps) {
+    const pts = [[c.x, c.y], [c.x + c.w - 1, c.y], [c.x, c.y + c.h - 1], [c.x + c.w - 1, c.y + c.h - 1]];
+    const seen = new Set();
+    for (const pt of pts) {
+      const key = pt[0] + "," + pt[1];
+      if (seen.has(key)) continue;
+      seen.add(key);
+      corners.push(pt);
+    }
+  }
+  let cornersMatched = 0;
+  for (const [x, y] of corners) {
+    if (x >= 0 && y >= 0 && x < W && y < H && renderDil[y * W + x]) cornersMatched++;
+  }
+  const cornerIou = corners.length ? +(cornersMatched / corners.length).toFixed(4) : 0;
+  const edgeOk = edgeIou >= limits.minEdgeIou;
+  const cornerOk = cornerIou >= limits.minCornerIou;
+  return {
+    checked: true,
+    ok: edgeOk && cornerOk,
+    components: comps.length,
+    edge_iou: edgeIou,
+    corner_iou: cornerIou,
+    edge_contour_pixels: contourPixels,
+    edge_matched_pixels: matchedEdge,
+    corners: corners.length,
+    corners_matched: cornersMatched,
+    min_edge_iou: limits.minEdgeIou,
+    min_corner_iou: limits.minCornerIou,
+  };
+}
+
+/**
+ * v18 footprint alignment QA:
+ *   - upper_cluster / isolated_lower: tolerant boundary edge IoU + corner IoU
+ *     against the individual-building mask contour;
+ *   - road_crossings: source road pixels and rendered neutral asphalt bands
+ *     that cross enclosed building polygons (must be zero).
+ */
+export function evaluateIso3dFootprintAlignmentQa({
+  renderRgb,
+  qaMask = null,
+  style = null,
+  limits = {},
+} = {}) {
+  if (!renderRgb || !renderRgb.data) throw new Error("iso3d-alignment: renderRgb required");
+  const L = { ...ISO3D_ALIGNMENT_LIMITS, ...limits };
+  const { width: W, height: H } = renderRgb;
+  const ch = qaChannels(qaMask);
+  if (!ch || !ch.building) return { ok: true, skipped: true, style, failures: [], limits: L };
+  const mw = qaMask.width || W, mh = qaMask.height || H;
+  const building = scaleMaskToRender(ch.building, mw, mh, W, H, 128);
+  const scale = Math.min(W, H) / Math.max(1, L.refSize || 256);
+  const tol = Math.max(1, Math.round(L.edgeTolerancePx * scale));
+  const cornerTol = Math.max(1, Math.round(L.cornerTolerancePx * scale));
+  const { comps, labels } = connectedComponentsDetailed(building, W, H, L.minComponentPixels);
+  if (!comps.length) return { ok: true, skipped: true, style, failures: [], limits: L, components: 0 };
+  const edgeM = computeIso3dEdgeMask(renderRgb, { edgeThreshold: L.edgeThreshold });
+  const renderEdge = edgeM.edge;
+  const upper = comps.filter((c) => c.cy < H * L.upperClusterMaxYFrac);
+  const lower = comps.filter((c) => c.cy >= H * L.upperClusterMaxYFrac);
+  const regionMask = (list) => {
+    const m = new Uint8Array(W * H);
+    for (const c of list) for (const p of c.pixels) m[p] = 1;
+    return m;
+  };
+  const upperRes = evaluateAlignmentRegion({ comps: upper, regionBuilding: regionMask(upper), renderEdge, W, H, tol, cornerTol, limits: L });
+  const lowerRes = evaluateAlignmentRegion({ comps: lower, regionBuilding: regionMask(lower), renderEdge, W, H, tol, cornerTol, limits: L });
+
+  // Road crossing check 1: source road mask pixels inside the building mask.
+  const roadSrc = scaleMaskToRender(ch.road, mw, mh, W, H, 128);
+  let qaRoadInside = 0;
+  for (let p = 0; p < W * H; p++) if (building[p] && roadSrc[p]) qaRoadInside++;
+
+  // Road crossing check 2: rendered neutral asphalt bands inside enclosed
+  // building polygons. A crossing band is neutral/low-chroma, spans >= 55% of
+  // the component box in one direction, stays narrow (<= 50%) in the other,
+  // and covers at most 65% of the polygon area (a uniformly grey roof is not a
+  // crossing).
+  const roadInside = new Uint8Array(W * H);
+  let renderRoadLike = 0;
+  for (let p = 0; p < W * H; p++) {
+    if (!building[p]) continue;
+    const i = p * 3;
+    const r = renderRgb.data[i], g = renderRgb.data[i + 1], b = renderRgb.data[i + 2];
+    const mx = Math.max(r, g, b), mn = Math.min(r, g, b);
+    const l = 0.299 * r + 0.587 * g + 0.114 * b;
+    if (mx - mn <= L.roadChromaMax && l >= L.roadLumaMin && l <= L.roadLumaMax) {
+      roadInside[p] = 1;
+      renderRoadLike++;
+    }
+  }
+  const roadComps = connectedComponentsDetailed(roadInside, W, H, Math.max(2, Math.round(4 * scale * scale))).comps;
+  const crossingSegments = [];
+  for (const rc of roadComps) {
+    const anchor = rc.pixels[0];
+    const cid = labels[anchor];
+    if (cid < 0 || cid >= comps.length) continue;
+    const bc = comps[cid];
+    const spanX = rc.w / Math.max(1, bc.w);
+    const spanY = rc.h / Math.max(1, bc.h);
+    const areaFrac = rc.px / Math.max(1, bc.px);
+    const maxSpan = Math.max(spanX, spanY), minSpan = Math.min(spanX, spanY);
+    if (maxSpan >= L.roadSpanFrac && minSpan <= L.roadNarrowFrac && areaFrac <= L.roadMaxAreaFrac) {
+      crossingSegments.push({ building: cid, px: rc.px, span_x: +spanX.toFixed(3), span_y: +spanY.toFixed(3), area_frac: +areaFrac.toFixed(3) });
+    }
+  }
+  const qaRoadCrossings = qaRoadInside > 0 ? 1 : 0;
+  const roadCrossings = qaRoadCrossings + crossingSegments.length;
+
+  const failures = [];
+  if (upperRes.checked && upperRes.edge_iou < L.minEdgeIou) failures.push("FAIL_EDGE_IOU");
+  if (lowerRes.checked && lowerRes.edge_iou < L.minEdgeIou) failures.push("FAIL_EDGE_IOU");
+  if (upperRes.checked && upperRes.corner_iou < L.minCornerIou) failures.push("FAIL_CORNER_IOU");
+  if (lowerRes.checked && lowerRes.corner_iou < L.minCornerIou) failures.push("FAIL_CORNER_IOU");
+  if (roadCrossings > L.maxRoadCrossings) failures.push("FAIL_ROAD_CROSSING");
+  const uniqueFailures = [...new Set(failures)];
+  const regions = [];
+  if (upperRes.checked) regions.push({ region: "upper_cluster", ...upperRes });
+  if (lowerRes.checked) regions.push({ region: "isolated_lower", ...lowerRes });
+  return {
+    ok: uniqueFailures.length === 0,
+    skipped: false,
+    style,
+    components: comps.length,
+    regions,
+    upper_cluster: upperRes,
+    isolated_lower: lowerRes,
+    edge_iou_min: Math.min(...regions.map((r) => r.edge_iou)),
+    corner_iou_min: Math.min(...regions.map((r) => r.corner_iou)),
+    qa_road_pixels_in_building: qaRoadInside,
+    render_road_like_pixels: renderRoadLike,
+    render_road_crossings: crossingSegments.length,
+    road_crossings: roadCrossings,
+    crossing_segments: crossingSegments.slice(0, 10),
+    max_road_crossings: L.maxRoadCrossings,
+    limits: L,
+    failures: uniqueFailures,
+  };
+}
+
 export function evaluateIso3dFanoutQa({
   renderRgb,
   preOverlayRgb = null,
@@ -419,6 +695,7 @@ export function evaluateIso3dFanoutQa({
   limits = {},
   unrenderedLimits = {},
   isolationLimits = {},
+  alignmentLimits = {},
   overlayApplied = true,
 } = {}) {
   if (!renderRgb || !renderRgb.data) throw new Error("iso3d-fanout-qa: renderRgb required");
@@ -585,7 +862,14 @@ export function evaluateIso3dFanoutQa({
     if (!isolation.ok) failures.push(...isolation.failures);
   }
 
-  return { style, geometry, styleMatch, seam, unrendered, isolation, ok: failures.length === 0, failures };
+  // --- v18 alignment: edge/corner IoU per region + zero road crossings ---
+  let alignment = { ok: true, skipped: true };
+  if (ch) {
+    alignment = evaluateIso3dFootprintAlignmentQa({ renderRgb, qaMask, style, limits: alignmentLimits });
+    if (!alignment.ok) failures.push(...alignment.failures);
+  }
+
+  return { style, geometry, styleMatch, seam, unrendered, isolation, alignment, ok: failures.length === 0, failures };
 }
 
 /**
