@@ -42,6 +42,17 @@ import {
   TILE_BOATS_CLAUSE,
   TILE_SHARP_TAIL_BUILT,
   TILE_SHARP_TAIL_GROUND,
+  AXONOMETRIC_25D_SPARSE_PREFIX,
+  AXONOMETRIC_25D_SPARSE_SUFFIX,
+  SPARSE_STYLE_SCOPE_CLAUSE,
+  SPARSE_LOCK_REQUIRED,
+  SPARSE_SCOPE_REQUIRED,
+  SPARSE_FORBIDDEN_RE,
+  sparseFootprintLock,
+  sparseRetryLockClause,
+  describeSparseBuiltAnchor,
+  ISO3D_SPARSE_SURFACES,
+  ISO3D_SPARSE_STYLE_TOKENS,
 } from "./lib/iso3d_prompts.mjs";
 import {
   CLASS_REF_SUFFIX,
@@ -51,10 +62,16 @@ import {
 } from "./lib/style_class_refs.mjs";
 import {
   ISO3D_SWATCH_KINDS,
+  ISO3D_SWATCH_VARIANTS,
   iso3dSwatchPalette,
   iso3dSwatchName,
   renderIso3dSwatchSvg,
 } from "./lib/iso3d_swatches.mjs";
+import {
+  ISO3D_PRE_GRAIN_DEFAULTS,
+  preGrainHash2,
+  applyIso3dPreGrainRgb,
+} from "./lib/iso3d_pregrain.mjs";
 import {
   ISO3D_GATE_LIMITS,
   ISO3D_WATER_ENVELOPES,
@@ -144,7 +161,7 @@ check("dry land clause names water only in negation", WATER_WORDS.test(DRY_LAND_
 check("class ref suffix map covers all four classes", CLASS_REF_SUFFIX.LAND === "land" && CLASS_REF_SUFFIX.WATER_STYLE === "coast" && CLASS_REF_SUFFIX.FOREST === "forest" && CLASS_REF_SUFFIX.WATER_ONLY === "water");
 // Cyberpunk daylight material wording: bright readable albedo, accents only on roofs/trim/windows
 const DARK_MODE_TRIGGERS = /\b(night|midnight|noir|moody|twilight|deep shadows|dark asphalt|dark slate|dark outlines)\b/i;
-const cybLand = buildIso3dPrompt({ style: "cyberpunk", promptClass: "LAND", builtFrac: 0.2, waterFrac: 0 });
+const cybLand = buildIso3dPrompt({ style: "cyberpunk", promptClass: "LAND", builtFrac: 0.8, waterFrac: 0 });
 check("cyberpunk daylight: bright overcast-daylight token, no dark-mode triggers", cybLand.ok === true && /bright overcast-daylight Cyberpunk pixel-art illustration/i.test(cybLand.prompt) && !DARK_MODE_TRIGGERS.test(cybLand.prompt), cybLand.audit.failures.join(","));
 check("cyberpunk daylight: surface albedo separated from accent lighting", cybLand.prompt.includes("desaturated slate-gray roadways") && cybLand.prompt.includes("muted teal-green parkland") && cybLand.prompt.includes("medium cool-gray ground") && cybLand.prompt.includes("accents restricted to upper surfaces, trim and window strips") && cybLand.prompt.includes("accents restricted to rooftops, trim and window strips"), cybLand.prompt.slice(0, 200));
 check("cyberpunk daylight: anchors luminance to input_image_0 and forbids darkening terrain/foliage", cybLand.prompt.includes("preserve the overall brightness and contrast of input_image_0") && cybLand.prompt.includes("do not darken the terrain or foliage") && cybLand.prompt.includes("zero crushed blacks"));
@@ -172,14 +189,14 @@ check("route: forest rejected by built cover", routeIso3dClass({ waterFrac: 0, f
 const waterClauseRe = /CRITICAL: .*?on it\./g;
 for (const style of ISO3D_STYLES) {
   // LAND with building footprints
-  let res = buildIso3dPrompt({ style, promptClass: "LAND", builtFrac: 0.2, waterFrac: 0 });
+  let res = buildIso3dPrompt({ style, promptClass: "LAND", builtFrac: 0.5, waterFrac: 0 });
   check(`LAND built ${style}: audited ok`, res.ok === true, res.audit.failures.join(","));
   check(`LAND built ${style}: hasBuilt`, res.hasBuilt === true);
   check(`LAND built ${style}: no water nouns`, !WATER_WORDS.test(res.prompt.replace(DRY_LAND_CLAUSE, " ")));
   check(`LAND built ${style}: carries dry negation clause`, res.prompt.includes(DRY_LAND_CLAUSE));
   check(`LAND built ${style}: built surface used`, res.prompt.includes(ISO3D_SURFACES[style].built));
   check(`LAND built ${style}: 3D extrusion wording, no flat 2D wording`, EXTRUSION_WORDS.test(res.prompt) && EXTRUSION_REQUIRED.test(res.prompt) && res.prompt.includes(AXONOMETRIC_25D_PREFIX) && !FLAT2D_WORDS.test(res.prompt));
-  check(`LAND built ${style}: density anchor and swatch wording`, res.prompt.includes("Built structures cover about 20% of input_image_0") && res.prompt.includes("leave the remaining 80% as open ground") && res.prompt.includes("palette and linework swatch card"));
+  check(`LAND built ${style}: density anchor and swatch wording`, res.prompt.includes("Built structures cover about 50% of input_image_0") && res.prompt.includes("leave the remaining 50% as open ground") && res.prompt.includes("palette and linework swatch card"));
 
   // LAND on sparse tile (no footprint) - open-ground wording, no built nouns
   res = buildIso3dPrompt({ style, promptClass: "LAND", builtFrac: 0.005, waterFrac: 0 });
@@ -205,12 +222,12 @@ for (const style of ISO3D_STYLES) {
   check(`FOREST water ${style}: water nouns confined to clause`, !WATER_WORDS.test(res.prompt.replace(waterClauseRe, " ")));
 
   // WATER_STYLE with buildings
-  res = buildIso3dPrompt({ style, promptClass: "WATER_STYLE", builtFrac: 0.2, waterFrac: 0.15 });
+  res = buildIso3dPrompt({ style, promptClass: "WATER_STYLE", builtFrac: 0.5, waterFrac: 0.15 });
   check(`WATER_STYLE built ${style}: audited ok`, res.ok === true, res.audit.failures.join(","));
   check(`WATER_STYLE built ${style}: hasBuilt`, res.hasBuilt === true && res.hasWater === true);
   check(`WATER_STYLE built ${style}: verified-water clause`, res.prompt.includes("verified open water"));
   check(`WATER_STYLE built ${style}: style water surface`, res.prompt.includes(ISO3D_WATER_SURFACES[style]));
-  check(`WATER_STYLE built ${style}: water share hold clause and swatch wording`, res.prompt.includes("Keep water covering that same 15% share in the same location") && res.prompt.includes("Built structures cover about 20% of input_image_0") && res.prompt.includes("palette and linework swatch card"));
+  check(`WATER_STYLE built ${style}: water share hold clause and swatch wording`, res.prompt.includes("Keep water covering that same 15% share in the same location") && res.prompt.includes("Built structures cover about 50% of input_image_0") && res.prompt.includes("palette and linework swatch card"));
   check(`WATER_STYLE built ${style}: 3D extrusion wording, no flat 2D wording`, EXTRUSION_WORDS.test(res.prompt) && EXTRUSION_REQUIRED.test(res.prompt) && !FLAT2D_WORDS.test(res.prompt));
 
   // WATER_STYLE on sparse tile
@@ -289,6 +306,93 @@ check("park trees: clause requires flat round top-down circular broadleaf canopi
 // Sparse urban tile no longer gets the "fill the footprint with houses" wording
 const sparseLand = buildIso3dPrompt({ style: "cyberpunk", promptClass: "LAND", builtFrac: 0.01, waterFrac: 0 });
 check("sparse tile avoids dense-houses directive", !/houses|buildings|towers/i.test(sparseLand.prompt));
+
+// ---------------------------------------------------------------------------
+// Sparse built-fabric template (0 < built < SPARSE_BUILT_MAX_FRAC)
+// ---------------------------------------------------------------------------
+for (const style of ISO3D_STYLES) {
+  const sp = buildIso3dPrompt({ style, promptClass: "LAND", builtFrac: 0.1, forestFrac: 0, waterFrac: 0 });
+  check(`sparse template LAND ${style}: audited ok`, sp.ok === true, sp.audit.failures.join(","));
+  check(`sparse template LAND ${style}: sparse prefix, footprint lock and sparse suffix`, sp.prompt.startsWith(AXONOMETRIC_25D_SPARSE_PREFIX) && sp.prompt.includes(sparseFootprintLock(0.1, "open ground, fields and vegetation")) && sp.prompt.includes(AXONOMETRIC_25D_SPARSE_SUFFIX) && !sp.prompt.includes(AXONOMETRIC_25D_PREFIX), sp.prompt.slice(0, 200));
+  check(`sparse template LAND ${style}: style scope, sparse token and sparse surface`, sp.prompt.includes(SPARSE_STYLE_SCOPE_CLAUSE) && sp.prompt.includes(ISO3D_SPARSE_STYLE_TOKENS[style]) && sp.prompt.includes(ISO3D_SPARSE_SURFACES[style]), sp.prompt.slice(0, 300));
+  check(`sparse template LAND ${style}: no grid or whole-frame terrain claims`, !SPARSE_FORBIDDEN_RE.test(sp.prompt), (sp.prompt.match(SPARSE_FORBIDDEN_RE) || [""])[0]);
+  const spw = buildIso3dPrompt({ style, promptClass: "WATER_STYLE", builtFrac: 0.1, forestFrac: 0, waterFrac: 0.2 });
+  check(`sparse template WATER_STYLE ${style}: audited ok and locked`, spw.ok === true && spw.prompt.includes("FOOTPRINT LOCK:") && spw.prompt.includes("open ground, fields, vegetation and water") && spw.prompt.includes(SPARSE_STYLE_SCOPE_CLAUSE) && spw.prompt.includes(ISO3D_SPARSE_SURFACES[style]) && spw.prompt.includes(ISO3D_WATER_SURFACES[style]) && !SPARSE_FORBIDDEN_RE.test(spw.prompt), spw.audit.failures.join(","));
+  const mid = buildIso3dPrompt({ style, promptClass: "LAND", builtFrac: 0.5, forestFrac: 0, waterFrac: 0 });
+  check(`sparse template ${style}: non-sparse built prompt has no footprint lock/scope`, mid.ok === true && !mid.prompt.includes("FOOTPRINT LOCK:") && !mid.prompt.includes(SPARSE_STYLE_SCOPE_CLAUSE) && mid.prompt.includes(AXONOMETRIC_25D_PREFIX) && mid.prompt.includes(ISO3D_SURFACES[style].built), mid.audit.failures.join(","));
+}
+check("sparse template: lock states 8 of 256 blocks at 3% built", sparseFootprintLock(0.031).includes("8 of 256 grid blocks") && sparseFootprintLock(0.031).includes("about 3% of the frame") && SPARSE_LOCK_REQUIRED.test(sparseFootprintLock(0.031)));
+check("sparse template: style scope regex matches the clause", SPARSE_SCOPE_REQUIRED.test(SPARSE_STYLE_SCOPE_CLAUSE));
+check("sparse token cyberpunk: whole-frame ground override scoped to built surfaces", !ISO3D_SPARSE_STYLE_TOKENS.cyberpunk.includes("across the whole frame") && ISO3D_SPARSE_STYLE_TOKENS.cyberpunk.includes("medium cool-gray ground limited to the existing built surfaces") && ISO3D_SPARSE_STYLE_TOKENS.isometric.startsWith("SimCity pixel-art illustration"));
+check("sparse retry lock: clause names footprint blocks and open share", sparseRetryLockClause(0.031).includes("STRICT RETRY LOCK") && sparseRetryLockClause(0.031).includes("8 existing footprint blocks") && sparseRetryLockClause(0.031).includes("leave at least 97% of the frame"));
+{
+  const sp = buildIso3dPrompt({ style: "cyberpunk", promptClass: "LAND", builtFrac: 0.1, waterFrac: 0, strict: false });
+  const noScope = auditIso3dPrompt({ prompt: sp.prompt.replace(SPARSE_STYLE_SCOPE_CLAUSE, ""), promptClass: "LAND", hasBuilt: true, builtFrac: 0.1, hasWater: false });
+  check("audit sparse: flags missing style scope", noScope.failures.includes("S3-sparse-missing-style-scope"), noScope.failures.join(","));
+  const noLock = auditIso3dPrompt({ prompt: sp.prompt.replace(sparseFootprintLock(0.1, "open ground, fields and vegetation"), ""), promptClass: "LAND", hasBuilt: true, builtFrac: 0.1, hasWater: false });
+  check("audit sparse: flags missing footprint lock", noLock.failures.includes("S3-sparse-missing-footprint-lock"), noLock.failures.join(","));
+  const conflict = auditIso3dPrompt({ prompt: sp.prompt + " clean street grids", promptClass: "LAND", hasBuilt: true, builtFrac: 0.1, hasWater: false });
+  check("audit sparse: flags conflicting grid/whole-frame wording", conflict.failures.some((f) => f.startsWith("S3-sparse-style-conflict:")), conflict.failures.join(","));
+  const midAudit = auditIso3dPrompt({ prompt: sp.prompt, promptClass: "LAND", hasBuilt: true, builtFrac: 0.5, hasWater: false });
+  check("audit sparse: non-sparse builtFrac skips sparse rules", !midAudit.failures.some((f) => f.startsWith("S3-sparse-")), midAudit.failures.join(","));
+}
+{
+  const r = buildIso3dPrompt({ style: "studioghibli", promptClass: "LAND", builtFrac: 0.031, waterFrac: 0, retryLock: true });
+  check("sparse retry lock: added on retry and audits ok", r.ok === true && r.prompt.includes(sparseRetryLockClause(0.031)) && r.prompt.includes("STRICT RETRY LOCK"), r.audit.failures.join(","));
+  const nr = buildIso3dPrompt({ style: "studioghibli", promptClass: "LAND", builtFrac: 0.031, waterFrac: 0 });
+  check("sparse retry lock: absent without the flag", nr.ok === true && !nr.prompt.includes("STRICT RETRY LOCK"));
+  const mid = buildIso3dPrompt({ style: "studioghibli", promptClass: "LAND", builtFrac: 0.5, waterFrac: 0, retryLock: true });
+  check("sparse retry lock: only sparse built tiles", mid.ok === true && !mid.prompt.includes("STRICT RETRY LOCK"));
+}
+{
+  const G = 16;
+  const bm = { grid: G, data: new Uint8Array(G * G) };
+  for (let i = 0; i < 6; i++) bm.data[i] = 255;
+  bm.data[15 * 16 + 15] = 255; bm.data[14 * 16 + 15] = 255;
+  const anchor = describeSparseBuiltAnchor(bm);
+  check("sparse anchor: names occupied and empty quadrants with block counts", anchor.includes("upper-left quadrant (6 blocks)") && anchor.includes("lower-right quadrant (2 blocks)") && anchor.includes("upper-right and lower-left quadrants are entirely open ground") && anchor.includes("8 of 256 grid blocks"), anchor);
+  check("sparse anchor: empty mask gives empty string", describeSparseBuiltAnchor({ grid: G, data: new Uint8Array(G * G) }) === "" && describeSparseBuiltAnchor(null) === "");
+  const sp = buildIso3dPrompt({ style: "isometric", promptClass: "LAND", builtFrac: 0.031, waterFrac: 0, spatialAnchor: anchor });
+  check("sparse anchor: carried into the audited prompt", sp.ok === true && sp.prompt.includes(anchor), sp.audit.failures.join(","));
+}
+// Sparse swatch-card variant
+check("swatch sparse: variant exported and land palette is 8 ground/roof chips without the water hex", ISO3D_SWATCH_VARIANTS.includes("sparse") && ISO3D_STYLES.every((s) => iso3dSwatchPalette(s, "land", "sparse").length === 8 && !iso3dSwatchPalette(s, "land", "sparse").includes(ISO3D_WATER_HEX[s])));
+check("swatch sparse: coast variant keeps the style water hex", ISO3D_STYLES.every((s) => iso3dSwatchPalette(s, "coast", "sparse").length === 8 && iso3dSwatchPalette(s, "coast", "sparse").includes(ISO3D_WATER_HEX[s])));
+check("swatch sparse: stable file name and different card", iso3dSwatchName("isometric", "land", "sparse") === "iso3d_swatch_isometric_land_sparse.png" && iso3dSwatchName("isometric", "land") === "iso3d_swatch_isometric_land.png" && renderIso3dSwatchSvg("isometric", "land", "sparse") !== renderIso3dSwatchSvg("isometric", "land"));
+check("swatch sparse: svg has 1 + 8 rects and stays deterministic", (() => { const svg = renderIso3dSwatchSvg("cyberpunk", "land", "sparse"); return svg.startsWith("<svg") && (svg.match(/<rect /g) || []).length === 1 + 8 && svg === renderIso3dSwatchSvg("cyberpunk", "land", "sparse"); })());
+let badVariant = false; try { iso3dSwatchName("isometric", "land", "dense"); } catch { badVariant = true; }
+check("swatch sparse: unknown variant throws", badVariant);
+// Deterministic pre-encode terrain grain
+{
+  const W = 24, H = 24;
+  const grainBuf = Buffer.alloc(W * H * 3);
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const i = (y * W + x) * 3;
+    let r = 201, g = 194, b = 178;
+    if (x >= 12 && y >= 12) { const t = ((x + y) % 2) ? 240 : 120; r = t; g = t; b = t; }
+    if (x < 6 && y < 6) { r = 15; g = 211; b = 231; }
+    grainBuf[i] = r; grainBuf[i + 1] = g; grainBuf[i + 2] = b;
+  }
+  const gr = applyIso3dPreGrainRgb({ rgb: { data: grainBuf, width: W, height: H }, seed: 12345 });
+  const gAt = (x, y) => [gr.rgb.data[(y * W + x) * 3], gr.rgb.data[(y * W + x) * 3 + 1], gr.rgb.data[(y * W + x) * 3 + 2]];
+  const gEq = (a, b) => a[0] === b[0] && a[1] === b[1] && a[2] === b[2];
+  let flatChanged = 0, flatMaxDelta = 0;
+  for (let y = 8; y < 20; y++) for (let x = 8; x < 12; x++) {
+    const c = gAt(x, y);
+    if (!gEq(c, [201, 194, 178])) flatChanged++;
+    flatMaxDelta = Math.max(flatMaxDelta, Math.abs(c[0] - 201), Math.abs(c[1] - 194), Math.abs(c[2] - 178));
+  }
+  let waterSame = true;
+  for (let y = 0; y < 6; y++) for (let x = 0; x < 6; x++) if (!gEq(gAt(x, y), [15, 211, 231])) waterSame = false;
+  let texturedSame = true;
+  for (let y = 12; y < 24; y++) for (let x = 12; x < 24; x++) { const i = (y * W + x) * 3; if (!gEq(gAt(x, y), [grainBuf[i], grainBuf[i + 1], grainBuf[i + 2]])) texturedSame = false; }
+  check("pregrain: flat ground gets subtle grain, water and textured pixels untouched", gr.applied === true && flatChanged > 10 && flatMaxDelta <= ISO3D_PRE_GRAIN_DEFAULTS.amplitude + ISO3D_PRE_GRAIN_DEFAULTS.fineAmplitude + 1 && waterSame && texturedSame && gr.stats.meanAbsDelta <= ISO3D_PRE_GRAIN_DEFAULTS.amplitude, JSON.stringify({ flatChanged, flatMaxDelta, waterSame, texturedSame, stats: gr.stats }));
+  const gr2 = applyIso3dPreGrainRgb({ rgb: { data: grainBuf, width: W, height: H }, seed: 12345 });
+  check("pregrain: deterministic for the same seed", Buffer.compare(Buffer.from(gr.rgb.data), Buffer.from(gr2.rgb.data)) === 0);
+  const gr3 = applyIso3dPreGrainRgb({ rgb: { data: grainBuf, width: W, height: H }, seed: 999 });
+  check("pregrain: different seed gives a different grain", Buffer.compare(Buffer.from(gr.rgb.data), Buffer.from(gr3.rgb.data)) !== 0);
+  check("pregrain: hash stays in 0..1 and deterministic", (() => { const h1 = preGrainHash2(3, 5, 7); return h1 >= 0 && h1 <= 1 && h1 === preGrainHash2(3, 5, 7) && h1 !== preGrainHash2(5, 3, 7); })());
+}
 
 // ---------------------------------------------------------------------------
 // Flat audit unit rules (S1)

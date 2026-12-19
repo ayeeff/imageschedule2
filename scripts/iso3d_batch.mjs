@@ -39,6 +39,9 @@ import {
   ISO3D_CLASSES,
   routeIso3dClass,
   buildIso3dPrompt,
+  ISO3D_BUILT_MIN_FRAC,
+  SPARSE_BUILT_MAX_FRAC,
+  describeSparseBuiltAnchor,
 } from "./lib/iso3d_prompts.mjs";
 import {
   loadIso3dRgb,
@@ -55,6 +58,7 @@ import {
 } from "./lib/iso3d_pairs.mjs";
 import { classRefSuffix } from "./lib/style_class_refs.mjs";
 import { iso3dSwatchName, renderIso3dSwatch } from "./lib/iso3d_swatches.mjs";
+import { applyIso3dPreGrain } from "./lib/iso3d_pregrain.mjs";
 import {
   stampInfillHouses,
   isInfillEligible,
@@ -108,13 +112,14 @@ const INFILL_HOUSES = argv.includes("--infill-houses");
 const INFILL_MAX = parseInt(arg("infill-max", String(ISO3D_INFILL_DEFAULTS.maxHouses)), 10);
 if (!Number.isFinite(INFILL_MAX) || INFILL_MAX < 1 || INFILL_MAX > 60) { console.error("bad --infill-max: " + arg("infill-max", "")); process.exit(2); }
 const INFILL_TREES = argv.includes("--infill-trees");
+const PRE_GRAIN = argv.includes("--pre-grain");
 const INFILL_TREES_MAX = parseInt(arg("infill-trees-max", String(ISO3D_INFILL_TREE_DEFAULTS.maxTrees)), 10);
 if (!Number.isFinite(INFILL_TREES_MAX) || INFILL_TREES_MAX < 1 || INFILL_TREES_MAX > 120) { console.error("bad --infill-trees-max: " + arg("infill-trees-max", "")); process.exit(2); }
 const SEED = parseInt(arg("seed", "42"), 10);
 if (!Number.isFinite(SEED)) { console.error("bad --seed: " + arg("seed", "")); process.exit(2); }
 const RETRY_FROM = arg("retry-from", "");
 if (argv.includes("--help") || argv.includes("-h")) {
-  console.log("usage: node scripts/iso3d_batch.mjs --tiles <z<z>/<x>_<y>.png[::CLASS],...> --out <dir> [--styles all|a,b] [--input-size 1024] [--out-size 1024] [--guidance 1.0] [--seed 42] [--water-composite] [--light-normalize] [--infill-houses [--infill-max 24]] [--infill-trees [--infill-trees-max 48]] [--dry-run] [--max-calls 25]");
+  console.log("usage: node scripts/iso3d_batch.mjs --tiles <z<z>/<x>_<y>.png[::CLASS],...> --out <dir> [--styles all|a,b] [--input-size 1024] [--out-size 1024] [--guidance 1.0] [--seed 42] [--water-composite] [--light-normalize] [--infill-houses [--infill-max 24]] [--infill-trees [--infill-trees-max 48]] [--pre-grain] [--dry-run] [--max-calls 25]");
   console.log("       node scripts/iso3d_batch.mjs --retry-from <report.json> --out <dir> [--seed 43] [--water-composite] [--light-normalize] [--dry-run]");
   console.log("       every produced render also writes a reference pair <out>/pairs/<style>/z<z>/<x>_<y>.png (ORIGINAL SAT | AI RENDER); --light-normalize adds <out>/pairs-light/.");
   process.exit(0);
@@ -138,12 +143,12 @@ const swatchCache = new Map();
 // 7%-water tile). The swatch carries palette and ink weight only
 // (lib/iso3d_swatches.mjs); its kind comes from the routed prompt class and is
 // recorded in every report entry (refName / refKind / refPath).
-async function swatchBuf(style, kind) {
-  const key = style + ":" + kind;
+async function swatchBuf(style, kind, variant = null) {
+  const key = style + ":" + kind + ":" + (variant || "");
   if (swatchCache.has(key)) return swatchCache.get(key);
-  const name = iso3dSwatchName(style, kind);
-  const buf = await renderIso3dSwatch(style, kind);
-  const entry = { buf, name, path: "swatch://" + style + "/" + kind };
+  const name = iso3dSwatchName(style, kind, variant);
+  const buf = await renderIso3dSwatch(style, kind, variant);
+  const entry = { buf, name, path: "swatch://" + style + "/" + kind + (variant ? "_" + variant : "") };
   swatchCache.set(key, entry);
   return entry;
 }
@@ -271,11 +276,16 @@ async function sourceInfo(t) {
   // built per style below so stamped roofs carry the style roof palette.
   const infillEligible = isInfillEligible({ cls, builtFrac: a.structureFrac, forestFrac: a.forestFrac });
   const treeInfillEligible = isInfillTreeEligible({ cls, forestFrac: a.forestFrac, builtFrac: a.structureFrac });
+  // Sparse built tile (0 < built < SPARSE_BUILT_MAX_FRAC on LAND / WATER_STYLE):
+  // gets the footprint-locked sparse prompt, a sparse swatch card and the
+  // per-quadrant built anchor from the same 16x16 mask the gate uses.
+  const sparseBuilt = (cls === "LAND" || cls === "WATER_STYLE") && a.structureFrac >= ISO3D_BUILT_MIN_FRAC && a.structureFrac < SPARSE_BUILT_MAX_FRAC;
+  const sparseAnchor = sparseBuilt ? describeSparseBuiltAnchor(masks.builtMask) : "";
   const inputJpeg = await sharp(srcBuf)
     .resize(INPUT_SIZE, INPUT_SIZE, { fit: "fill", kernel: sharp.kernel.lanczos3 })
     .jpeg({ quality: 95, chromaSubsampling: "4:4:4" })
     .toBuffer();
-  const info = { srcBuf, rgb, a, masks: { ...masks, waterMask }, cls, routedClass, waterTruth, waterVerified, infillEligible, treeInfillEligible, inputJpeg };
+  const info = { srcBuf, rgb, a, masks: { ...masks, waterMask }, cls, routedClass, waterTruth, waterVerified, infillEligible, treeInfillEligible, sparseBuilt, sparseAnchor, inputJpeg };
   sourceCache.set(t.srcPath, info);
   return info;
 }
@@ -376,11 +386,35 @@ async function infillInput(si, tile, style) {
   return entry;
 }
 
+// Optional deterministic pre-encode terrain grain (--pre-grain) on sparse
+// built tiles: a subtle tileable luminance texture on flat non-water ground
+// of input_image_0 so the encoder has ground texture to preserve. Cached per
+// tile (seed derives from x/y only; style-independent).
+const preGrainCache = new Map();
+async function preGrainInput(si, baseInputJpeg, tile) {
+  const off = { applied: false, pixels: 0, fracGrained: 0, meanAbsDelta: 0 };
+  if (!PRE_GRAIN || !si.sparseBuilt) return { inputJpeg: baseInputJpeg, preGrain: off };
+  if (preGrainCache.has(tile.srcPath)) return preGrainCache.get(tile.srcPath);
+  const seed = ((Math.imul(tile.x | 0, 73856093) ^ Math.imul(tile.y | 0, 19349663) ^ 0x9e3779b1) >>> 0);
+  const grain = await applyIso3dPreGrain({ inputBuf: baseInputJpeg, seed });
+  let inputJpeg = baseInputJpeg;
+  if (grain.applied) {
+    inputJpeg = await sharp(grain.buf)
+      .resize(INPUT_SIZE, INPUT_SIZE, { fit: "fill", kernel: sharp.kernel.lanczos3 })
+      .jpeg({ quality: 95, chromaSubsampling: "4:4:4" })
+      .toBuffer();
+  }
+  const entry = { inputJpeg, preGrain: grain.stats };
+  preGrainCache.set(tile.srcPath, entry);
+  return entry;
+}
+
 let calls = 0;
 for (const task of tasks) {
   const { tile, style } = task;
   const si = await sourceInfo(tile);
   const { inputJpeg: modelInputJpeg, infill, treeInfill } = await infillInput(si, tile, style);
+  const { inputJpeg: finalInputJpeg, preGrain } = await preGrainInput(si, modelInputJpeg, tile);
   const pct = Math.round(si.waterTruth * 100);
   const built = buildIso3dPrompt({
     style,
@@ -390,19 +424,24 @@ for (const task of tasks) {
     builtFrac: si.a.structureFrac,
     waterPctLabel: pct > 0 ? pct + "%" : "",
     bridgesLabel: "no",
+    spatialAnchor: si.sparseAnchor,
+    retryLock: !!RETRY_FROM,
     strict: true,
   });
   const refKind = classRefSuffix(si.cls);
+  const swatchVariant = si.sparseBuilt ? "sparse" : null;
   const refChoice = {
-    refName: iso3dSwatchName(style, refKind),
+    refName: iso3dSwatchName(style, refKind, swatchVariant),
     refKind,
-    refPath: "swatch://" + style + "/" + refKind,
+    refVariant: swatchVariant,
+    refPath: "swatch://" + style + "/" + refKind + (swatchVariant ? "_" + swatchVariant : ""),
   };
   const baseRec = {
     tile: tile.label, z: tile.z, x: tile.x, y: tile.y, srcPath: tile.srcPath, style, guidance: GUIDANCE, seed: SEED,
     promptClass: si.cls, routedClass: si.routedClass, forcedClass: tile.forcedClass,
-    refName: refChoice.refName, refKind: refChoice.refKind, refPath: refChoice.refPath,
+    refName: refChoice.refName, refKind: refChoice.refKind, refVariant: refChoice.refVariant, refPath: refChoice.refPath,
     hasBuilt: built.hasBuilt, hasWater: built.hasWater, waterTruth: +si.waterTruth.toFixed(4),
+    sparseBuilt: si.sparseBuilt, sparseAnchor: si.sparseAnchor || null, retryLock: !!RETRY_FROM,
     source: {
       waterFrac: +si.a.waterFrac.toFixed(4),
       forestFrac: +si.a.forestFrac.toFixed(4),
@@ -411,19 +450,20 @@ for (const task of tasks) {
     },
     infill,
     treeInfill,
+    preGrain,
     prompt: built.prompt,
   };
   if (DRY_RUN) {
-    console.log(`[dry] ${tile.label} ${style} class=${si.cls}${tile.forcedClass ? '(forced)' : ''} ref=${refChoice.refName} built=${built.hasBuilt} waterTruth=${si.waterTruth.toFixed(3)} forest=${si.a.forestFrac.toFixed(3)} struct=${si.a.structureFrac.toFixed(3)} infill=${infill.applied ? infill.houses + "houses" : "off"} trees=${treeInfill.applied ? treeInfill.trees + "trees" : "off"}`);
+    console.log(`[dry] ${tile.label} ${style} class=${si.cls}${tile.forcedClass ? '(forced)' : ''} ref=${refChoice.refName} built=${built.hasBuilt} waterTruth=${si.waterTruth.toFixed(3)} forest=${si.a.forestFrac.toFixed(3)} struct=${si.a.structureFrac.toFixed(3)} infill=${infill.applied ? infill.houses + "houses" : "off"} trees=${treeInfill.applied ? treeInfill.trees + "trees" : "off"} sparse=${si.sparseBuilt ? 1 : 0} grain=${preGrain.applied ? preGrain.pixels : 0} retryLock=${RETRY_FROM ? 1 : 0}`);
     report.results.push({ ...baseRec, dryRun: true });
     continue;
   }
-  const ref = await swatchBuf(style, refKind);
+  const ref = await swatchBuf(style, refKind, swatchVariant);
   const t0 = Date.now();
   try {
     const outBuf = await callFlux({
       prompt: built.prompt,
-      inputBuf: modelInputJpeg,
+      inputBuf: finalInputJpeg,
       inputName: tile.label.replace(/\//g, "-") + "-iso3d.jpg",
       refBuf: ref.buf,
       refName: ref.name,

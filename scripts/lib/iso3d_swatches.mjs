@@ -16,6 +16,10 @@ import sharp from "sharp";
 import { ISO3D_STYLES, ISO3D_WATER_HEX } from "./iso3d_prompts.mjs";
 
 export const ISO3D_SWATCH_KINDS = Object.freeze(["land", "coast", "forest", "water"]);
+// "sparse" is a card variant (not a kind): an 8-chip ground/vegetation card
+// for sparse built tiles so the palette no longer lists dense-city road greys
+// and accents that read as a full settlement.
+export const ISO3D_SWATCH_VARIANTS = Object.freeze(["sparse"]);
 export const ISO3D_SWATCH_SIZE = 512;
 
 const SWATCH_BG = Object.freeze({
@@ -79,12 +83,34 @@ const WATER_PALETTE = Object.freeze({
   rainforest: ["#66b09b", "#89cbc3", "#bfe5d8", "#3f8577", "#e8f5ef", "#4f9a86", "#9dd4c6"],
 });
 
+// 8 ground / vegetation / roof chips per style for sparse built tiles: mostly
+// open-ground and vegetation tones plus a few roof and trim chips.
+const SPARSE_PALETTE = Object.freeze({
+  studioghibli: ["#f5f2e1", "#e8dcc0", "#b7c98f", "#8fae6b", "#d6b68b", "#cc6b47", "#739a94", "#1e313d"],
+  cyberpunk: ["#c2c9d2", "#9aa3ae", "#75828f", "#6f9c8a", "#4f7f8c", "#54687a", "#ffaa2b", "#1b2430"],
+  sinosphere: ["#f0e6cf", "#d9c7a3", "#b98d5a", "#4a775c", "#5d8f6a", "#7c6a55", "#43535c", "#2f3a44"],
+  isometric: ["#f2e6c8", "#e0cf9f", "#d6b68b", "#7fae63", "#4f7a4a", "#829ba2", "#cc8a5a", "#2b3a3f"],
+  rainforest: ["#f0dfc4", "#d9b98a", "#b9784a", "#4f8a55", "#7fae63", "#3a6f45", "#d94f4f", "#1e2a22"],
+});
+
 const HEX_RE = /^#[0-9a-f]{6}$/i;
 
+function normalizeVariant(variant) {
+  if (variant == null || variant === "") return null;
+  if (!ISO3D_SWATCH_VARIANTS.includes(variant)) throw new Error("Unknown iso3d swatch variant: " + variant);
+  return variant;
+}
+
 /** Flat colour list for a style/kind swatch card (hex strings). */
-export function iso3dSwatchPalette(style, kind) {
+export function iso3dSwatchPalette(style, kind, variant = null) {
   if (!ISO3D_STYLES.includes(style)) throw new Error("Unknown iso3d style: " + style);
   if (!ISO3D_SWATCH_KINDS.includes(kind)) throw new Error("Unknown iso3d swatch kind: " + kind);
+  const v = normalizeVariant(variant);
+  if (v === "sparse") {
+    const base = SPARSE_PALETTE[style];
+    if (kind === "coast") return [...base.slice(0, 7), ISO3D_WATER_HEX[style]];
+    return [...base];
+  }
   if (kind === "land") return [...LAND_PALETTE[style]];
   if (kind === "forest") return [...FOREST_PALETTE[style]];
   if (kind === "water") return [ISO3D_WATER_HEX[style], ...WATER_PALETTE[style]];
@@ -93,8 +119,9 @@ export function iso3dSwatchPalette(style, kind) {
 }
 
 /** Stable file name for a style/kind swatch card. */
-export function iso3dSwatchName(style, kind) {
-  return `iso3d_swatch_${style}_${kind}.png`;
+export function iso3dSwatchName(style, kind, variant = null) {
+  const v = normalizeVariant(variant);
+  return `iso3d_swatch_${style}_${kind}${v ? "_" + v : ""}.png`;
 }
 
 function hashString(s) {
@@ -115,8 +142,9 @@ function wavePath(x0, x1, y, amp, period) {
 }
 
 /** Deterministic SVG source of the palette / linework swatch card. */
-export function renderIso3dSwatchSvg(style, kind) {
-  const palette = iso3dSwatchPalette(style, kind);
+export function renderIso3dSwatchSvg(style, kind, variant = null) {
+  const v = normalizeVariant(variant);
+  const palette = iso3dSwatchPalette(style, kind, v);
   const bg = SWATCH_BG[style];
   const ink = SWATCH_INK[style];
   const ripple = SWATCH_RIPPLE[style];
@@ -143,7 +171,7 @@ export function renderIso3dSwatchSvg(style, kind) {
   const h = bottom - top;
   const x0 = M;
   const x1 = S - M;
-  const hseed = hashString(style + ":" + kind);
+  const hseed = hashString(style + ":" + kind + (v ? ":" + v : ""));
   if (kind === "water" || kind === "coast") {
     const period = 64;
     const yA = top + h * 0.30;
@@ -178,8 +206,8 @@ export function renderIso3dSwatchSvg(style, kind) {
 }
 
 /** Render a swatch card to a PNG buffer (512x512, deterministic). */
-export async function renderIso3dSwatch(style, kind) {
-  const svg = renderIso3dSwatchSvg(style, kind);
+export async function renderIso3dSwatch(style, kind, variant = null) {
+  const svg = renderIso3dSwatchSvg(style, kind, variant);
   return sharp(Buffer.from(svg)).png().toBuffer();
 }
 

@@ -146,6 +146,77 @@ export const AXONOMETRIC_25D_WATER_PREFIX =
 export const AXONOMETRIC_25D_WATER_SUFFIX =
   "Crisp 2.5D axonometric map illustration, high-angle plan-aligned open water surface, continuous edge-to-edge coverage.";
 
+// Sparse built-fabric template (0 < built < SPARSE_BUILT_MAX_FRAC). On a tile
+// that is only a few percent built, the dense-city style wording ("clean
+// street grids", whole-frame ground overrides, "city illustration") fought the
+// sparse guard and each style invented a different settlement (z15/7325_14549
+// at 3% built: sinosphere 0.457, cyberpunk 0.207, isometric 0.141, rainforest
+// 0.078 structure share vs a 0.131 limit). Sparse prompts therefore lock the
+// existing footprints at the start and at the end, state that style affects
+// palette / outlines / lighting only, and use style tokens and surfaces with
+// the grid and whole-frame terrain claims removed.
+export const AXONOMETRIC_25D_SPARSE_PREFIX =
+  "High-angle 65-to-75-degree 2.5D axonometric top-down map illustration preserving exact ground-plan footprint alignment and color regions of input_image_0. Most of the frame is open ground; extrude short 2.5D blocks ONLY on the few existing building footprints, scaled proportionally to footprint area, and keep every other parcel open.";
+
+export const AXONOMETRIC_25D_SPARSE_SUFFIX =
+  "Crisp 2.5D axonometric map illustration, high-angle rooftop and short side-facade extrusion confined strictly to the existing footprints, preserving the open ground around them exactly as in input_image_0; keep the style to palette, outlines and lighting only.";
+
+export const SPARSE_STYLE_SCOPE_CLAUSE =
+  "STYLE SCOPE: the art style affects palette, ink outlines, and lighting only; it does not change building count, building size, placement, road layout, or the terrain type of open ground.";
+
+export const SPARSE_LOCK_REQUIRED = /FOOTPRINT LOCK:/;
+export const SPARSE_SCOPE_REQUIRED =
+  /STYLE SCOPE: the art style affects palette, ink outlines,? and lighting only/i;
+export const SPARSE_FORBIDDEN_RE =
+  /\b(clean street grids?|across the whole frame|warm stone streets?|street alignment|edge-to-edge street alignment)\b/i;
+
+export function sparseFootprintLock(builtFrac, restLabel = "open ground") {
+  const frac = Math.max(0, Math.min(1, Number(builtFrac) || 0));
+  const pct = Math.round(frac * 100);
+  const blocks = Math.max(1, Math.round(frac * 256));
+  return `FOOTPRINT LOCK: input_image_0 shows built structures on only about ${blocks} of 256 grid blocks (about ${pct}% of the frame). Render ONLY those existing footprints at the same positions, same sizes and same shapes, and keep every other block as ${restLabel} exactly as input_image_0 shows it.`;
+}
+
+export function sparseRetryLockClause(builtFrac) {
+  const frac = Math.max(0, Math.min(1, Number(builtFrac) || 0));
+  const pct = Math.round(frac * 100);
+  const blocks = Math.max(1, Math.round(frac * 256));
+  return `STRICT RETRY LOCK: a previous attempt invented buildings on open ground; this attempt must draw ONLY the ${blocks} existing footprint blocks (about ${pct}% of the frame) at their existing size, and leave at least ${100 - pct}% of the frame as open ground, fields and vegetation in their original layout; do NOT add any building, house, tower, block, street or paved lot that is not already visible in input_image_0.`;
+}
+
+// Per-quadrant location anchor for sparse built tiles, built from the same
+// 16x16 built mask the gate uses. Placed after PRESERVE_ONLY_CLAUSE in the
+// prompt so the model gets the footprints' position, not just their share.
+export function describeSparseBuiltAnchor(builtMask) {
+  if (!builtMask || !builtMask.data) return "";
+  const G = builtMask.grid || 16;
+  const half = Math.floor(G / 2);
+  const quads = [
+    ["upper-left", 0, 0],
+    ["upper-right", half, 0],
+    ["lower-left", 0, half],
+    ["lower-right", half, half],
+  ];
+  const counts = quads.map(([name, x0, y0]) => {
+    let c = 0;
+    for (let y = 0; y < half; y++) {
+      for (let x = 0; x < half; x++) if (builtMask.data[(y0 + y) * G + (x0 + x)]) c++;
+    }
+    return { name, c };
+  });
+  const total = counts.reduce((s, q) => s + q.c, 0);
+  if (!total) return "";
+  const hit = counts.filter((q) => q.c > 0);
+  const empty = counts.filter((q) => q.c === 0).map((q) => q.name);
+  const where = hit.map((q) => `${q.name} quadrant (${q.c} block${q.c === 1 ? "" : "s"})`).join(" and ");
+  const emptyText = empty.length
+    ? empty.length === 1
+      ? `; the ${empty[0]} quadrant is entirely open ground`
+      : `; the ${empty.slice(0, -1).join(", ")} and ${empty[empty.length - 1]} quadrants are entirely open ground`
+    : "";
+  return `Built footprints sit only in the ${where}${emptyText} (${total} of ${G * G} grid blocks).`;
+}
+
 // Canonical preserve-only sentence. Deliberately noun-neutral: it states the
 // constraint without naming any forbidden object, so it survives every class
 // noun audit (W5/W6) and is required by auditIso3dPrompt.
@@ -206,6 +277,40 @@ export const ISO3D_SURFACES = Object.freeze({
     empty: "warm stone paths and open ground matching input_image_0, and lush emerald tropical canopy with coral-red blossoms",
   },
 });
+
+// Sparse-tile surfaces: same palette families as ISO3D_SURFACES.built, but
+// without "clean street grids", "warm stone streets" or whole-frame terrain
+// claims that contradict a sparse source tile.
+export const ISO3D_SPARSE_SURFACES = Object.freeze({
+  isometric:
+    "sunlit 2.5D rooftops with short shaded side facades, sandy-beige roads, green vegetation, and flat treetop canopies in the isometric palette",
+  studioghibli:
+    "crisp sunlit 2.5D rooftops with short shaded side facades, calm sandy-beige roads, lush green vegetation, and hand-painted flat treetops in the studio ghibli palette",
+  cyberpunk:
+    "sunlit 2.5D rooftops with short sunlit and shaded side facades, desaturated slate-gray roadways (#4f5a68) on the existing roads, muted teal-green vegetation, flat treetop clusters, and bright cyan, amber and magenta accents restricted to rooftops, trim and window strips; medium cool-gray ground only on existing built surfaces, keeping open ground in input_image_0's natural colors",
+  sinosphere:
+    "dark-slate and glazed 2.5D rooftops with short shaded side facades, grey asphalt roads, and flat round top-down circular green tree canopies in the sinosphere palette",
+  rainforest:
+    "warm timber and terracotta 2.5D rooftops with short shaded side facades, lush emerald tropical vegetation with coral-red blossoms, and warm stone paths in the rainforest palette",
+});
+
+// Sparse-tile style tokens: GLOBAL_STYLE_TOKENS with the cyberpunk whole-frame
+// ground override scoped to existing built surfaces. Other styles keep their
+// token verbatim (the sparse surface removes the remaining grid / street
+// claims).
+export const ISO3D_SPARSE_STYLE_TOKENS = Object.freeze(
+  Object.fromEntries(
+    ISO3D_STYLES.map((style) => [
+      style,
+      style === "cyberpunk"
+        ? GLOBAL_STYLE_TOKENS.cyberpunk.replace(
+            "medium cool-gray ground across the whole frame with no beige or tan terrain",
+            "medium cool-gray ground limited to the existing built surfaces (no beige or tan on built blocks; keep fields, scrub and vegetation in input_image_0's natural tones)"
+          )
+        : GLOBAL_STYLE_TOKENS[style],
+    ])
+  )
+);
 
 // Target open-water colour per style. Aligned with the palette swatch cards
 // (lib/iso3d_swatches.mjs) and the gate's per-style water envelopes. Cyberpunk
@@ -271,6 +376,7 @@ export function auditIso3dPrompt({
   prompt,
   promptClass,
   hasBuilt = false,
+  builtFrac = 0,
   hasWater = true,
   bridgesOverWaterVerified = false,
 } = {}) {
@@ -295,6 +401,13 @@ export function auditIso3dPrompt({
     if (m) failures.push(`S3-built-noun-without-footprint:${m[1]}`);
   }
   if (!raw.includes(PRESERVE_ONLY_CLAUSE)) failures.push("S3-missing-preserve-clause");
+  const sparseBuilt = hasBuilt && (promptClass === "LAND" || promptClass === "WATER_STYLE") && builtFrac >= ISO3D_BUILT_MIN_FRAC && builtFrac < SPARSE_BUILT_MAX_FRAC;
+  if (sparseBuilt) {
+    if (!SPARSE_LOCK_REQUIRED.test(raw)) failures.push("S3-sparse-missing-footprint-lock");
+    if (!SPARSE_SCOPE_REQUIRED.test(raw)) failures.push("S3-sparse-missing-style-scope");
+    const conflict = raw.match(SPARSE_FORBIDDEN_RE);
+    if (conflict) failures.push(`S3-sparse-style-conflict:${conflict[1]}`);
+  }
   if ((promptClass === "WATER_STYLE" || promptClass === "WATER_ONLY") && !hasWater) {
     failures.push("S3-water-class-without-water");
   }
@@ -317,6 +430,7 @@ export function buildIso3dPrompt({
   bridgesLabel = "no",
   hasVerifiedWater = null,
   spatialAnchor = "",
+  retryLock = false,
   strict = true,
 } = {}) {
   if (!ISO3D_STYLES.includes(style)) throw new Error(`Unknown iso3d style: ${style}`);
@@ -327,7 +441,8 @@ export function buildIso3dPrompt({
   const built = Math.max(0, Number(builtFrac) || 0);
   const hasWater = hasVerifiedWater !== null ? !!hasVerifiedWater : water >= COASTAL_PROMPT_MIN_WATER;
   const hasBuilt = built >= ISO3D_BUILT_MIN_FRAC && (cls === "LAND" || cls === "WATER_STYLE");
-  const tokens = `Match the palette and linework swatch card in input_image_1 (${GLOBAL_STYLE_TOKENS[style]}).`;
+  const sparseBuilt = hasBuilt && built < SPARSE_BUILT_MAX_FRAC;
+  const tokens = `Match the palette and linework swatch card in input_image_1 (${(sparseBuilt ? ISO3D_SPARSE_STYLE_TOKENS : GLOBAL_STYLE_TOKENS)[style]}).`;
   const anchor = spatialAnchor ? ` ${String(spatialAnchor).trim()}` : "";
   const pct = pctLabel(water, waterPctLabel);
   const bridgesOverWaterVerified = bridgesLabel === "yes";
@@ -335,9 +450,12 @@ export function buildIso3dPrompt({
     ? " Preserve ONLY the real bridges, piers, or causeways explicitly visible in input_image_0."
     : "";
 
-  const prefix = hasBuilt ? AXONOMETRIC_25D_PREFIX : AXONOMETRIC_25D_GROUND_PREFIX;
-  const suffix = hasBuilt ? AXONOMETRIC_25D_SUFFIX : AXONOMETRIC_25D_GROUND_SUFFIX;
-  const surface = hasBuilt ? ISO3D_SURFACES[style].built : ISO3D_SURFACES[style].empty;
+  const prefix = hasBuilt ? (sparseBuilt ? AXONOMETRIC_25D_SPARSE_PREFIX : AXONOMETRIC_25D_PREFIX) : AXONOMETRIC_25D_GROUND_PREFIX;
+  const suffix = hasBuilt ? (sparseBuilt ? AXONOMETRIC_25D_SPARSE_SUFFIX : AXONOMETRIC_25D_SUFFIX) : AXONOMETRIC_25D_GROUND_SUFFIX;
+  const surface = hasBuilt ? (sparseBuilt ? ISO3D_SPARSE_SURFACES[style] : ISO3D_SURFACES[style].built) : ISO3D_SURFACES[style].empty;
+  const footprintLock = sparseBuilt ? sparseFootprintLock(built, cls === "WATER_STYLE" ? "open ground, fields, vegetation and water" : "open ground, fields and vegetation") : "";
+  const styleScope = sparseBuilt ? SPARSE_STYLE_SCOPE_CLAUSE : "";
+  const retryClause = sparseBuilt && retryLock ? sparseRetryLockClause(built) : "";
   const waterSurface = ISO3D_WATER_SURFACES[style];
   const builtPct = Math.max(0, Math.min(100, Math.round(built * 100)));
   // Coastal prompts keep an explicit share for water in both coverage sentences
@@ -376,10 +494,13 @@ export function buildIso3dPrompt({
   if (cls === "LAND") {
     prompt = [
       prefix,
+      footprintLock.trim(),
       tokens,
       `2.5D axonometric surface styling: ${surface}.`,
+      styleScope.trim(),
       builtClause.trim(),
       sparseClause.trim(),
+      retryClause.trim(),
       denseClause.trim(),
       parkTrees.trim(),
       "The entire tile is dry solid ground.",
@@ -436,10 +557,13 @@ export function buildIso3dPrompt({
     // WATER_STYLE - coastal / mixed, water present, land and water both styled.
     prompt = [
       prefix,
+      footprintLock.trim(),
       tokens,
       `2.5D axonometric surface styling: ${surface}, and ${waterSurface} where input_image_0 shows water.`,
+      styleScope.trim(),
       builtClause.trim(),
       sparseClause.trim(),
+      retryClause.trim(),
       denseClause.trim(),
       parkTrees.trim(),
       `CRITICAL: ${pct} of input_image_0 is verified open water marked as blue rippled water — keep all blue water areas 100% calm, open, flat stylized water with ZERO structures inside. Keep water covering that same ${pct} share in the same location: never shrink, widen, or add water.`,
@@ -462,6 +586,7 @@ export function buildIso3dPrompt({
     prompt,
     promptClass: cls,
     hasBuilt,
+    builtFrac: built,
     hasWater,
     bridgesOverWaterVerified,
   });
