@@ -52,3 +52,77 @@ export function cropRgbRect(rgb, rect) {
   }
   return { data: out, width, height };
 }
+
+// ---------------------------------------------------------------------------
+// v14 Style x Biome reference matrix. Every tile routes to one of three
+// biome tiers from the measured building coverage of its Stage 1 mask:
+//   URBAN_DENSE          built >= 0.25  -> the existing style master *_ref.jpg
+//   SUBURBAN_MIXED       0.05 <= built < 0.25 -> <style>_ref_suburban.jpg
+//   EMPTY_PLAINS_COASTAL built < 0.05 (or WATER_ONLY) -> <style>_ref_empty.jpg
+// The suburban/empty refs are paid FLUX.2 Klein 4B generations
+// (scripts/iso3d_gen_refs.mjs --kinds suburban,empty) showing low-rise fabric
+// and open grass/sand/water with zero buildings, so sparse tiles are no longer
+// conditioned on downtown towers, domes or timber blocks.
+// ---------------------------------------------------------------------------
+export const ISO3D_BIOME_TIERS = Object.freeze([
+  "URBAN_DENSE",
+  "SUBURBAN_MIXED",
+  "EMPTY_PLAINS_COASTAL",
+]);
+
+export const ISO3D_BIOME_TIER_DEFAULTS = Object.freeze({
+  emptyMaxBuilt: 0.05,
+  suburbanMaxBuilt: 0.25,
+});
+
+export function classifyIso3dBiomeTier({
+  builtFrac = 0,
+  waterFrac = 0,
+  promptClass = null,
+  options = {},
+} = {}) {
+  const O = { ...ISO3D_BIOME_TIER_DEFAULTS, ...options };
+  const clamp01 = (v) => Math.max(0, Math.min(1, Number(v) || 0));
+  const built = clamp01(builtFrac);
+  const water = clamp01(waterFrac);
+  const cls = promptClass ? String(promptClass).toUpperCase() : "";
+  let tier = "URBAN_DENSE";
+  let reason = "urban-built";
+  if (built < O.emptyMaxBuilt) {
+    tier = "EMPTY_PLAINS_COASTAL";
+    reason = "empty-built";
+  } else if (cls === "WATER_ONLY") {
+    tier = "EMPTY_PLAINS_COASTAL";
+    reason = "water-only-class";
+  } else if (built < O.suburbanMaxBuilt) {
+    tier = "SUBURBAN_MIXED";
+    reason = "suburban-built";
+  }
+  return {
+    tier,
+    reason,
+    builtFrac: +built.toFixed(4),
+    waterFrac: +water.toFixed(4),
+    thresholds: {
+      emptyMaxBuilt: O.emptyMaxBuilt,
+      suburbanMaxBuilt: O.suburbanMaxBuilt,
+    },
+  };
+}
+
+export const ISO3D_BIOME_REF_SUFFIX = Object.freeze({
+  URBAN_DENSE: null,
+  SUBURBAN_MIXED: "_ref_suburban.jpg",
+  EMPTY_PLAINS_COASTAL: "_ref_empty.jpg",
+});
+
+/** File name of the biome reference image for a style/tier pair. */
+export function biomeRefName(style, tier) {
+  if (!stateHasTier(tier)) throw new Error("iso3d-sparse-refs: unknown biome tier " + tier);
+  const suffix = ISO3D_BIOME_REF_SUFFIX[tier];
+  return suffix ? String(style) + suffix : String(style) + "_ref.jpg";
+}
+
+function stateHasTier(tier) {
+  return Object.prototype.hasOwnProperty.call(ISO3D_BIOME_REF_SUFFIX, String(tier));
+}

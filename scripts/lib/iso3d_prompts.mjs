@@ -838,6 +838,14 @@ export const ISO3D_FANOUT_SURFACE_DIRECTIVES = Object.freeze({
   texture: "paint visible ground texture (grass tufts, sand grain, paving joints, layered cast shadows) on every open parcel and never leave flat untextured fills",
 });
 
+// v14 biome-tier directives: input_image_1 is the biome reference matched to
+// the measured building coverage (lib/iso3d_sparse_refs.mjs biomeRefName).
+export const ISO3D_FANOUT_BIOME_DIRECTIVES = Object.freeze({
+  URBAN_DENSE: "",
+  SUBURBAN_MIXED: "input_image_1 shows low-rise suburb: draw only low-rise houses and yards; no towers, domes, skyscrapers or high-rises.",
+  EMPTY_PLAINS_COASTAL: "input_image_1 shows empty plains/shore: open grass, sand, dirt tracks, ripples, shoreline foam; zero buildings, towers, domes or timber.",
+});
+
 export function auditIso3dFanoutPrompt({ prompt, style = null, promptClass = "LAND", maxChars = ISO3D_FANOUT_PROMPT_MAX_CHARS } = {}) {
   const failures = [];
   const text = String(prompt || "");
@@ -861,6 +869,7 @@ export function buildIso3dFanoutPrompt({
   forestFrac = 0,
   densityClass = null,
   route = "STANDARD",
+  biomeTier = null,
   strict = true,
 } = {}) {
   if (!ISO3D_STYLES.includes(style)) throw new Error(`Unknown iso3d style: ${style}`);
@@ -872,6 +881,7 @@ export function buildIso3dFanoutPrompt({
   const coastal = route === "COASTAL_SPARSE";
   const hasWater = cls === "WATER_STYLE" || cls === "WATER_ONLY" || water >= COASTAL_PROMPT_MIN_WATER;
   const D = ISO3D_FANOUT_SURFACE_DIRECTIVES;
+  const biomeDirective = biomeTier && ISO3D_FANOUT_BIOME_DIRECTIVES[biomeTier] ? ISO3D_FANOUT_BIOME_DIRECTIVES[biomeTier] : "";
   const parts = [
     coastal
       ? `Restyle the 2.5D axonometric map structure plate in input_image_0 as ${tokens}, matching the art style, colors, lighting, linework and surface materials of the shoreline, water and vegetation study in input_image_1.`
@@ -893,12 +903,13 @@ export function buildIso3dFanoutPrompt({
           `${D.texture}.`,
         ]
       : [hasWater ? "Keep the marked water areas open, calm and free of buildings." : "Keep dry land dry with no painted water."]),
+    biomeDirective,
     "Crisp full-bleed isometric map art; no text, no borders, no frame.",
   ];
   const prompt = parts.filter(Boolean).join(" ");
   const audit = auditIso3dFanoutPrompt({ prompt, style, promptClass: cls, maxChars: ISO3D_FANOUT_PROMPT_MAX_CHARS });
   if (strict && !audit.ok) throw new Error(`iso3d fanout prompt audit failed for ${style}/${cls}: ${audit.failures.join(", ")}`);
-  return { style, promptClass: cls, densityClass: density, route: coastal ? "COASTAL_SPARSE" : "STANDARD", hasBuilt: built >= ISO3D_BUILT_MIN_FRAC, hasWater, prompt, audit, ok: audit.ok };
+  return { style, promptClass: cls, densityClass: density, route: coastal ? "COASTAL_SPARSE" : "STANDARD", biomeTier: biomeTier || null, hasBuilt: built >= ISO3D_BUILT_MIN_FRAC, hasWater, prompt, audit, ok: audit.ok };
 }
 
 export {

@@ -146,6 +146,11 @@ import {
   coastalRefName,
   resolveCoastalRefRect,
   cropRgbRect,
+  classifyIso3dBiomeTier,
+  biomeRefName,
+  ISO3D_BIOME_TIERS,
+  ISO3D_BIOME_TIER_DEFAULTS,
+  ISO3D_BIOME_REF_SUFFIX,
 } from "./lib/iso3d_sparse_refs.mjs";
 import {
   ISO3D_VECTOR_OVERLAY_DEFAULTS,
@@ -167,6 +172,7 @@ import {
 import {
   ISO3D_FANOUT_STYLE_TOKENS,
   ISO3D_FANOUT_SURFACE_DIRECTIVES,
+  ISO3D_FANOUT_BIOME_DIRECTIVES,
   ISO3D_FANOUT_PROMPT_MAX_CHARS,
   auditIso3dFanoutPrompt,
   buildIso3dFanoutPrompt,
@@ -2086,6 +2092,27 @@ check("unrendered gate: skipped when no floor reference is supplied", (() => {
   const skipped = evaluateIso3dUnrenderedGate({ renderRgb: unFlatRender, style: "isometric" });
   return skipped.ok === true && skipped.skipped === true;
 })());
+// v14 Style x Biome tiered reference matrix
+const bio = (b, extra = {}) => classifyIso3dBiomeTier({ builtFrac: b, ...extra });
+check("biome tier: built < 0.05 routes EMPTY_PLAINS_COASTAL", bio(0.04).tier === "EMPTY_PLAINS_COASTAL" && bio(0.04).reason === "empty-built", JSON.stringify(bio(0.04)));
+check("biome tier: 0.05 <= built < 0.25 routes SUBURBAN_MIXED", bio(0.05).tier === "SUBURBAN_MIXED" && bio(0.1953).tier === "SUBURBAN_MIXED" && bio(0.2499).tier === "SUBURBAN_MIXED", JSON.stringify([bio(0.05), bio(0.2499)]));
+check("biome tier: built >= 0.25 routes URBAN_DENSE", bio(0.25).tier === "URBAN_DENSE" && bio(0.9).tier === "URBAN_DENSE", JSON.stringify(bio(0.25)));
+check("biome tier: WATER_ONLY class routes EMPTY_PLAINS_COASTAL", bio(0.4, { promptClass: "WATER_ONLY" }).tier === "EMPTY_PLAINS_COASTAL" && bio(0.4, { promptClass: "WATER_ONLY" }).reason === "water-only-class");
+check("biome tier: thresholds default to 0.05 / 0.25", ISO3D_BIOME_TIER_DEFAULTS.emptyMaxBuilt === 0.05 && ISO3D_BIOME_TIER_DEFAULTS.suburbanMaxBuilt === 0.25 && ISO3D_BIOME_TIERS.length === 3);
+check("biome ref: names map tiers to style ref files", biomeRefName("sinosphere", "SUBURBAN_MIXED") === "sinosphere_ref_suburban.jpg" && biomeRefName("rainforest", "EMPTY_PLAINS_COASTAL") === "rainforest_ref_empty.jpg" && biomeRefName("isometric", "URBAN_DENSE") === "isometric_ref.jpg");
+check("biome ref: unknown tier throws", (() => { try { biomeRefName("isometric", "DESERT"); return false; } catch (e) { return /unknown biome tier/.test(e.message); } })());
+const bioSub = buildIso3dFanoutPrompt({ style: "sinosphere", promptClass: "LAND", builtFrac: 0.195, forestFrac: 0.3, densityClass: "SPARSE", route: "COASTAL_SPARSE", biomeTier: "SUBURBAN_MIXED", strict: true });
+const bioEmpty = buildIso3dFanoutPrompt({ style: "rainforest", promptClass: "LAND", waterFrac: 0.2, builtFrac: 0.02, densityClass: "SPARSE", route: "COASTAL_SPARSE", biomeTier: "EMPTY_PLAINS_COASTAL", strict: true });
+check("biome prompt: SUBURBAN_MIXED appends the low-rise suburb directive", bioSub.ok === true && bioSub.biomeTier === "SUBURBAN_MIXED" && bioSub.prompt.includes(ISO3D_FANOUT_BIOME_DIRECTIVES.SUBURBAN_MIXED) && !bioSub.prompt.includes(ISO3D_FANOUT_BIOME_DIRECTIVES.EMPTY_PLAINS_COASTAL));
+check("biome prompt: EMPTY_PLAINS_COASTAL appends the zero-building directive", bioEmpty.ok === true && bioEmpty.biomeTier === "EMPTY_PLAINS_COASTAL" && bioEmpty.prompt.includes(ISO3D_FANOUT_BIOME_DIRECTIVES.EMPTY_PLAINS_COASTAL) && bioEmpty.prompt.includes("zero buildings"));
+check("biome prompt: all styles stay under the 1400-char cap with a biome directive", ISO3D_STYLES.every((s) => {
+  const a = buildIso3dFanoutPrompt({ style: s, promptClass: "LAND", waterFrac: 0.2, builtFrac: 0.04, forestFrac: 0.1, densityClass: "SPARSE", route: "COASTAL_SPARSE", biomeTier: "EMPTY_PLAINS_COASTAL", strict: true });
+  const b = buildIso3dFanoutPrompt({ style: s, promptClass: "LAND", builtFrac: 0.2, forestFrac: 0.2, densityClass: "SPARSE", route: "COASTAL_SPARSE", biomeTier: "SUBURBAN_MIXED", strict: true });
+  return a.ok && b.ok && a.prompt.length <= ISO3D_FANOUT_PROMPT_MAX_CHARS && b.prompt.length <= ISO3D_FANOUT_PROMPT_MAX_CHARS;
+}));
+check("biome prompt: URBAN_DENSE adds no biome directive", buildIso3dFanoutPrompt({ style: "cyberpunk", promptClass: "LAND", builtFrac: 0.6, densityClass: "DENSE", route: "STANDARD", biomeTier: "URBAN_DENSE", strict: true }).prompt === buildIso3dFanoutPrompt({ style: "cyberpunk", promptClass: "LAND", builtFrac: 0.6, densityClass: "DENSE", route: "STANDARD", strict: true }).prompt);
+const biomeRefsPresent = ["isometric", "studioghibli", "cyberpunk", "sinosphere", "rainforest"].every((s) => ["URBAN_DENSE", "SUBURBAN_MIXED", "EMPTY_PLAINS_COASTAL"].every((t) => /_ref(_(suburban|empty))?\.jpg$/.test(biomeRefName(s, t))));
+check("biome ref: 5 styles x 3 tiers all resolve to distinct ref names", biomeRefsPresent && new Set(ISO3D_STYLES.flatMap((s) => ISO3D_BIOME_TIERS.map((t) => biomeRefName(s, t)))).size === 15);
 console.log(fails.length
   ? `iso3d-smoke: ${pass} passed, ${fails.length} failed\n  ${fails.join("\n  ")}`
   : `iso3d-smoke: ${pass} passed, 0 failed`);

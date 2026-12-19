@@ -7,6 +7,10 @@
 //   kind=coast  one clean shoreline split with cars + pedestrians, no boats / rocks / tree fringe
 //   kind=water  pure calm open water with a few small boats, zero land/buildings
 //   kind=forest pure canopy only, zero structures/water
+//   kind=suburban low-rise residential suburb: detached houses, yards, hedges, wide quiet lanes,
+//                sparse street trees, zero towers/domes/skyscrapers, dry ground only (v14 biome tier SUBURBAN_MIXED)
+//   kind=empty open plains/coastal shoreline: grass, sand, dirt tracks, calm water with ripples and
+//                shoreline foam, zero buildings/towers/domes/timber blocks (v14 biome tier EMPTY_PLAINS_COASTAL)
 //
 // Each edit passes an existing 2.5D style reference as input_image_0 (the
 // content base) and <style>_ref.jpg as input_image_1 (the style/palette anchor).
@@ -15,7 +19,7 @@
 //
 //   node scripts/iso3d_gen_refs.mjs --help
 //   node scripts/iso3d_gen_refs.mjs --out scratch/iso3d-refs
-//     [--styles all|studioghibli,cyberpunk] [--kinds land,coast,water]
+//     [--styles all|studioghibli,cyberpunk] [--kinds land,coast,water,forest,suburban,empty]
 //     [--only cyberpunk:land,cyberpunk:coast,sinosphere:coast]
 //     [--max-calls 20] [--dry-run] [--seed 42]
 //
@@ -38,6 +42,7 @@ import { pixelIsStyleWater } from "./lib/iso3d_gate.mjs";
 
 const IMG_DIR = "D:/github/imageschedule2";
 const MODEL = "@cf/black-forest-labs/flux-2-klein-4b";
+const REF_KINDS = ["land", "coast", "water", "forest", "suburban", "empty"];
 
 // Deterministic post-edit luma floor (mean luma in 0..255) for refs that came
 // back darker than their sibling class refs. Applied as a gamma lift that keeps
@@ -109,12 +114,12 @@ const ONLY = (arg("only", "") || "").split(",").map((s) => s.trim()).filter(Bool
 const MAX_CALLS = parseInt(arg("max-calls", "20"), 10);
 const SEED = parseInt(arg("seed", "42"), 10);
 if (argv.includes("--help") || argv.includes("-h")) {
-  console.log("usage: node scripts/iso3d_gen_refs.mjs --out <dir> [--styles all|a,b] [--kinds land,coast,water,forest] [--only style:kind,...] [--max-calls 20] [--dry-run] [--seed 42]");
+  console.log("usage: node scripts/iso3d_gen_refs.mjs --out <dir> [--styles all|a,b] [--kinds land,coast,water,forest,suburban,empty] [--only style:kind,...] [--max-calls 20] [--dry-run] [--seed 42]");
   process.exit(0);
 }
 
 for (const s of STYLES) if (!ISO3D_STYLES.includes(s)) { console.error("unknown style: " + s); process.exit(2); }
-for (const k of KINDS) if (!["land", "coast", "water", "forest"].includes(k)) { console.error("unknown kind: " + k); process.exit(2); }
+for (const k of KINDS) if (!REF_KINDS.includes(k)) { console.error("unknown kind: " + k); process.exit(2); }
 
 function styleTokens(style) {
   return GLOBAL_STYLE_TOKENS[style];
@@ -161,6 +166,30 @@ function buildRefPrompt(style, kind) {
       "No boats, no piers, no docks, no breakwater, no buildings on the sand or in the water, no rocks.",
       sceneDetail,
       bright,
+      iso3dTail,
+    ].filter(Boolean).join(" ");
+  }
+  if (kind === "suburban") {
+    return [
+      `Edit input_image_0 into a low-rise suburban residential map that matches the art style and palette of input_image_1 (${tokens}).`,
+      `2.5D axonometric surface styling: ${surfaces}, plus calm residential lanes, driveways, fenced yards, hedges and low garden trees.`,
+      "Show quiet low-rise suburban fabric: detached one- and two-storey houses with pitched roofs, small yards and gardens, fences and hedges, wide calm residential streets with a few tiny parked cars, street trees and lawns.",
+      "Completely remove every dense downtown block, skyscraper, tower, dome, high-rise and civic landmark visible in input_image_0 and replace them with detached houses, yards and tree-lined streets.",
+      "Completely remove every body of water visible in input_image_0 - no sea, no bay, no harbour, no river, no canal, no lake, no pond, no beach, no shoreline, no docks, no boats - and continue the dry suburban ground across those areas.",
+      "Zero blue or teal colour on the ground.",
+      override,
+      bright,
+      iso3dTail,
+    ].filter(Boolean).join(" ");
+  }
+  if (kind === "empty") {
+    const emptySurfaces = ISO3D_SURFACES[style].empty || surfaces;
+    return [
+      `Edit input_image_0 into an empty open plains and coastal shoreline map that matches the art style and palette of input_image_1 (${tokens}).`,
+      `2.5D axonometric surface styling: ${emptySurfaces} and ${water}.`,
+      "Completely remove every building, house, tower, skyscraper, dome, timber frame, roof, wall, road, street, sidewalk, pier and dock from input_image_0.",
+      "Fill the frame with open natural terrain only: open grassy plains, sandy ground, bare soil and dirt tracks, scattered low shrubs, and a calm shoreline with a thin foam line and gentle wave ripples on open water.",
+      "Zero buildings, zero rooftops, zero towers, zero domes, zero timber blocks, zero urban blocks anywhere in the frame.",
       iso3dTail,
     ].filter(Boolean).join(" ");
   }
@@ -296,7 +325,7 @@ let tasks = [];
 if (ONLY.length) {
   for (const spec of ONLY) {
     const [style, kind] = spec.split(":").map((s) => s.trim().toLowerCase());
-    if (!ISO3D_STYLES.includes(style) || !["land", "coast", "water", "forest"].includes(kind)) {
+    if (!ISO3D_STYLES.includes(style) || !REF_KINDS.includes(kind)) {
       console.error("bad --only target: " + spec);
       process.exit(2);
     }

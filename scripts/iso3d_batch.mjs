@@ -67,7 +67,7 @@ import { classRefSuffix } from "./lib/style_class_refs.mjs";
 import { decomposeIso3dSourceRgb, classifyIso3dDensityClass, classifyIso3dTileRoute, ISO3D_DECOMPOSE_DEFAULTS, ISO3D_TILE_ROUTE_DEFAULTS } from "./lib/iso3d_decompose.mjs";
 import { compositeIso3dVectorOverlayRgb, lockIso3dWaterRgb, ISO3D_VECTOR_OVERLAY_DEFAULTS, ISO3D_WATER_LOCK_DEFAULTS } from "./lib/iso3d_vector_composite.mjs";
 import { evaluateIso3dFanoutQa, evaluateIso3dStyleDivergence, ISO3D_FANOUT_QA_LIMITS, ISO3D_UNRENDERED_LIMITS } from "./lib/iso3d_fanout_qa.mjs";
-import { coastalRefName, resolveCoastalRefRect } from "./lib/iso3d_sparse_refs.mjs";
+import { coastalRefName, resolveCoastalRefRect, classifyIso3dBiomeTier, biomeRefName, ISO3D_BIOME_TIERS, ISO3D_BIOME_TIER_DEFAULTS } from "./lib/iso3d_sparse_refs.mjs";
 import { applyIso3dPreGrain } from "./lib/iso3d_pregrain.mjs";
 import {
   isDeterministicEligible,
@@ -281,6 +281,31 @@ async function coastalRefFor(style) {
   coastalRefCache.set(style, entry);
   return entry;
 }
+// v14 Style x Biome reference matrix (lib/iso3d_sparse_refs.mjs): SUBURBAN_MIXED
+// and EMPTY_PLAINS_COASTAL tiles swap input_image_1 to a paid-generated biome
+// reference (<style>_ref_suburban.jpg / <style>_ref_empty.jpg) at repo root and
+// are copied to <out>/decompose/refs/ for audit. URBAN_DENSE keeps the master.
+const biomeRefCache = new Map();
+async function biomeRefFor(style, tier, biome) {
+  const key = style + "|" + tier;
+  if (biomeRefCache.has(key)) return biomeRefCache.get(key);
+  const name = biomeRefName(style, tier);
+  const src = path.join(REPO_ROOT, name);
+  if (!fs.existsSync(src)) {
+    biomeRefCache.set(key, null);
+    return null;
+  }
+  const buf = fs.readFileSync(src);
+  const dir = path.join(OUT, "decompose", "refs");
+  const outPath = path.join(dir, name);
+  if (!DRY_RUN) {
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(outPath, buf);
+  }
+  const entry = { buf, name, path: outPath, kind: "biome_ref", source: name, tier, reason: biome ? biome.reason : null };
+  biomeRefCache.set(key, entry);
+  return entry;
+}
 async function refRgbForEntry(entry) {
   if (refRgbCache.has(entry.name)) return refRgbCache.get(entry.name);
   const rgb = await decodedRgb3Resized(entry.buf, 256);
@@ -392,7 +417,7 @@ let report = {
   fanout: {
     enabled: true,
     stage1: { structureMap: true, qaMask: true, densityClass: true, densityThreshold: ISO3D_DECOMPOSE_DEFAULTS.sparseMaxBuilt, tileRoute: true, routeThresholds: ISO3D_TILE_ROUTE_DEFAULTS },
-    stage2: { perStyleFlux: true, input0: "structure_map.png", input1: "style_ref", styleRefs: Object.fromEntries(STYLES.map((s) => [s, THEMES[s].styleRef])), coastalRefs: Object.fromEntries(STYLES.map((s) => [s, coastalRefName(s)])) },
+    stage2: { perStyleFlux: true, input0: "structure_map.png", input1: "style_ref", styleRefs: Object.fromEntries(STYLES.map((s) => [s, THEMES[s].styleRef])), coastalRefs: Object.fromEntries(STYLES.map((s) => [s, coastalRefName(s)])), biomeTiers: ISO3D_BIOME_TIERS, biomeTierThresholds: ISO3D_BIOME_TIER_DEFAULTS, biomeRefs: Object.fromEntries(STYLES.map((s) => [s, { SUBURBAN_MIXED: biomeRefName(s, "SUBURBAN_MIXED"), EMPTY_PLAINS_COASTAL: biomeRefName(s, "EMPTY_PLAINS_COASTAL") }])) },
     stage3: { vectorOverlay: VECTOR_OVERLAY, opacity: OVERLAY_OPACITY, waterLock: WATER_LOCK, waterLockOpacity: ISO3D_WATER_LOCK_DEFAULTS.opacity, waterLockFeatherPx: ISO3D_WATER_LOCK_DEFAULTS.featherPx, road: "qa_mask.G", waterBoundary: "qa_mask.B" },
     stage4: { geometry: true, styleRef: true, seam: true, unrendered: true, unrenderedLimits: ISO3D_UNRENDERED_LIMITS, styleDivergenceThreshold: ISO3D_FANOUT_QA_LIMITS.minStyleDivergence },
   },
@@ -920,6 +945,9 @@ for (const task of tasks) {
   const routeInfo = stage1 ? stage1.routeInfo : { route: "STANDARD", reasons: [], densityClass: null, builtFrac: null, forestFrac: null, waterFrac: null };
   const masterRef = await styleRefBuf(style);
   const masterRefRgb = await refRgbForEntry(masterRef);
+  const biome = detEligible
+    ? { tier: "URBAN_DENSE", reason: "deterministic", builtFrac: null, waterFrac: null, thresholds: ISO3D_BIOME_TIER_DEFAULTS }
+    : classifyIso3dBiomeTier({ builtFrac: si.a.structureFrac, waterFrac: si.waterTruth, promptClass: si.cls });
   const planFor = (route, refEntry) => {
     const fanoutBuilt = detEligible
       ? { style, promptClass: si.cls, densityClass: null, route: "STANDARD", hasBuilt: false, hasWater: false, prompt: "", audit: { ok: true, failures: [] }, ok: true }
@@ -931,6 +959,7 @@ for (const task of tasks) {
           forestFrac: si.a.forestFrac,
           densityClass: stage1.density.densityClass,
           route,
+          biomeTier: biome.tier,
           strict: true,
         });
     return {
@@ -941,13 +970,19 @@ for (const task of tasks) {
       refChoice: {
         refName: refEntry.name,
         refKind: refEntry.kind || "style_ref",
-        refVariant: refEntry.rect ? `crop:${refEntry.rect.left},${refEntry.rect.top},${refEntry.rect.width},${refEntry.rect.height}` : null,
+        refVariant: refEntry.rect ? `crop:${refEntry.rect.left},${refEntry.rect.top},${refEntry.rect.width},${refEntry.rect.height}` : (refEntry.tier ? `biome:${refEntry.tier}` : null),
         refPath: refEntry.path,
         refSource: refEntry.source || THEMES[style].styleRef,
       },
     };
   };
-  let plan = planFor(routeInfo.route, !detEligible && routeInfo.route === "COASTAL_SPARSE" ? await coastalRefFor(style) : masterRef);
+  let planRef = masterRef;
+  if (!detEligible) {
+    const biomeEntry = biome.tier !== "URBAN_DENSE" ? await biomeRefFor(style, biome.tier, biome) : null;
+    if (biomeEntry) planRef = biomeEntry;
+    else if (routeInfo.route === "COASTAL_SPARSE") planRef = await coastalRefFor(style);
+  }
+  let plan = planFor(routeInfo.route, planRef);
   const makeBaseRec = () => {
     const built = plan.built;
     const refChoice = plan.refChoice;
@@ -971,6 +1006,7 @@ for (const task of tasks) {
       pipeline: "fanout-4stage",
       styleDispatch: detEligible ? "deterministic" : "flux-fanout",
       tileRoute: { ...routeInfo, selected: plan.route },
+      biomeTier: { tier: biome.tier, reason: biome.reason, builtFrac: biome.builtFrac, waterFrac: biome.waterFrac, thresholds: biome.thresholds },
       densityClass: stage1 ? stage1.density.densityClass : null,
       decomposition: stage1 ? stage1.artifacts : null,
       prompt: plan.prompt,
@@ -978,7 +1014,7 @@ for (const task of tasks) {
   };
   if (DRY_RUN) {
     const rc = plan.refChoice;
-    console.log(`[dry] ${tile.label} ${style} class=${si.cls}${tile.forcedClass ? "(forced)" : ""} route=${plan.route} ref=${rc.refName} density=${stage1 ? stage1.density.densityClass : "-"} footprints=${stage1 ? stage1.stats.footprintCount : 0} roadCenter=${stage1 ? stage1.stats.roadCenterlinePixels : 0} waterBoundary=${stage1 ? stage1.stats.waterBoundaryPixels : 0} promptLen=${plan.prompt.length} det=${detEligible ? 1 : 0}`);
+    console.log(`[dry] ${tile.label} ${style} class=${si.cls}${tile.forcedClass ? "(forced)" : ""} route=${plan.route} tier=${biome.tier} ref=${rc.refName} density=${stage1 ? stage1.density.densityClass : "-"} footprints=${stage1 ? stage1.stats.footprintCount : 0} roadCenter=${stage1 ? stage1.stats.roadCenterlinePixels : 0} waterBoundary=${stage1 ? stage1.stats.waterBoundaryPixels : 0} promptLen=${plan.prompt.length} det=${detEligible ? 1 : 0}`);
     report.results.push({ ...makeBaseRec(), dryRun: true });
     continue;
   }
