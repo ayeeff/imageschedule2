@@ -827,6 +827,28 @@ export const ISO3D_FANOUT_STYLE_TOKENS = Object.freeze({
     "lush vertical-forest timber habitat illustration: exposed honey-blonde glulam frames, cantilevered balconies cascading with emerald greenery, timber skybridges, coral-red blossom accents, dense tropical canopy",
 });
 
+// v19 locked style tokens: palette / material / linework only. Used on
+// sparse, coastal, suburban and empty routes so urban hero-complex wording
+// (civic halls, towers, megastructures, skybridges, avenues, courtyard
+// gardens, waterways) cannot overwrite the individual footprints.
+export const ISO3D_FANOUT_STYLE_TOKENS_LOCKED = Object.freeze({
+  isometric:
+    "crisp classic isometric pixel-art illustration: sharp 1px dark outlines, sunlit varied roof palette, bright green foliage accents, blue-teal tint",
+  studioghibli:
+    "hand-painted Studio Ghibli watercolor cel-shaded illustration: cream-white plaster tones, mossy green palette, gentle slate-teal ink lines, terracotta accents",
+  cyberpunk:
+    "cyberpunk night-city illustration: dark slate-blue and gunmetal palette, glowing cyan, magenta and amber accents, crisp tech linework, steel-teal shadows",
+  sinosphere:
+    "contemporary Chinese architectural illustration: sweeping roofline palette, pearl-white and champagne-steel tones, rippled glass accents, jade-teal tint, pine and sakura accents",
+  rainforest:
+    "lush tropical timber illustration: honey-blonde glulam tones, emerald foliage accents, coral-red blossom palette, dense canopy texture",
+});
+
+// v19 anti-hallucination negative: no invented pavilions, ponds, plazas or
+// diagonal roads beyond the individual footprints in input_image_0.
+export const ISO3D_FANOUT_NO_HALLUCINATION_DIRECTIVE =
+  "no pavilions, ponds, plazas or diagonal roads";
+
 export const ISO3D_FANOUT_PROMPT_MAX_CHARS = 1400;
 
 // Explicit surface directives for non-built regions on COASTAL_SPARSE tiles
@@ -865,7 +887,7 @@ export const ISO3D_FANOUT_LAYOUT_LOCK_DIRECTIVE =
 // buildings and open ground exist before any style/biome reference is applied.
 export const ISO3D_GEOMETRY_PASS_PROMPT_MAX_CHARS = 900;
 export const ISO3D_GEOMETRY_PASS_PROMPT =
-  "Render the 2.5D axonometric map structure plate in input_image_0 as a clean neutral architectural base model: extrude footprints as micro-scale low 1-story blocks (height well under width), no multi-story villas or towers, contained strictly inside tile edges; strict 1-to-1 footprint alignment, roofs flush with box edges, separate structures per box, no merging boxes into one compound, do not turn boxes into roads; keep every road centerline as a plain grey lane and marked water as calm flat water; keep open ground plain and empty between outlined footprints; add no buildings, towers, domes, timber frames, landmarks, trees or vehicle clusters not outlined in input_image_0; neutral light-grey and white materials, soft daylight shading, crisp full-bleed isometric map view; no text, no borders, no frame.";
+  "Render the 2.5D axonometric map structure plate in input_image_0 as a clean neutral architectural base model: extrude footprints as micro-scale low 1-story blocks (height well under width), no multi-story villas or towers, contained strictly inside tile edges; strict 1-to-1 footprint alignment, roofs flush with box edges, separate structures per box, no merging boxes into one compound, do not turn boxes into roads; no pavilions, courtyards, ponds, plazas or diagonal roads; keep every road centerline as a plain grey lane and marked water as calm flat water; keep open ground plain and empty between outlined footprints; add no buildings, towers, domes, timber frames, landmarks, trees or vehicle clusters not outlined in input_image_0; neutral light-grey and white materials, soft daylight shading, crisp full-bleed isometric map view; no text, no borders, no frame.";
 
 export function auditIso3dGeometryPassPrompt({ prompt = ISO3D_GEOMETRY_PASS_PROMPT, maxChars = ISO3D_GEOMETRY_PASS_PROMPT_MAX_CHARS } = {}) {
   const failures = [];
@@ -878,6 +900,7 @@ export function auditIso3dGeometryPassPrompt({ prompt = ISO3D_GEOMETRY_PASS_PROM
   if (/swatch/i.test(text)) failures.push("swatch-wording");
   if (/\bGIS\b/i.test(text)) failures.push("gis-wording");
   if (/photo(graph)?|aerial drone/i.test(text)) failures.push("photo-wording");
+  if (!text.includes("no pavilions, courtyards, ponds, plazas or diagonal roads")) failures.push("missing-negative-layout");
   return { ok: failures.length === 0, failures, length: text.length };
 }
 
@@ -894,7 +917,8 @@ export function auditIso3dFanoutPrompt({ prompt, style = null, promptClass = "LA
   if (text.length > maxChars) failures.push("too-long");
   if (!text.includes("input_image_0")) failures.push("missing-input0");
   if (!text.includes("input_image_1")) failures.push("missing-input1");
-  if (style && ISO3D_FANOUT_STYLE_TOKENS[style] && !text.includes(ISO3D_FANOUT_STYLE_TOKENS[style])) failures.push("missing-style-tokens");
+  if (style && ISO3D_FANOUT_STYLE_TOKENS[style] && !text.includes(ISO3D_FANOUT_STYLE_TOKENS[style]) && !(ISO3D_FANOUT_STYLE_TOKENS_LOCKED[style] && text.includes(ISO3D_FANOUT_STYLE_TOKENS_LOCKED[style]))) failures.push("missing-style-tokens");
+  if (!text.includes("no pavilions, ponds, plazas or diagonal roads")) failures.push("missing-negative-layout");
   if (/#[0-9a-f]{6}/i.test(text)) failures.push("hex-palette-wording");
   if (/swatch/i.test(text)) failures.push("swatch-wording");
   if (/\bGIS\b/i.test(text)) failures.push("gis-wording");
@@ -918,9 +942,12 @@ export function buildIso3dFanoutPrompt({
   const cls = ISO3D_CLASSES.includes(promptClass) ? promptClass : "LAND";
   const water = Math.max(0, Number(waterFrac) || 0);
   const built = Math.max(0, Number(builtFrac) || 0);
-  const tokens = ISO3D_FANOUT_STYLE_TOKENS[style];
   const density = densityClass || (built >= SPARSE_BUILT_MAX_FRAC ? "DENSE" : "SPARSE");
   const coastal = route === "COASTAL_SPARSE";
+  // v19: sparse / coastal / suburban / empty routes are style-locked to
+  // palette, material and linework tokens only, never urban hero complexes.
+  const lockedStyle = coastal || density === "SPARSE" || biomeTier === "SUBURBAN_MIXED" || biomeTier === "EMPTY_PLAINS_COASTAL";
+  const tokens = lockedStyle ? ISO3D_FANOUT_STYLE_TOKENS_LOCKED[style] : ISO3D_FANOUT_STYLE_TOKENS[style];
   const renderInput = geometrySource === "render";
   const hasWater = cls === "WATER_STYLE" || cls === "WATER_ONLY" || water >= COASTAL_PROMPT_MIN_WATER;
   const D = ISO3D_FANOUT_SURFACE_DIRECTIVES;
@@ -931,8 +958,8 @@ export function buildIso3dFanoutPrompt({
     : `Restyle input_image_0 axonometric map structure plate as ${tokens}; input_image_1 (${refKind}) palette, texture, linework only, never layout.`;
   const layoutClause = `Layout lock: ${ISO3D_FANOUT_LAYOUT_LOCK_DIRECTIVE}.`;
   const keepClause = renderInput
-    ? `Keep every building, roof, road and water from input_image_0 in place; add no new buildings. ${layoutClause}`
-    : `Keep every footprint, road and water in input_image_0 in place and size. ${layoutClause}`;
+    ? `Keep every building, roof, road and water from input_image_0 in place; add no new buildings; ${ISO3D_FANOUT_NO_HALLUCINATION_DIRECTIVE}. ${layoutClause}`
+    : `Keep every footprint, road and water in input_image_0 in place and size; ${ISO3D_FANOUT_NO_HALLUCINATION_DIRECTIVE}. ${layoutClause}`;
   const tileClause = cls === "FOREST"
     ? "Render the green areas as dense unbroken tree canopy with no buildings."
     : renderInput
@@ -969,7 +996,7 @@ export function buildIso3dFanoutPrompt({
   const prompt = parts.filter(Boolean).join(" ");
   const audit = auditIso3dFanoutPrompt({ prompt, style, promptClass: cls, maxChars: ISO3D_FANOUT_PROMPT_MAX_CHARS });
   if (strict && !audit.ok) throw new Error(`iso3d fanout prompt audit failed for ${style}/${cls}: ${audit.failures.join(", ")}`);
-  return { style, promptClass: cls, densityClass: density, route: coastal ? "COASTAL_SPARSE" : "STANDARD", biomeTier: biomeTier || null, geometrySource: renderInput ? "render" : "structure", hasBuilt: built >= ISO3D_BUILT_MIN_FRAC, hasWater, layoutLock: ISO3D_FANOUT_LAYOUT_LOCK_DIRECTIVE, scaleLock: scaleLock || null, prompt, audit, ok: audit.ok };
+  return { style, promptClass: cls, densityClass: density, route: coastal ? "COASTAL_SPARSE" : "STANDARD", biomeTier: biomeTier || null, geometrySource: renderInput ? "render" : "structure", hasBuilt: built >= ISO3D_BUILT_MIN_FRAC, hasWater, lockedStyle, styleTokens: tokens, layoutLock: ISO3D_FANOUT_LAYOUT_LOCK_DIRECTIVE, scaleLock: scaleLock || null, prompt, audit, ok: audit.ok };
 }
 
 export {

@@ -47,17 +47,15 @@ export const ISO3D_DECOMPOSE_DEFAULTS = Object.freeze({
   scaleCapMinExtrusionPx: 1,
   scaleCapMaxExtrusionPx: 12,
   extrusionShade: Object.freeze([212, 208, 200]),
-  // v18 footprint vs parcel split: a detected box is a parcel / courtyard / lot
+  // v19 footprint vs parcel split: a detected box is a parcel / courtyard / lot
   // hull when its side is at least parcelMinSidePx (at the 1024px reference) and
   // its component pixels fill at most parcelMaxFill of the bounding rectangle.
-  // Parcels are stripped from the building mask and dimmed to a faint ground
-  // tint in structure_map.png; compact large buildings (high fill) stay
-  // individual footprints. The separate parcel map keeps them for audition/QA.
+  // Parcels are removed from the building mask and are NOT drawn in the primary
+  // structure map at all; only individual footprints reach the model input.
   parcelMinSidePx: 64,
   parcelMaxFill: 0.60,
   parcelRefSize: 1024,
-  parcelFill: Object.freeze([233, 231, 227]),
-  parcelLine: Object.freeze([182, 185, 190]),
+  footprintOverlapMinRetain: 0.34,
 });
 
 const clampByte = (v) => (v <= 0 ? 0 : v >= 255 ? 255 : Math.round(v));
@@ -328,6 +326,72 @@ function pixelRoadMask({ sourceRgb, buildingMask, waterPx, detection, grid, O })
 }
 
 /**
+ * Resolve overlapping individual footprint boxes into disjoint rectangles.
+ * Larger boxes are kept first; a colliding box is trimmed on the least-loss
+ * side (retaining at least footprintOverlapMinRetain of its area) or dropped
+ * when no valid trim exists.
+ */
+export function resolveNonOverlappingFootprints(footprints, width, height, options = {}) {
+  const O = { ...ISO3D_DECOMPOSE_DEFAULTS, ...options };
+  const minRetain = Math.max(0.05, Math.min(1, Number(O.footprintOverlapMinRetain) || 0.34));
+  const list = (footprints || []).map((f, idx) => ({
+    idx, orig: f,
+    x: Math.round(f.x), y: Math.round(f.y),
+    w: Math.max(1, Math.round(f.w)), h: Math.max(1, Math.round(f.h)),
+  }));
+  list.sort((a, b) => (b.w * b.h - a.w * a.h) || a.y - b.y || a.x - b.x);
+  const kept = [];
+  let trimmedCount = 0, droppedCount = 0;
+  for (const item of list) {
+    let b = { x: item.x, y: item.y, w: item.w, h: item.h };
+    const origArea = b.w * b.h;
+    let ok = false;
+    for (let guard = 0; guard < 240; guard++) {
+      let hit = null;
+      for (const k of kept) {
+        const ox = Math.min(b.x + b.w, k.x + k.w) - Math.max(b.x, k.x);
+        const oy = Math.min(b.y + b.h, k.y + k.h) - Math.max(b.y, k.y);
+        if (ox > 0 && oy > 0) { hit = k; break; }
+      }
+      if (!hit) { ok = true; break; }
+      const k = hit;
+      const right = b.x + b.w, bottom = b.y + b.h;
+      const cands = [];
+      if (k.x + k.w < right) cands.push({ x: k.x + k.w, y: b.y, w: right - (k.x + k.w), h: b.h, side: "left" });
+      if (k.x > b.x) cands.push({ x: b.x, y: b.y, w: k.x - b.x, h: b.h, side: "right" });
+      if (k.y + k.h < bottom) cands.push({ x: b.x, y: k.y + k.h, w: b.w, h: bottom - (k.y + k.h), side: "top" });
+      if (k.y > b.y) cands.push({ x: b.x, y: b.y, w: b.w, h: k.y - b.y, side: "bottom" });
+      const valid = cands.filter((c) => c.w >= 1 && c.h >= 1 && c.w * c.h >= Math.max(1, Math.ceil(origArea * minRetain)) && c.w * c.h < b.w * b.h);
+      if (!valid.length) { ok = false; break; }
+      valid.sort((a, c) => (b.w * b.h - a.w * a.h) - (b.w * b.h - c.w * c.h));
+      const pick = valid[0];
+      b = { x: pick.x, y: pick.y, w: pick.w, h: pick.h };
+      trimmedCount++;
+    }
+    if (!ok) { droppedCount++; continue; }
+    const orig = item.orig;
+    kept.push({
+      ...orig,
+      x: b.x, y: b.y, w: b.w, h: b.h,
+      area: orig.area, side: Math.max(b.w, b.h),
+      cx: b.x + (b.w - 1) / 2, cy: b.y + (b.h - 1) / 2,
+      trimmed: b.w !== item.w || b.h !== item.h,
+    });
+  }
+  kept.sort((a, b) => a.y - b.y || a.x - b.x);
+  return {
+    footprints: kept,
+    stats: {
+      inputCount: (footprints || []).length,
+      outputCount: kept.length,
+      trimmedCount,
+      droppedCount,
+      minRetain: +minRetain.toFixed(2),
+    },
+  };
+}
+
+/**
  * Decompose one source tile into the Stage 1 layers.
  * Returns pure RGB buffers + binary masks + stats; no sharp or IO.
  */
@@ -364,10 +428,14 @@ export function decomposeIso3dSourceRgb({
   });
   const layerFootprints = classified.filter((c) => c.layer === "footprint").map((c) => c.footprint);
   const layerParcels = classified.filter((c) => c.layer === "parcel").map((c) => c.footprint);
+  // v19: resolve bbox overlaps so the structural input carries only disjoint
+  // individual footprint rectangles (no merged compound hulls).
+  const overlapResolved = resolveNonOverlappingFootprints(layerFootprints, W, H, O);
+  const individualFootprints = overlapResolved.footprints;
 
-  // Pixel building mask from individual footprint rectangles only.
+  // Pixel building mask from non-overlapping individual footprint rectangles only.
   const building = new Uint8Array(total);
-  for (const f of layerFootprints) {
+  for (const f of individualFootprints) {
     const x0 = Math.round(f.x), y0 = Math.round(f.y);
     fillRectMask(building, W, H, x0, y0, x0 + Math.max(1, Math.round(f.w)), y0 + Math.max(1, Math.round(f.h)));
   }
@@ -404,6 +472,27 @@ export function decomposeIso3dSourceRgb({
     }
     return { index, footprint: f, layer: entry.layer, fillRatio: +entry.fillRatio.toFixed(3), componentArea: compArea, sqrtArea: +sqrtArea.toFixed(2), maxExtrusionPx, capped: rawExtrusion > maxExtrusionCap + 0.5, side: Math.max(f.w, f.h), active };
   });
+  // Draw scale entries for the resolved individual footprints only.
+  const footprintDrawScale = individualFootprints.map((f, index) => {
+    const compArea = Math.max(1, Math.round(Number.isFinite(f.area) ? f.area : f.w * f.h));
+    const sqrtArea = Math.sqrt(compArea);
+    const rawExtrusion = O.scaleCapExtrusionK * sqrtArea;
+    const maxExtrusionPx = Math.max(minExtrusionPx, Math.min(maxExtrusionCap, Math.round(rawExtrusion)));
+    const x0 = Math.round(f.x), y0 = Math.round(f.y);
+    const x1 = x0 + Math.max(1, Math.round(f.w)), y1 = y0 + Math.max(1, Math.round(f.h));
+    let active = false;
+    for (let y = Math.max(0, y0); y < Math.min(H, y1) && !active; y++) {
+      for (let x = Math.max(0, x0); x < Math.min(W, x1); x++) {
+        if (guard.active[y * W + x]) { active = true; break; }
+      }
+    }
+    return {
+      index, footprint: f, layer: "footprint",
+      fillRatio: +(Math.max(1, Math.round(f.area || f.w * f.h)) / Math.max(1, f.w * f.h)).toFixed(3),
+      componentArea: compArea, sqrtArea: +sqrtArea.toFixed(2), maxExtrusionPx,
+      capped: rawExtrusion > maxExtrusionCap + 0.5, side: Math.max(f.w, f.h), active,
+    };
+  });
   // Erase every footprint pixel outside the active interior mask.
   let buildingPixels = 0;
   for (let p = 0; p < total; p++) {
@@ -411,7 +500,7 @@ export function decomposeIso3dSourceRgb({
     if (building[p]) buildingPixels++;
   }
   const erasedBuildingPixels = buildingRawPixels - buildingPixels;
-  const activeFootprintCount = footprintScale.filter((fs) => fs.layer === "footprint" && fs.active).length;
+  const activeFootprintCount = footprintDrawScale.filter((fs) => fs.active).length;
   const activeParcelCount = footprintScale.filter((fs) => fs.layer === "parcel" && fs.active).length;
   let parcelActivePixels = 0;
   for (let p = 0; p < total; p++) if (parcelMask[p] && guard.active[p]) parcelActivePixels++;
@@ -456,26 +545,15 @@ export function decomposeIso3dSourceRgb({
       sData[i] = O.waterFill[0]; sData[i + 1] = O.waterFill[1]; sData[i + 2] = O.waterFill[2];
     }
   }
-  // Parcel layer: large low-fill lot/courtyard hulls are stripped from the
-  // primary geometry and only dimmed to a faint ground tint (no outline, no
-  // extrusion band) so adjacent boxes cannot fuse into a compound.
-  for (const fs of footprintScale) {
-    if (fs.layer !== "parcel" || !fs.active) continue;
-    const f = fs.footprint;
-    const px0 = Math.max(0, Math.min(W, Math.round(f.x)));
-    const py0 = Math.max(0, Math.min(H, Math.round(f.y)));
-    const px1 = Math.max(px0, Math.min(W, Math.round(f.x + f.w)));
-    const py1 = Math.max(py0, Math.min(H, Math.round(f.y + f.h)));
-    for (let y = py0; y < py1; y++) for (let x = px0; x < px1; x++) {
-      if (guard.active[y * W + x]) setPixel(sData, W, H, x, y, O.parcelFill);
-    }
-  }
+  // v19: parcels are no longer drawn into the primary structure map. Only the
+  // resolved, non-overlapping individual footprints are rasterized below, so
+  // the model input is the clean middle-image footprint truth (no compound
+  // lot/courtyard rectangles at all).
   // Light footprint fill (never a dark flat slab) + thin outline + a capped
-  // roof extrusion shade band. Only individual footprints are drawn; the band
-  // height is sqrt(component area) capped, so sub-20px dots stay flat and
-  // oversized footprints never gain a tall extrusion cue.
-  for (const fs of footprintScale) {
-    if (fs.layer !== "footprint" || !fs.active) continue;
+  // roof extrusion shade band. The band height is sqrt(component area) capped,
+  // so sub-20px dots stay flat and oversized footprints never gain a tall cue.
+  for (const fs of footprintDrawScale) {
+    if (!fs.active) continue;
     const f = fs.footprint;
     const x0 = Math.max(0, Math.min(W, Math.round(f.x)));
     const y0 = Math.max(0, Math.min(H, Math.round(f.y)));
@@ -532,23 +610,7 @@ export function decomposeIso3dSourceRgb({
   }
 
   const density = classifyIso3dDensityClass({ cls: cls || "LAND", builtFrac: builtFrac == null ? 0 : builtFrac, options: O });
-  // Separate parcel map (audit/QA only, never sent to FLUX): full parcel
-  // outlines on the flat ground base so the stripped lot boxes stay inspectable.
-  const pData = Uint8Array.from(sData);
-  for (const fs of footprintScale) {
-    if (fs.layer !== "parcel" || !fs.active) continue;
-    const f = fs.footprint;
-    const x0 = Math.max(0, Math.min(W, Math.round(f.x)));
-    const y0 = Math.max(0, Math.min(H, Math.round(f.y)));
-    const x1 = Math.max(x0, Math.min(W, Math.round(f.x + f.w)));
-    const y1 = Math.max(y0, Math.min(H, Math.round(f.y + f.h)));
-    for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
-      if (!guard.active[y * W + x]) continue;
-      if (x - x0 < 1 || x1 - 1 - x < 1 || y - y0 < 1 || y1 - 1 - y < 1) setPixel(pData, W, H, x, y, O.parcelLine);
-      else setPixel(pData, W, H, x, y, O.parcelFill);
-    }
-  }
-  const sub20 = footprintScale.filter((fs) => fs.side < 20);
+  const sub20 = footprintDrawScale.filter((fs) => fs.side < 20);
   const scaleCap = {
     extrusionK: O.scaleCapExtrusionK,
     minExtrusionPx: minExtrusionPx,
@@ -569,7 +631,7 @@ export function decomposeIso3dSourceRgb({
     hardZeroPixels: guard.hardZeroPixels,
     featherPixels: guard.featherPixels,
     erasedBuildingPixels,
-    erasedFootprintCount: footprintScale.length - activeFootprintCount,
+    erasedFootprintCount: individualFootprints.length - activeFootprintCount,
   };
   const maskIsolation = {
     borderClipped: guard.marginPx > 0,
@@ -582,8 +644,11 @@ export function decomposeIso3dSourceRgb({
   const footprintLayers = {
     rule: { parcelMinSidePx: O.parcelMinSidePx, parcelMaxFill: O.parcelMaxFill, parcelRefSize: O.parcelRefSize, parcelMinSideAtTile: parcelMinSide },
     totalDetected: footprints.length,
-    individualCount: layerFootprints.length,
+    individualCount: individualFootprints.length,
+    detectedIndividualCount: layerFootprints.length,
     parcelCount: layerParcels.length,
+    overlapResolution: overlapResolved.stats,
+    primaryGeometryParcels: 0,
     activeIndividualCount: activeFootprintCount,
     activeParcelCount,
     parcelRawPixels: parcelPixels,
@@ -621,7 +686,6 @@ export function decomposeIso3dSourceRgb({
     height: H,
     structureRgb: { data: Buffer.from(sData.buffer, sData.byteOffset, sData.byteLength), width: W, height: H },
     qaMaskRgb: { data: Buffer.from(qaData.buffer, qaData.byteOffset, qaData.byteLength), width: W, height: H },
-    parcelRgb: { data: Buffer.from(pData.buffer, pData.byteOffset, pData.byteLength), width: W, height: H },
     channels: {
       building,
       road: roadPx,
@@ -650,7 +714,7 @@ export function decomposeIso3dSourceRgb({
       componentArea: fs.componentArea, sqrtArea: fs.sqrtArea,
       maxExtrusionPx: fs.maxExtrusionPx, capped: fs.capped, active: fs.active,
     })),
-    footprintBoxes: layerFootprints.map((f) => ({ x: f.x, y: f.y, w: f.w, h: f.h, area: f.area, side: f.side })),
+    footprintBoxes: individualFootprints.map((f) => ({ x: f.x, y: f.y, w: f.w, h: f.h, area: f.area, side: f.side, trimmed: !!f.trimmed })),
     parcelBoxes: layerParcels.map((f) => ({ x: f.x, y: f.y, w: f.w, h: f.h, area: f.area, side: f.side, fillRatio: +(f.area / (f.w * f.h)).toFixed(3) })),
     isolation: { scaleCap, perimeterGuard, maskIsolation, footprintLayers },
   };

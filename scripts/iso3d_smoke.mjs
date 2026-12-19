@@ -140,6 +140,7 @@ import {
   thickenMask,
   thinMask,
   decomposeIso3dSourceRgb,
+  resolveNonOverlappingFootprints,
 } from "./lib/iso3d_decompose.mjs";
 import {
   ISO3D_COASTAL_REF_CROPS,
@@ -168,6 +169,8 @@ import {
   ISO3D_UNRENDERED_LIMITS,
   ISO3D_ISOLATION_LIMITS,
   ISO3D_ALIGNMENT_LIMITS,
+  ISO3D_HALLUCINATION_LIMITS,
+  evaluateIso3dStructureHallucinationQa,
   labHistogramFromRgb,
   labHistogramDistance,
   labStatsFromRgb,
@@ -192,6 +195,8 @@ import {
   ISO3D_FANOUT_SCALE_LOCK_DIRECTIVE,
   ISO3D_FANOUT_EMPTY_SCALE_LOCK_DIRECTIVE,
   ISO3D_FANOUT_LAYOUT_LOCK_DIRECTIVE,
+  ISO3D_FANOUT_STYLE_TOKENS_LOCKED,
+  ISO3D_FANOUT_NO_HALLUCINATION_DIRECTIVE,
   ISO3D_FANOUT_PROMPT_MAX_CHARS,
   ISO3D_GEOMETRY_PASS_PROMPT,
   ISO3D_GEOMETRY_PASS_PROMPT_MAX_CHARS,
@@ -2223,14 +2228,18 @@ check("v18 decompose: large low-fill parcel hull is split out of the individual 
   const parcel = v18Dec.parcelBoxes.find((b) => b.w >= 80 && b.h >= 40);
   return fl.rule.parcelMinSideAtTile === 16 && fl.parcelCount === 1 && fl.individualCount >= 2 && fl.maxParcelFill <= 0.6 && !!parcel && parcel.fillRatio < 0.2 && v18Dec.stats.parcelPixels > 0 && v18Dec.stats.individualFootprintCount === fl.individualCount;
 })(), JSON.stringify(v18Dec.stats.footprintLayers));
-check("v18 decompose: parcels stay out of qa_mask/building pixels and are only dimmed in structure_map", (() => {
-  const q = v18Dec.qaMaskRgb.data, sd = v18Dec.structureRgb.data, pd = v18Dec.parcelRgb.data;
+check("v19 decompose: parcels are absent from qa_mask and structure_map; only individual footprints are drawn", (() => {
+  const q = v18Dec.qaMaskRgb.data, sd = v18Dec.structureRgb.data;
   const pi = (175 * SIZE + 70) * 3;
   const sMid = (150 * SIZE + 180) * 3;
   const sEdge = (150 * SIZE + 20) * 3;
-  return q[pi] === 0 && sd[pi] === 233 && sd[pi + 1] === 231 && sd[pi + 2] === 227
+  const parcelCh = v18Dec.channels.parcel;
+  let parcelPx = 0; for (let p = 0; p < SIZE * SIZE; p++) if (parcelCh[p]) parcelPx++;
+  return q[pi] === 0 && sd[pi] === 238 && sd[pi + 1] === 236 && sd[pi + 2] === 230
+    && sd[sEdge] === 238 && sd[sEdge + 1] === 236 && sd[sEdge + 2] === 230
     && sd[sMid] === 226 && sd[sMid + 1] === 223 && sd[sMid + 2] === 216
-    && pd[sEdge] === 182 && pd[sEdge + 1] === 185 && pd[sEdge + 2] === 190
+    && parcelPx > 0 && v18Dec.stats.footprintLayers.primaryGeometryParcels === 0
+    && v18Dec.stats.footprintLayers.parcelCount === 1
     && v18Dec.stats.buildingPixels === (() => { let n = 0; for (let p = 0; p < SIZE * SIZE; p++) if (q[p * 3] >= 128) n++; return n; })();
 })());
 const v18Layout = buildIso3dFanoutPrompt({ style: "sinosphere", promptClass: "LAND", waterFrac: 0.2, builtFrac: 0.15, forestFrac: 0.2, densityClass: "SPARSE", route: "COASTAL_SPARSE", biomeTier: "SUBURBAN_MIXED", geometrySource: "structure", strict: true });
@@ -2312,6 +2321,83 @@ check("v18 alignment QA: a shifted render fails edge/corner IoU and limits leave
   return diag.ok === false && diag.failures.includes("FAIL_EDGE_IOU") && ISO3D_ALIGNMENT_LIMITS.minEdgeIou > 0 && ISO3D_ALIGNMENT_LIMITS.maxRoadCrossings === 0
     && ISO3D_FANOUT_QA_LIMITS.minGeometryRecall === 0.35 && ISO3D_FANOUT_QA_LIMITS.minStyleDivergence === 0.08 && ISO3D_UNRENDERED_LIMITS.minLandContrastRatio === 0.45 && ISO3D_ISOLATION_LIMITS.maxBoxAreaRatio === 4;
 })(), "shifted render did not fail edge IoU");
+// v19 middle-image footprints + locked style tokens + hallucination QA
+const v19OverlapInput = [
+  { x: 10, y: 10, w: 40, h: 20, area: 800, side: 40, cx: 29.5, cy: 19.5 },
+  { x: 30, y: 10, w: 40, h: 20, area: 800, side: 40, cx: 49.5, cy: 19.5 },
+  { x: 20, y: 12, w: 10, h: 10, area: 100, side: 10, cx: 24.5, cy: 16.5 },
+];
+const v19Overlap = resolveNonOverlappingFootprints(v19OverlapInput, SIZE, SIZE);
+check("v19 non-overlap: overlapping footprints are trimmed or dropped into disjoint boxes", (() => {
+  const boxes = v19Overlap.footprints;
+  let disjoint = true;
+  for (let i = 0; i < boxes.length; i++) for (let j = i + 1; j < boxes.length; j++) {
+    const a = boxes[i], b = boxes[j];
+    const ox = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x);
+    const oy = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y);
+    if (ox > 0 && oy > 0) disjoint = false;
+  }
+  return disjoint && v19Overlap.stats.inputCount === 3 && v19Overlap.stats.outputCount === 2
+    && v19Overlap.stats.trimmedCount === 1 && v19Overlap.stats.droppedCount === 1
+    && boxes.some((b) => b.trimmed === true) && ISO3D_DECOMPOSE_DEFAULTS.footprintOverlapMinRetain === 0.34;
+})(), JSON.stringify(v19Overlap.stats));
+check("v19 non-overlap: the v18 fixture footprints are already disjoint", (() => {
+  const or = v18Dec.stats.footprintLayers.overlapResolution;
+  return or && or.inputCount === 2 && or.outputCount === 2 && or.trimmedCount === 0 && or.droppedCount === 0;
+})(), JSON.stringify(v18Dec.stats.footprintLayers.overlapResolution));
+const v19Locked = buildIso3dFanoutPrompt({ style: "sinosphere", promptClass: "LAND", waterFrac: 0.2, builtFrac: 0.15, forestFrac: 0.2, densityClass: "SPARSE", route: "COASTAL_SPARSE", biomeTier: "SUBURBAN_MIXED", geometrySource: "structure", strict: true });
+const v19DenseFull = buildIso3dFanoutPrompt({ style: "sinosphere", promptClass: "LAND", waterFrac: 0, builtFrac: 0.6, densityClass: "DENSE", route: "STANDARD", biomeTier: "URBAN_DENSE", strict: true });
+const v19HeroTerms = /civic halls|megastructures|skybridges|asphalt avenues|courtyard gardens|waterways|scallop-shell/i;
+check("v19 locked style tokens: sparse/coastal prompt uses palette-only token and has no hero-complex terms", v19Locked.ok === true && v19Locked.lockedStyle === true
+  && v19Locked.prompt.includes(ISO3D_FANOUT_STYLE_TOKENS_LOCKED.sinosphere)
+  && !v19Locked.prompt.includes(ISO3D_FANOUT_STYLE_TOKENS.sinosphere)
+  && !v19HeroTerms.test(v19Locked.prompt) && v19Locked.prompt.includes(ISO3D_FANOUT_NO_HALLUCINATION_DIRECTIVE), v19Locked.audit.failures.join(","));
+check("v19 locked style tokens: all five locked tokens are distinct and avoid hero-complex terms", ISO3D_STYLES.every((style) => ISO3D_FANOUT_STYLE_TOKENS_LOCKED[style] && !v19HeroTerms.test(ISO3D_FANOUT_STYLE_TOKENS_LOCKED[style])) && new Set(ISO3D_STYLES.map((style) => ISO3D_FANOUT_STYLE_TOKENS_LOCKED[style])).size === ISO3D_STYLES.length);
+check("v19 locked style tokens: dense urban STANDARD route keeps the full style token", v19DenseFull.ok === true && v19DenseFull.lockedStyle === false && v19DenseFull.prompt.includes(ISO3D_FANOUT_STYLE_TOKENS.sinosphere) && !v19DenseFull.prompt.includes(ISO3D_FANOUT_STYLE_TOKENS_LOCKED.sinosphere), v19DenseFull.audit.failures.join(","));
+check("v19 geometry pass: negative layout terms are present and audit rejects their removal", geoPass.prompt.includes("no pavilions, courtyards, ponds, plazas or diagonal roads") && geoPass.ok === true && geoPass.prompt.length <= ISO3D_GEOMETRY_PASS_PROMPT_MAX_CHARS && auditIso3dGeometryPassPrompt({ prompt: ISO3D_GEOMETRY_PASS_PROMPT.replace("no pavilions, courtyards, ponds, plazas or diagonal roads; ", "") }).failures.includes("missing-negative-layout"), JSON.stringify(geoPass.audit));
+const v19PaintTexture = (rgb, x0, y0, x1, y1, c1, c2) => {
+  for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
+    paintRect(rgb, x, y, x + 1, y + 1, (((x >> 1) + (y >> 1)) & 1) === 0 ? c1 : c2);
+  }
+};
+const v19MakeMask = (rects) => {
+  const bm = new Uint8Array(SIZE * SIZE);
+  for (const [x0, y0, x1, y1] of rects) for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) bm[y * SIZE + x] = 255;
+  return { width: SIZE, height: SIZE, channels: { building: bm, roadStroke: new Uint8Array(SIZE * SIZE), waterBoundary: new Uint8Array(SIZE * SIZE) } };
+};
+const V19_WARM1 = [190, 80, 60], V19_WARM2 = [235, 150, 120];
+const v19Separate = makeRgb([226, 223, 216]);
+v19PaintTexture(v19Separate, 32, 32, 72, 72, V19_WARM1, V19_WARM2);
+v19PaintTexture(v19Separate, 96, 32, 136, 72, V19_WARM1, V19_WARM2);
+const v19SepDiag = evaluateIso3dStructureHallucinationQa({ renderRgb: v19Separate, qaMask: v19MakeMask([[32, 32, 72, 72], [96, 32, 136, 72]]), style: "isometric" });
+check("v19 hallucination QA: separate rendered structures over two source footprints pass merge/hero checks", v19SepDiag.ok === true && v19SepDiag.merged_components === 0 && v19SepDiag.hero_buildings === 0 && v19SepDiag.failures.length === 0, JSON.stringify(v19SepDiag));
+const v19Merged = makeRgb([226, 223, 216]);
+v19PaintTexture(v19Merged, 32, 32, 136, 72, V19_WARM1, V19_WARM2);
+const v19MergeDiag = evaluateIso3dStructureHallucinationQa({ renderRgb: v19Merged, qaMask: v19MakeMask([[32, 32, 72, 72], [96, 32, 136, 72]]), style: "isometric" });
+check("v19 hallucination QA: two individual footprints merged into one structure fail FAIL_FOOTPRINT_MERGE", v19MergeDiag.ok === false && v19MergeDiag.merged_components >= 1 && v19MergeDiag.failures.includes("FAIL_FOOTPRINT_MERGE"), JSON.stringify(v19MergeDiag));
+const v19Road = makeRgb([226, 223, 216]);
+v19PaintTexture(v19Road, 32, 32, 72, 72, V19_WARM1, V19_WARM2);
+paintRect(v19Road, 0, 150, SIZE, 210, [122, 122, 122]);
+const v19RoadDiag = evaluateIso3dStructureHallucinationQa({ renderRgb: v19Road, qaMask: v19MakeMask([[32, 32, 72, 72]]), style: "isometric" });
+check("v19 hallucination QA: neutral asphalt on open ground fails FAIL_HALLUCINATED_ROAD", v19RoadDiag.ok === false && v19RoadDiag.failures.includes("FAIL_HALLUCINATED_ROAD") && v19RoadDiag.hallucinated_road_frac > ISO3D_HALLUCINATION_LIMITS.maxHallucinatedRoadFrac, JSON.stringify(v19RoadDiag));
+const v19Water = makeRgb([226, 223, 216]);
+v19PaintTexture(v19Water, 32, 32, 72, 72, V19_WARM1, V19_WARM2);
+paintRect(v19Water, 150, 120, 220, 200, [111, 165, 165]);
+const v19WaterDiag = evaluateIso3dStructureHallucinationQa({ renderRgb: v19Water, qaMask: v19MakeMask([[32, 32, 72, 72]]), style: "isometric" });
+const v19WaterMask = new Uint8Array(SIZE * SIZE);
+for (let y = 120; y < 200; y++) for (let x = 150; x < 220; x++) v19WaterMask[y * SIZE + x] = 255;
+const v19WaterCovered = evaluateIso3dStructureHallucinationQa({ renderRgb: v19Water, qaMask: v19MakeMask([[32, 32, 72, 72]]), waterMask: v19WaterMask, maskWidth: SIZE, maskHeight: SIZE, style: "isometric" });
+check("v19 hallucination QA: invented water outside the source mask fails FAIL_HALLUCINATED_WATER; source water passes", v19WaterDiag.ok === false && v19WaterDiag.failures.includes("FAIL_HALLUCINATED_WATER") && v19WaterDiag.hallucinated_water_frac > ISO3D_HALLUCINATION_LIMITS.maxHallucinatedWaterFrac && !v19WaterCovered.failures.includes("FAIL_HALLUCINATED_WATER"), JSON.stringify({ open: v19WaterDiag, covered: v19WaterCovered.failures }));
+const v19Hero = makeRgb([226, 223, 216]);
+v19PaintTexture(v19Hero, 40, 40, 160, 160, V19_WARM1, V19_WARM2);
+const v19HeroDiag = evaluateIso3dStructureHallucinationQa({ renderRgb: v19Hero, qaMask: v19MakeMask([[40, 40, 60, 60]]), style: "isometric" });
+check("v19 hallucination QA: a structure larger than its source footprint fails FAIL_HERO_BUILDING", v19HeroDiag.ok === false && v19HeroDiag.failures.includes("FAIL_HERO_BUILDING") && v19HeroDiag.hero_buildings >= 1 && v19HeroDiag.hero_max_area_ratio > ISO3D_HALLUCINATION_LIMITS.maxHeroAreaRatio, JSON.stringify(v19HeroDiag));
+const v19IntegRender = makeRgb([226, 223, 216]);
+v19PaintTexture(v19IntegRender, 40, 40, 72, 64, V19_WARM1, V19_WARM2);
+paintRect(v19IntegRender, 150, 150, 220, 220, [111, 165, 165]);
+const v19IntegQa = evaluateIso3dFanoutQa({ renderRgb: v19IntegRender, preOverlayRgb: v19IntegRender, qaMask: v19MakeMask([[40, 40, 72, 64]]), refRgb: makeRgb([226, 223, 216]), style: "isometric" });
+check("v19 hallucination QA: integrate into fanout QA and propagate FAIL_HALLUCINATED_WATER", v19IntegQa.hallucination && v19IntegQa.hallucination.ok === false && v19IntegQa.failures.includes("FAIL_HALLUCINATED_WATER") && v19IntegQa.ok === false && fanQaOk.hallucination && fanQaOk.hallucination.ok === true);
+check("v19 hallucination limits: new limits are positive and existing gate/QA/unrendered/isolation limits stay unchanged", ISO3D_HALLUCINATION_LIMITS.maxHallucinatedRoadFrac > 0 && ISO3D_HALLUCINATION_LIMITS.maxHallucinatedWaterFrac > 0 && ISO3D_HALLUCINATION_LIMITS.maxHeroAreaRatio > 0 && ISO3D_FANOUT_QA_LIMITS.minGeometryRecall === 0.35 && ISO3D_UNRENDERED_LIMITS.minLandContrastRatio === 0.45 && ISO3D_ISOLATION_LIMITS.maxBoxAreaRatio === 4 && ISO3D_ALIGNMENT_LIMITS.maxRoadCrossings === 0);
 console.log(fails.length
   ? `iso3d-smoke: ${pass} passed, ${fails.length} failed\n  ${fails.join("\n  ")}`
   : `iso3d-smoke: ${pass} passed, 0 failed`);

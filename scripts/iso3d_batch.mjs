@@ -68,7 +68,7 @@ import {
 import { classRefSuffix } from "./lib/style_class_refs.mjs";
 import { decomposeIso3dSourceRgb, classifyIso3dDensityClass, classifyIso3dTileRoute, ISO3D_DECOMPOSE_DEFAULTS, ISO3D_TILE_ROUTE_DEFAULTS } from "./lib/iso3d_decompose.mjs";
 import { compositeIso3dVectorOverlayRgb, composeIso3dContourOverlayRgb, lockIso3dWaterRgb, ISO3D_VECTOR_OVERLAY_DEFAULTS, ISO3D_WATER_LOCK_DEFAULTS, ISO3D_CONTOUR_OVERLAY_DEFAULTS } from "./lib/iso3d_vector_composite.mjs";
-import { evaluateIso3dFanoutQa, evaluateIso3dStyleDivergence, ISO3D_FANOUT_QA_LIMITS, ISO3D_UNRENDERED_LIMITS, ISO3D_ISOLATION_LIMITS, ISO3D_ALIGNMENT_LIMITS } from "./lib/iso3d_fanout_qa.mjs";
+import { evaluateIso3dFanoutQa, evaluateIso3dStyleDivergence, ISO3D_FANOUT_QA_LIMITS, ISO3D_UNRENDERED_LIMITS, ISO3D_ISOLATION_LIMITS, ISO3D_ALIGNMENT_LIMITS, ISO3D_HALLUCINATION_LIMITS } from "./lib/iso3d_fanout_qa.mjs";
 import { applyIso3dMaskIsolationRgb, ISO3D_MASK_ISOLATION_DEFAULTS } from "./lib/iso3d_mask_isolation.mjs";
 import { applyIso3dComponentCompositeRgb, ISO3D_COMPONENT_COMPOSITE_DEFAULTS } from "./lib/iso3d_component_composite.mjs";
 import { coastalRefName, resolveCoastalRefRect, classifyIso3dBiomeTier, biomeRefName, ISO3D_BIOME_TIERS, ISO3D_BIOME_TIER_DEFAULTS } from "./lib/iso3d_sparse_refs.mjs";
@@ -224,8 +224,8 @@ if (TWO_STAGE) console.warn("iso3d-batch: --two-stage/--base-renders are depreca
 // v15 two-stage fan-out (--two-stage-pass): Stage 1 geometry-only FLUX pass on
 // structure_map.png with no reference (input_image_1 omitted), then Stage 2
 // restyles that geometry-pass render against the style/biome reference.
-const TWO_STAGE_PASS = argv.includes("--two-stage-pass");
-if (TWO_STAGE_PASS) console.log("iso3d-batch: --two-stage-pass enabled: Stage 1 geometry-only FLUX pass (structure_map.png, no ref) -> Stage 2 style/biome ref restyle (input_image_0 = geometry-pass render, input_image_1 = style/biome ref), 2 paid calls per cell");
+const TWO_STAGE_PASS = !argv.includes("--no-two-stage-pass");
+if (TWO_STAGE_PASS) console.log("iso3d-batch: structure-first geometry pass enabled by default (disable with --no-two-stage-pass): Stage 1 geometry-only FLUX pass (structure_map.png individual footprints, no ref) -> Stage 2 style/biome ref restyle (input_image_0 = geometry-pass render, input_image_1 = style/biome ref), 2 paid calls per cell");
 if (argv.includes("--help") || argv.includes("-h")) {
   console.log("usage: node scripts/iso3d_batch.mjs --tiles <z<z>/<x>_<y>.png[::CLASS],...> --out <dir> [--styles all|a,b] [--input-size 1024] [--out-size 1024] [--guidance 1.0] [--seed 42] [--water-composite] [--light-normalize] [--overlay-opacity 0.55] [--no-vector-overlay] [--deterministic-sparse [--deterministic-max-built 0.08]] [--dry-run] [--max-calls 25]");
   console.log("       4-stage decoupled fan-out pipeline:");
@@ -233,7 +233,7 @@ if (argv.includes("--help") || argv.includes("-h")) {
   console.log("       Stage 2: per-style FLUX fan-out: one FLUX.2 Klein 4B call per style, input_image_0 = structure_map.png, input_image_1 = the style's own *_ref.jpg (isometric_ref.jpg, studioghibli_ref.jpg, cyberpunk_ref.jpg, sinosphere_ref.jpg, rainforest_ref.jpg), short style-native fan-out prompt. Every style logs its own inferenceId. COASTAL_SPARSE tiles swap input_image_1 for a deterministic shoreline/open-land crop of the same style reference (<style>_coastal_ref.jpg, saved under <out>/decompose/refs/) and add explicit water/open-land surface directives.");
   console.log("       Stage 3 (lib/iso3d_vector_composite.mjs): water mask lock (the source water interior is re-applied with clean edge feathering in the style water tone, keeping generated ripple/foam texture; --no-water-lock disables) followed by selective post-diffusion vector overlay of only crisp road centerline and water boundary strokes from qa_mask.png at --overlay-opacity (default 0.55); roofs, facades and foliage are left untouched.");
   console.log("       Stage 4 (lib/iso3d_fanout_qa.mjs): per-cell QA - geometry edge/contour overlap vs qa_mask.png, style LAB histogram/mean distance vs the style *_ref.jpg, seam LAB mean/std of overlay strokes vs surrounding render, FAIL_UNRENDERED when LAND/WATER local contrast or LAB chroma drops below style-specific floors derived from the master style reference, v17 box-scale/border isolation diagnostics, v18 edge/corner IoU per region + zero road/asphalt crossings inside enclosed building polygons - plus pairwise inter-style LAB histogram divergence (too-close columns flag FAIL_STYLE_COLLAPSE even when building IoU is 1.0). A STANDARD tile that fails FAIL_UNRENDERED is re-run once with the COASTAL_SPARSE reference when the call cap allows.");
-  console.log("       v18: Stage 1 splits individual footprints from large low-fill courtyard/lot parcels (parcel_map.png; parcels excluded from structure_map.png and qa_mask R); prompts carry the 1:1 layout lock; Stage 3 per-component masked compositing edge-locks each footprint box and clamps roof spill before water lock/vector overlay; every render also writes <out>/overlays/<style>/z<z>/<x>_<y>.png (source contours at 30% opacity).");
+  console.log("       v19: Stage 1 removes courtyard/lot parcels entirely from structure_map.png and qa_mask R, resolves footprint bbox overlaps, and writes only a diagnostic parcel_mask.png (never sent to FLUX); the structure-first geometry pass is on by default; sparse/coastal/suburban prompts use locked style tokens with no hero-complex layout terms; Stage 3 per-component masked compositing runs before water lock/vector overlay; Stage 4 checks edge/corner IoU, footprint merges, hallucinated roads/water and hero buildings; every render writes <out>/overlays/<style>/z<z>/<x>_<y>.png (source contours at 30% opacity).");
   console.log("       Legacy flags --two-stage, --base-renders, --geometry-proxy, --infill-houses, --infill-trees, --pre-grain are accepted as deprecated no-ops; --photo-grade/--detail-refine still post-grade the render, --water-composite and --light-normalize still apply post-passes.");
   console.log("       node scripts/iso3d_batch.mjs --retry-from <report.json> --out <dir> [--seed 43] [--dry-run]");
   console.log("       every produced render also writes a reference pair <out>/pairs/<style>/z<z>/<x>_<y>.png (ORIGINAL SAT | AI RENDER); --light-normalize adds <out>/pairs-light/.");
@@ -432,13 +432,13 @@ let report = {
   deterministic: DETERMINISTIC_SPARSE ? { enabled: true, maxBuilt: DET_MAX_BUILT } : null,
   fanout: {
     enabled: true,
-    stage1: { structureMap: true, qaMask: true, densityClass: true, densityThreshold: ISO3D_DECOMPOSE_DEFAULTS.sparseMaxBuilt, tileRoute: true, routeThresholds: ISO3D_TILE_ROUTE_DEFAULTS, perimeterGuardPx: { margin: ISO3D_DECOMPOSE_DEFAULTS.borderMarginPx, feather: ISO3D_DECOMPOSE_DEFAULTS.borderFeatherPx, refSize: ISO3D_DECOMPOSE_DEFAULTS.borderMarginRef }, scaleCap: { extrusionK: ISO3D_DECOMPOSE_DEFAULTS.scaleCapExtrusionK, minExtrusionPx: ISO3D_DECOMPOSE_DEFAULTS.scaleCapMinExtrusionPx, maxExtrusionPx: ISO3D_DECOMPOSE_DEFAULTS.scaleCapMaxExtrusionPx }, footprintParcelSplit: { parcelMinSidePx: ISO3D_DECOMPOSE_DEFAULTS.parcelMinSidePx, parcelMaxFill: ISO3D_DECOMPOSE_DEFAULTS.parcelMaxFill, parcelRefSize: ISO3D_DECOMPOSE_DEFAULTS.parcelRefSize } },
+    stage1: { structureMap: true, qaMask: true, densityClass: true, densityThreshold: ISO3D_DECOMPOSE_DEFAULTS.sparseMaxBuilt, tileRoute: true, routeThresholds: ISO3D_TILE_ROUTE_DEFAULTS, perimeterGuardPx: { margin: ISO3D_DECOMPOSE_DEFAULTS.borderMarginPx, feather: ISO3D_DECOMPOSE_DEFAULTS.borderFeatherPx, refSize: ISO3D_DECOMPOSE_DEFAULTS.borderMarginRef }, scaleCap: { extrusionK: ISO3D_DECOMPOSE_DEFAULTS.scaleCapExtrusionK, minExtrusionPx: ISO3D_DECOMPOSE_DEFAULTS.scaleCapMinExtrusionPx, maxExtrusionPx: ISO3D_DECOMPOSE_DEFAULTS.scaleCapMaxExtrusionPx }, footprintParcelSplit: { parcelMinSidePx: ISO3D_DECOMPOSE_DEFAULTS.parcelMinSidePx, parcelMaxFill: ISO3D_DECOMPOSE_DEFAULTS.parcelMaxFill, parcelRefSize: ISO3D_DECOMPOSE_DEFAULTS.parcelRefSize, primaryGeometryParcels: 0, overlapResolved: true, overlapMinRetain: ISO3D_DECOMPOSE_DEFAULTS.footprintOverlapMinRetain } },
     stage2: { perStyleFlux: true, input0: "structure_map.png", input1: "style_ref", styleRefs: Object.fromEntries(STYLES.map((s) => [s, THEMES[s].styleRef])), coastalRefs: Object.fromEntries(STYLES.map((s) => [s, coastalRefName(s)])), biomeTiers: ISO3D_BIOME_TIERS, biomeTierThresholds: ISO3D_BIOME_TIER_DEFAULTS, biomeRefs: Object.fromEntries(STYLES.map((s) => [s, { SUBURBAN_MIXED: biomeRefName(s, "SUBURBAN_MIXED"), EMPTY_PLAINS_COASTAL: biomeRefName(s, "EMPTY_PLAINS_COASTAL") }])), layoutLock: ISO3D_FANOUT_LAYOUT_LOCK_DIRECTIVE, styleRefLayoutInfluence: "palette_texture_linework_only" },
     stage3: { maskIsolation: MASK_ISOLATION, maskIsolationDefaults: ISO3D_MASK_ISOLATION_DEFAULTS, componentComposite: COMPONENT_COMPOSITE, componentCompositeDefaults: ISO3D_COMPONENT_COMPOSITE_DEFAULTS, contourOverlay: { enabled: true, opacity: CONTOUR_OVERLAY_OPACITY }, vectorOverlay: VECTOR_OVERLAY, opacity: OVERLAY_OPACITY, waterLock: WATER_LOCK, waterLockOpacity: ISO3D_WATER_LOCK_DEFAULTS.opacity, waterLockFeatherPx: ISO3D_WATER_LOCK_DEFAULTS.featherPx, road: "qa_mask.G", waterBoundary: "qa_mask.B" },
-    stage4: { geometry: true, styleRef: true, seam: true, unrendered: true, isolation: true, alignment: true, unrenderedLimits: ISO3D_UNRENDERED_LIMITS, isolationLimits: ISO3D_ISOLATION_LIMITS, alignmentLimits: ISO3D_ALIGNMENT_LIMITS, styleDivergenceThreshold: ISO3D_FANOUT_QA_LIMITS.minStyleDivergence },
+    stage4: { geometry: true, styleRef: true, seam: true, unrendered: true, isolation: true, alignment: true, hallucination: true, unrenderedLimits: ISO3D_UNRENDERED_LIMITS, isolationLimits: ISO3D_ISOLATION_LIMITS, alignmentLimits: ISO3D_ALIGNMENT_LIMITS, hallucinationLimits: ISO3D_HALLUCINATION_LIMITS, styleDivergenceThreshold: ISO3D_FANOUT_QA_LIMITS.minStyleDivergence },
   },
   twoStage: TWO_STAGE ? { deprecated: true, ignored: true } : null,
-  twoStagePass: TWO_STAGE_PASS ? { enabled: true, stage1: "geometry_only (structure_map.png, no ref)", stage2: "style/biome ref restyle over geometry-pass render", callsPerCell: 2 } : null,
+  twoStagePass: TWO_STAGE_PASS ? { enabled: true, default: true, stage1: "geometry_only (structure_map.png individual footprints, no ref)", stage2: "style/biome ref restyle over geometry-pass render", callsPerCell: 2 } : null,
   retryFrom: RETRY_FROM ? path.resolve(RETRY_FROM) : null,
   photo: {
     plate: PHOTO_PLATE ? { deprecated: true, ignoredInput: true } : { enabled: false },
@@ -731,17 +731,19 @@ async function fanoutStage1(si, tile) {
   const structurePngBuf = await sharp(dec.structureRgb.data, rawAt).png().toBuffer();
   const structureJpegBuf = await sharp(dec.structureRgb.data, rawAt).jpeg({ quality: 95, chromaSubsampling: "4:4:4" }).toBuffer();
   const qaMaskPngBuf = await sharp(dec.qaMaskRgb.data, rawAt).png().toBuffer();
-  const parcelPngBuf = await sharp(dec.parcelRgb.data, rawAt).png().toBuffer();
+  const parcelBytes = new Uint8Array(dec.width * dec.height);
+  for (let p = 0; p < parcelBytes.length; p++) parcelBytes[p] = dec.channels.parcel[p] ? 255 : 0;
+  const parcelMaskPngBuf = await sharp(parcelBytes, { raw: { width: dec.width, height: dec.height, channels: 1 } }).png().toBuffer();
   const dir = path.join(OUT, "decompose", "z" + tile.z, `${tile.x}_${tile.y}`);
   const structureMapPath = path.join(dir, "structure_map.png");
   const qaMaskPath = path.join(dir, "qa_mask.png");
-  const parcelMapPath = path.join(dir, "parcel_map.png");
+  const parcelMaskPath = path.join(dir, "parcel_mask.png");
   const densityPath = path.join(dir, "density.json");
   if (!DRY_RUN) {
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(structureMapPath, structurePngBuf);
     fs.writeFileSync(qaMaskPath, qaMaskPngBuf);
-    fs.writeFileSync(parcelMapPath, parcelPngBuf);
+    fs.writeFileSync(parcelMaskPath, parcelMaskPngBuf);
     fs.writeFileSync(densityPath, JSON.stringify({ tile: tile.label, sourceClass: si.cls, ...dec.density, route: routeInfo, stats: dec.stats }, null, 1));
   }
   const entry = {
@@ -750,11 +752,11 @@ async function fanoutStage1(si, tile) {
     structurePngBuf,
     structureJpegBuf,
     qaMaskPngBuf,
-    parcelPngBuf,
+    parcelMaskPngBuf,
     artifacts: {
       structureMap: structureMapPath,
       qaMask: qaMaskPath,
-      parcelMap: parcelMapPath,
+      parcelMask: parcelMaskPath,
       density: densityPath,
       densityClass: dec.densityClass,
       footprintLayers: dec.stats.footprintLayers,
@@ -1255,6 +1257,7 @@ for (const task of tasks) {
           unrenderedLimits: ISO3D_UNRENDERED_LIMITS,
           isolationLimits: ISO3D_ISOLATION_LIMITS,
           alignmentLimits: ISO3D_ALIGNMENT_LIMITS,
+          hallucinationLimits: ISO3D_HALLUCINATION_LIMITS,
           overlayApplied: !!(attempt.vectorOverlay && attempt.vectorOverlay.applied),
         });
         fanoutQa.styleRef = attemptPlan.refChoice.refName;
@@ -1381,7 +1384,7 @@ for (const task of tasks) {
     };
     report.results.push(rec);
     saveReport();
-    const qaTag = fanoutQa ? ` fanout=${fanoutQa.ok ? "PASS" : "FAIL"} geo=${fanoutQa.geometry.recall ?? "n/a"} style=${fanoutQa.styleMatch.histDistance ?? "n/a"} unrendered=${fanoutQa.unrendered ? (fanoutQa.unrendered.ok ? "PASS" : "FAIL") : "n/a"} box=${fanoutQa.isolation && fanoutQa.isolation.max_box_area_ratio != null ? fanoutQa.isolation.max_box_area_ratio : "n/a"} border=${fanoutQa.isolation && fanoutQa.isolation.border_edge_energy != null ? fanoutQa.isolation.border_edge_energy : "n/a"} edgeIou=${fanoutQa.alignment && fanoutQa.alignment.edge_iou_min != null ? fanoutQa.alignment.edge_iou_min : "n/a"} cornerIou=${fanoutQa.alignment && fanoutQa.alignment.corner_iou_min != null ? fanoutQa.alignment.corner_iou_min : "n/a"} roadCross=${fanoutQa.alignment && fanoutQa.alignment.road_crossings != null ? fanoutQa.alignment.road_crossings : "n/a"}` : "";
+    const qaTag = fanoutQa ? ` fanout=${fanoutQa.ok ? "PASS" : "FAIL"} geo=${fanoutQa.geometry.recall ?? "n/a"} style=${fanoutQa.styleMatch.histDistance ?? "n/a"} unrendered=${fanoutQa.unrendered ? (fanoutQa.unrendered.ok ? "PASS" : "FAIL") : "n/a"} box=${fanoutQa.isolation && fanoutQa.isolation.max_box_area_ratio != null ? fanoutQa.isolation.max_box_area_ratio : "n/a"} border=${fanoutQa.isolation && fanoutQa.isolation.border_edge_energy != null ? fanoutQa.isolation.border_edge_energy : "n/a"} edgeIou=${fanoutQa.alignment && fanoutQa.alignment.edge_iou_min != null ? fanoutQa.alignment.edge_iou_min : "n/a"} cornerIou=${fanoutQa.alignment && fanoutQa.alignment.corner_iou_min != null ? fanoutQa.alignment.corner_iou_min : "n/a"} roadCross=${fanoutQa.alignment && fanoutQa.alignment.road_crossings != null ? fanoutQa.alignment.road_crossings : "n/a"} merge=${fanoutQa.hallucination && fanoutQa.hallucination.merged_components != null ? fanoutQa.hallucination.merged_components : "n/a"} roadHalluc=${fanoutQa.hallucination && fanoutQa.hallucination.hallucinated_road_frac != null ? fanoutQa.hallucination.hallucinated_road_frac : "n/a"} waterHalluc=${fanoutQa.hallucination && fanoutQa.hallucination.hallucinated_water_frac != null ? fanoutQa.hallucination.hallucinated_water_frac : "n/a"} hero=${fanoutQa.hallucination && fanoutQa.hallucination.hero_buildings != null ? fanoutQa.hallucination.hero_buildings : "n/a"}` : "";
     console.log(
       `[${report.results.filter((r) => r.ok).length}] ${tile.label} ${style} class=${si.cls} route=${plan.route} gate=${gate.ok ? "PASS" : "FAIL"}${qaTag} ${gate.failures.join(";")}`
     );
@@ -1429,6 +1432,7 @@ if (!DRY_RUN && report.results.some((r) => r.ok && r.fanoutQa)) {
     const unrenderedOk = qaCells.filter((r) => r.fanoutQa.unrendered && r.fanoutQa.unrendered.ok).length;
     const isolationOk = qaCells.filter((r) => r.fanoutQa.isolation && r.fanoutQa.isolation.ok).length;
     const alignmentOk = qaCells.filter((r) => r.fanoutQa.alignment && r.fanoutQa.alignment.ok).length;
+    const hallucinationOk = qaCells.filter((r) => r.fanoutQa.hallucination && r.fanoutQa.hallucination.ok).length;
     const cellOk = qaCells.filter((r) => r.fanoutQa.ok).length;
     const collapseTiles = divergenceTiles.filter((t) => !t.ok);
     const minDistance = divergenceTiles.length ? Math.min(...divergenceTiles.map((t) => (t.minDistance == null ? 1 : t.minDistance))) : null;
@@ -1439,6 +1443,14 @@ if (!DRY_RUN && report.results.some((r) => r.ok && r.fanoutQa)) {
     const edgeIouVals = qaCells.map((r) => (r.fanoutQa.alignment && typeof r.fanoutQa.alignment.edge_iou_min === "number" ? r.fanoutQa.alignment.edge_iou_min : null)).filter((v) => v != null);
     const cornerIouVals = qaCells.map((r) => (r.fanoutQa.alignment && typeof r.fanoutQa.alignment.corner_iou_min === "number" ? r.fanoutQa.alignment.corner_iou_min : null)).filter((v) => v != null);
     const roadCrossMax = qaCells.length ? Math.max(...qaCells.map((r) => (r.fanoutQa.alignment && typeof r.fanoutQa.alignment.road_crossings === "number" ? r.fanoutQa.alignment.road_crossings : 0))) : null;
+    const mergedMax = qaCells.length ? Math.max(...qaCells.map((r) => (r.fanoutQa.hallucination && typeof r.fanoutQa.hallucination.merged_components === "number" ? r.fanoutQa.hallucination.merged_components : 0))) : null;
+    const hallucRoadVals = qaCells.map((r) => (r.fanoutQa.hallucination && typeof r.fanoutQa.hallucination.hallucinated_road_frac === "number" ? r.fanoutQa.hallucination.hallucinated_road_frac : null)).filter((v) => v != null);
+    const hallucWaterVals = qaCells.map((r) => (r.fanoutQa.hallucination && typeof r.fanoutQa.hallucination.hallucinated_water_frac === "number" ? r.fanoutQa.hallucination.hallucinated_water_frac : null)).filter((v) => v != null);
+    const hallucRoadMax = hallucRoadVals.length ? Math.max(...hallucRoadVals) : null;
+    const hallucWaterMax = hallucWaterVals.length ? Math.max(...hallucWaterVals) : null;
+    const heroMax = qaCells.length ? Math.max(...qaCells.map((r) => (r.fanoutQa.hallucination && typeof r.fanoutQa.hallucination.hero_buildings === "number" ? r.fanoutQa.hallucination.hero_buildings : 0))) : null;
+    const heroRatioVals = qaCells.map((r) => (r.fanoutQa.hallucination && typeof r.fanoutQa.hallucination.hero_max_area_ratio === "number" ? r.fanoutQa.hallucination.hero_max_area_ratio : null)).filter((v) => v != null);
+    const heroRatioMax = heroRatioVals.length ? Math.max(...heroRatioVals) : null;
     const edgeIouMin = edgeIouVals.length ? Math.min(...edgeIouVals) : null;
     const cornerIouMin = cornerIouVals.length ? Math.min(...cornerIouVals) : null;
     const styleColumns = {};
@@ -1450,15 +1462,24 @@ if (!DRY_RUN && report.results.some((r) => r.ok && r.fanoutQa)) {
       const edgeVals = cells.map((r) => (r.fanoutQa.alignment && typeof r.fanoutQa.alignment.edge_iou_min === "number" ? r.fanoutQa.alignment.edge_iou_min : null)).filter((v) => v != null);
       const cornerVals = cells.map((r) => (r.fanoutQa.alignment && typeof r.fanoutQa.alignment.corner_iou_min === "number" ? r.fanoutQa.alignment.corner_iou_min : null)).filter((v) => v != null);
       const roadVals = cells.map((r) => (r.fanoutQa.alignment && typeof r.fanoutQa.alignment.road_crossings === "number" ? r.fanoutQa.alignment.road_crossings : null)).filter((v) => v != null);
+      const mergeVals = cells.map((r) => (r.fanoutQa.hallucination && typeof r.fanoutQa.hallucination.merged_components === "number" ? r.fanoutQa.hallucination.merged_components : null)).filter((v) => v != null);
+      const hRoadVals = cells.map((r) => (r.fanoutQa.hallucination && typeof r.fanoutQa.hallucination.hallucinated_road_frac === "number" ? r.fanoutQa.hallucination.hallucinated_road_frac : null)).filter((v) => v != null);
+      const hWaterVals = cells.map((r) => (r.fanoutQa.hallucination && typeof r.fanoutQa.hallucination.hallucinated_water_frac === "number" ? r.fanoutQa.hallucination.hallucinated_water_frac : null)).filter((v) => v != null);
+      const heroVals = cells.map((r) => (r.fanoutQa.hallucination && typeof r.fanoutQa.hallucination.hero_buildings === "number" ? r.fanoutQa.hallucination.hero_buildings : null)).filter((v) => v != null);
       styleColumns[st] = {
         cells: cells.length,
         isolationOk: cells.filter((r) => r.fanoutQa.isolation && r.fanoutQa.isolation.ok).length,
         alignmentOk: cells.filter((r) => r.fanoutQa.alignment && r.fanoutQa.alignment.ok).length,
+        hallucinationOk: cells.filter((r) => r.fanoutQa.hallucination && r.fanoutQa.hallucination.ok).length,
         max_box_area_ratio: boxVals.length ? Math.max(...boxVals) : null,
         border_edge_energy: borderVals.length ? Math.max(...borderVals) : null,
         edge_iou_min: edgeVals.length ? Math.min(...edgeVals) : null,
         corner_iou_min: cornerVals.length ? Math.min(...cornerVals) : null,
         road_crossings_max: roadVals.length ? Math.max(...roadVals) : null,
+        merged_components_max: mergeVals.length ? Math.max(...mergeVals) : null,
+        hallucinated_road_frac_max: hRoadVals.length ? Math.max(...hRoadVals) : null,
+        hallucinated_water_frac_max: hWaterVals.length ? Math.max(...hWaterVals) : null,
+        hero_buildings_max: heroVals.length ? Math.max(...heroVals) : null,
       };
     }
     report.fanout = report.fanout || {};
@@ -1468,6 +1489,7 @@ if (!DRY_RUN && report.results.some((r) => r.ok && r.fanoutQa)) {
       unrenderedLimits: ISO3D_UNRENDERED_LIMITS,
       isolationLimits: ISO3D_ISOLATION_LIMITS,
       alignmentLimits: ISO3D_ALIGNMENT_LIMITS,
+      hallucinationLimits: ISO3D_HALLUCINATION_LIMITS,
       cells: qaCells.length,
       geometryOk,
       styleOk,
@@ -1475,6 +1497,7 @@ if (!DRY_RUN && report.results.some((r) => r.ok && r.fanoutQa)) {
       unrenderedOk,
       isolationOk,
       alignmentOk,
+      hallucinationOk,
       cellOk,
       geometryMinRecall: geomMin,
       styleHistMax: histMax,
@@ -1483,6 +1506,11 @@ if (!DRY_RUN && report.results.some((r) => r.ok && r.fanoutQa)) {
       edge_iou_min: edgeIouMin,
       corner_iou_min: cornerIouMin,
       road_crossings_max: roadCrossMax,
+      merged_components_max: mergedMax,
+      hallucinated_road_frac_max: hallucRoadMax,
+      hallucinated_water_frac_max: hallucWaterMax,
+      hero_buildings_max: heroMax,
+      hero_max_area_ratio_max: heroRatioMax,
       styleColumns,
       styleDivergence: {
         threshold: ISO3D_FANOUT_QA_LIMITS.minStyleDivergence,
@@ -1492,10 +1520,10 @@ if (!DRY_RUN && report.results.some((r) => r.ok && r.fanoutQa)) {
         failures: collapseTiles.map((t) => `${t.tile}:FAIL_STYLE_COLLAPSE`),
       },
       styleCollapse: collapseTiles.length > 0,
-      ok: qaCells.length > 0 && geometryOk === qaCells.length && styleOk === qaCells.length && seamOk === qaCells.length && unrenderedOk === qaCells.length && isolationOk === qaCells.length && alignmentOk === qaCells.length && cellOk === qaCells.length && collapseTiles.length === 0,
+      ok: qaCells.length > 0 && geometryOk === qaCells.length && styleOk === qaCells.length && seamOk === qaCells.length && unrenderedOk === qaCells.length && isolationOk === qaCells.length && alignmentOk === qaCells.length && hallucinationOk === qaCells.length && cellOk === qaCells.length && collapseTiles.length === 0,
     };
     saveReport();
-    console.log(`iso3d-fanout: cells=${qaCells.length} geometryOk=${geometryOk} styleOk=${styleOk} seamOk=${seamOk} unrenderedOk=${unrenderedOk} isolationOk=${isolationOk} alignmentOk=${alignmentOk} cellOk=${cellOk} styleCollapseTiles=${collapseTiles.length} minDivergence=${minDistance} maxBoxRatio=${boxRatioMax} maxBorderEnergy=${borderEnergyMax} minEdgeIou=${edgeIouMin} minCornerIou=${cornerIouMin} maxRoadCrossings=${roadCrossMax}`);
+    console.log(`iso3d-fanout: cells=${qaCells.length} geometryOk=${geometryOk} styleOk=${styleOk} seamOk=${seamOk} unrenderedOk=${unrenderedOk} isolationOk=${isolationOk} alignmentOk=${alignmentOk} hallucinationOk=${hallucinationOk} cellOk=${cellOk} styleCollapseTiles=${collapseTiles.length} minDivergence=${minDistance} maxBoxRatio=${boxRatioMax} maxBorderEnergy=${borderEnergyMax} minEdgeIou=${edgeIouMin} minCornerIou=${cornerIouMin} maxRoadCrossings=${roadCrossMax} mergeMax=${mergedMax} roadHallucMax=${hallucRoadMax} waterHallucMax=${hallucWaterMax} heroMax=${heroMax} heroRatioMax=${heroRatioMax}`);
     for (const r of qaCells) if (!r.fanoutQa.ok) console.log(`  fanout QA FAIL ${r.cellId}: ${(r.fanoutQa.failures || []).join(";")}`);
   } catch (e) {
     console.log("iso3d-fanout: error " + String(e.message).slice(0, 160));

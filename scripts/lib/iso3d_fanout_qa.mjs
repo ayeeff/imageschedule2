@@ -12,7 +12,7 @@
 //               one tile; too-close styles flag FAIL_STYLE_COLLAPSE even when
 //               the geometry gate passes
 import { rgbToLab, computeIso3dEdgeOverlap, computeIso3dEdgeMask } from "./iso3d_proxy.mjs";
-import { analyzeIso3dBlockSignature } from "./iso3d_gate.mjs";
+import { analyzeIso3dBlockSignature, pixelIsStyleWater } from "./iso3d_gate.mjs";
 
 export const ISO3D_FANOUT_QA_LIMITS = Object.freeze({
   minGeometryRecall: 0.35,
@@ -73,6 +73,30 @@ export const ISO3D_ALIGNMENT_LIMITS = Object.freeze({
   roadSpanFrac: 0.55,
   roadNarrowFrac: 0.50,
   roadMaxAreaFrac: 0.65,
+});
+
+// v19 structure hallucination QA: merged individual footprints, invented
+// asphalt/roads on open ground, invented water ponds, and hero structures that
+// exceed the bounding area of their source footprint. New limits only; the
+// existing gate/C1/fanout/QA limits above stay unchanged.
+export const ISO3D_HALLUCINATION_LIMITS = Object.freeze({
+  structureGrid: 32,
+  minComponentPixels: 2,
+  sourceBlockShareMin: 0.02,
+  sourceRoadShareMin: 0.12,
+  sourceWaterShareMin: 0.30,
+  mergeMatchShare: 0.25,
+  minMergedSourceLabels: 2,
+  heroMinBlocks: 3,
+  maxHeroAreaRatio: 2.5,
+  roadChromaMax: 18,
+  roadLumaMin: 30,
+  roadLumaMax: 165,
+  roadTolerancePx: 3,
+  maxHallucinatedRoadFrac: 0.02,
+  waterTolerancePx: 3,
+  maxHallucinatedWaterFrac: 0.02,
+  minHallucinatedPixels: 24,
 });
 
 const round = (v, d = 4) => (Number.isFinite(v) ? +v.toFixed(d) : null);
@@ -682,6 +706,171 @@ export function evaluateIso3dFootprintAlignmentQa({
   };
 }
 
+
+/**
+ * v19 structure hallucination QA (uses the middle-image individual footprint
+ * truth in qa_mask.png + source waterMask):
+ *   - FAIL_FOOTPRINT_MERGE: one rendered structure component covers blocks from
+ *     >= 2 distinct source footprint components (each contributing >= 25% of
+ *     its source blocks);
+ *   - FAIL_HALLUCINATED_ROAD: neutral asphalt pixels on open ground outside
+ *     the source road/building/water masks exceed the allowed land share;
+ *   - FAIL_HALLUCINATED_WATER: style-water pixels outside the source water mask
+ *     exceed the allowed land share;
+ *   - FAIL_HERO_BUILDING: a rendered structure component has no source
+ *     footprint overlap, or its bounding box exceeds maxHeroAreaRatio x its
+ *     source footprint bounding box.
+ */
+export function evaluateIso3dStructureHallucinationQa({
+  renderRgb,
+  qaMask = null,
+  waterMask = null,
+  maskWidth = null,
+  maskHeight = null,
+  style = null,
+  limits = {},
+} = {}) {
+  if (!renderRgb || !renderRgb.data) throw new Error("iso3d-hallucination: renderRgb required");
+  const L = { ...ISO3D_HALLUCINATION_LIMITS, ...limits };
+  const { width: W, height: H } = renderRgb;
+  const ch = qaChannels(qaMask);
+  if (!ch || !ch.building) return { ok: true, skipped: true, style, failures: [], limits: L };
+  const mw = qaMask.width || W, mh = qaMask.height || H;
+  const building = scaleMaskToRender(ch.building, mw, mh, W, H, 128);
+  const roadSrc = scaleMaskToRender(ch.road || ch.roadStroke || ch.roadCenterline, mw, mh, W, H, 128);
+  const wmW = maskWidth || mw, wmH = maskHeight || mh;
+  const waterSrc = waterMask ? scaleMaskToRender(waterMask, wmW, wmH, W, H, 1) : new Uint8Array(W * H);
+  const waterDil = dilateMaskSquare(waterSrc, W, H, Math.max(1, Math.round(L.waterTolerancePx * Math.min(W, H) / 256)));
+  const roadBroad = dilateMaskSquare(roadSrc, W, H, Math.max(1, Math.round(L.roadTolerancePx * Math.min(W, H) / 256)));
+  const buildingBroad = dilateMaskSquare(building, W, H, Math.max(1, Math.round(L.roadTolerancePx * Math.min(W, H) / 256)));
+
+  // --- hallucinated asphalt/roads and water pixels (pixel-level) ---
+  let roadInOpen = 0, openPixels = 0, waterHalluc = 0, landPixels = 0;
+  for (let p = 0; p < W * H; p++) {
+    const i = p * 3;
+    const r = renderRgb.data[i], g = renderRgb.data[i + 1], b = renderRgb.data[i + 2];
+    if (!waterDil[p]) {
+      landPixels++;
+      if (pixelIsStyleWater(style, r, g, b)) waterHalluc++;
+    }
+    if (waterDil[p] || roadBroad[p] || buildingBroad[p]) continue;
+    openPixels++;
+    const mx = Math.max(r, g, b), mn = Math.min(r, g, b);
+    const l = 0.299 * r + 0.587 * g + 0.114 * b;
+    if (mx - mn <= L.roadChromaMax && l >= L.roadLumaMin && l <= L.roadLumaMax) roadInOpen++;
+  }
+  const hallucinatedRoadFrac = openPixels > 0 ? roadInOpen / openPixels : 0;
+  const hallucinatedWaterFrac = landPixels > 0 ? waterHalluc / landPixels : 0;
+
+  // --- merged footprints + hero structures (block-level) ---
+  const G = Math.max(8, Math.min(64, Math.round(L.structureGrid || 32)));
+  const { comps: srcComps, labels: srcLabels } = connectedComponentsDetailed(building, W, H, L.minComponentPixels);
+  const srcGridLabel = new Int32Array(G * G).fill(-1);
+  const srcGridSkip = new Uint8Array(G * G);
+  for (let by = 0; by < G; by++) {
+    const y0 = Math.floor((by * H) / G), y1 = Math.max(y0 + 1, Math.floor(((by + 1) * H) / G));
+    for (let bx = 0; bx < G; bx++) {
+      const x0 = Math.floor((bx * W) / G), x1 = Math.max(x0 + 1, Math.floor(((bx + 1) * W) / G));
+      let total = 0, built = 0, roadPx = 0, waterPx = 0;
+      const counts = new Map();
+      for (let y = y0; y < Math.min(H, y1); y++) {
+        for (let x = x0; x < Math.min(W, x1); x++) {
+          total++;
+          const p = y * W + x;
+          if (roadBroad[p]) roadPx++;
+          if (waterDil[p]) waterPx++;
+          if (!building[p]) continue;
+          built++;
+          const lab = srcLabels[p];
+          if (lab >= 0) counts.set(lab, (counts.get(lab) || 0) + 1);
+        }
+      }
+      if (total && (roadPx / total >= L.sourceRoadShareMin || waterPx / total >= L.sourceWaterShareMin)) srcGridSkip[by * G + bx] = 1;
+      if (!total || built / total < L.sourceBlockShareMin || !counts.size) continue;
+      let best = -1, bestN = -1;
+      for (const [lab, n] of counts) if (n > bestN) { bestN = n; best = lab; }
+      srcGridLabel[by * G + bx] = best;
+    }
+  }
+  const srcCells = new Map();
+  for (let i = 0; i < G * G; i++) {
+    const lab = srcGridLabel[i];
+    if (lab >= 0) srcCells.set(lab, (srcCells.get(lab) || 0) + 1);
+  }
+  const sig = analyzeIso3dBlockSignature(renderRgb, { style, grid: G });
+  const { comps: renderComps } = connectedComponentsDetailed(sig.structure, G, G, 1);
+  const mergedDetails = [], heroDetails = [];
+  let maxMergedLabels = 0, maxHeroRatio = 0;
+  for (const rc of renderComps) {
+    let skipCells = 0;
+    for (const cell of rc.pixels) if (srcGridSkip[cell]) skipCells++;
+    if (skipCells >= Math.ceil(rc.px * 0.5)) continue;
+    const labelCells = new Map();
+    for (const cell of rc.pixels) {
+      const lab = srcGridLabel[cell];
+      if (lab >= 0) labelCells.set(lab, (labelCells.get(lab) || 0) + 1);
+    }
+    let mergeLabels = 0;
+    for (const [lab, n] of labelCells) {
+      const need = Math.max(1, Math.ceil((srcCells.get(lab) || 0) * L.mergeMatchShare));
+      if (n >= need) mergeLabels++;
+    }
+    if (mergeLabels > maxMergedLabels) maxMergedLabels = mergeLabels;
+    if (mergeLabels >= L.minMergedSourceLabels) {
+      mergedDetails.push({ render_box: [rc.w, rc.h], render_blocks: rc.px, source_labels: mergeLabels, source_cells: labelCells.size ? [...labelCells.values()].reduce((a, b) => a + b, 0) : 0 });
+    }
+    if (rc.px < L.heroMinBlocks) continue;
+    if (!labelCells.size) {
+      heroDetails.push({ render_box: [rc.w, rc.h], render_blocks: rc.px, source_box: [0, 0], source_blocks: 0, area_ratio: null, reason: "no-source-overlap" });
+      continue;
+    }
+    let sx0 = G, sy0 = G, sx1 = -1, sy1 = -1;
+    for (let i = 0; i < G * G; i++) {
+      const lab = srcGridLabel[i];
+      if (lab < 0 || !labelCells.has(lab)) continue;
+      const x = i % G, y = (i - x) / G;
+      if (x < sx0) sx0 = x;
+      if (x > sx1) sx1 = x;
+      if (y < sy0) sy0 = y;
+      if (y > sy1) sy1 = y;
+    }
+    const srcBbox = sx1 >= sx0 ? (sx1 - sx0 + 1) * (sy1 - sy0 + 1) : 0;
+    const renderBbox = rc.w * rc.h;
+    const ratio = srcBbox > 0 ? renderBbox / srcBbox : null;
+    if (ratio != null && ratio > maxHeroRatio) maxHeroRatio = ratio;
+    if (ratio == null || ratio > L.maxHeroAreaRatio) {
+      heroDetails.push({ render_box: [rc.w, rc.h], render_blocks: rc.px, source_box: sx1 >= sx0 ? [sx1 - sx0 + 1, sy1 - sy0 + 1] : [0, 0], source_blocks: srcBbox, area_ratio: ratio == null ? null : round(ratio, 3), reason: ratio == null ? "no-source-box" : "exceeds-source" });
+    }
+  }
+  const failures = [];
+  if (mergedDetails.length > 0) failures.push("FAIL_FOOTPRINT_MERGE");
+  if (roadInOpen >= L.minHallucinatedPixels && hallucinatedRoadFrac > L.maxHallucinatedRoadFrac) failures.push("FAIL_HALLUCINATED_ROAD");
+  if (waterHalluc >= L.minHallucinatedPixels && hallucinatedWaterFrac > L.maxHallucinatedWaterFrac) failures.push("FAIL_HALLUCINATED_WATER");
+  if (heroDetails.length > 0) failures.push("FAIL_HERO_BUILDING");
+  return {
+    ok: failures.length === 0,
+    skipped: false,
+    style,
+    grid: G,
+    source_components: srcComps.length,
+    render_structure_components: renderComps.length,
+    merged_components: mergedDetails.length,
+    merged_max_source_labels: maxMergedLabels,
+    merged_details: mergedDetails.slice(0, 10),
+    hallucinated_road_pixels: roadInOpen,
+    hallucinated_road_frac: round(hallucinatedRoadFrac, 4),
+    open_ground_pixels: openPixels,
+    hallucinated_water_pixels: waterHalluc,
+    hallucinated_water_frac: round(hallucinatedWaterFrac, 4),
+    land_pixels: landPixels,
+    hero_buildings: heroDetails.length,
+    hero_max_area_ratio: maxHeroRatio ? round(maxHeroRatio, 3) : null,
+    hero_details: heroDetails.slice(0, 10),
+    limits: L,
+    failures,
+  };
+}
+
 export function evaluateIso3dFanoutQa({
   renderRgb,
   preOverlayRgb = null,
@@ -696,6 +885,7 @@ export function evaluateIso3dFanoutQa({
   unrenderedLimits = {},
   isolationLimits = {},
   alignmentLimits = {},
+  hallucinationLimits = {},
   overlayApplied = true,
 } = {}) {
   if (!renderRgb || !renderRgb.data) throw new Error("iso3d-fanout-qa: renderRgb required");
@@ -869,7 +1059,16 @@ export function evaluateIso3dFanoutQa({
     if (!alignment.ok) failures.push(...alignment.failures);
   }
 
-  return { style, geometry, styleMatch, seam, unrendered, isolation, alignment, ok: failures.length === 0, failures };
+  // --- v19 hallucination QA: merged footprints, invented roads/water, hero boxes ---
+  let hallucination = { ok: true, skipped: true };
+  if (ch) {
+    hallucination = evaluateIso3dStructureHallucinationQa({
+      renderRgb, qaMask, waterMask, maskWidth, maskHeight, style, limits: hallucinationLimits,
+    });
+    if (!hallucination.ok) failures.push(...hallucination.failures);
+  }
+
+  return { style, geometry, styleMatch, seam, unrendered, isolation, alignment, hallucination, ok: failures.length === 0, failures };
 }
 
 /**
