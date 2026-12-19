@@ -103,35 +103,14 @@ export function sparseGroundLockClause(style) {
   return `GROUND LOCK: keep all open ground exactly as ${desc}, with the same brightness, hue and tonal balance as input_image_0; do not re-tint, brighten, or darken the empty lower ground, and add no objects on it.`;
 }
 
-// Explicit inventory-infill clause for mid-density built tiles: names the
-// bottom-right quadrant, the empty beige interstitial lots and CONCRETE house
-// geometry (sharp-edged rectangular gable roofs, pitched eaves, sunlit vs
-// shaded wall planes, recessed window dots, straight outlines) plus the
-// detail / scale / orientation anchors (houses at the very top edge of the
-// tile, rows parallel to the adjacent gray road, short driveways) instead of
-// a generic "add houses" instruction that produced rounded blurry blobs. The
-// LAND variant omits water words so the dry-tile W5 noun audit stays clean;
-// WATER_STYLE keeps the full text.
-export const INFILL_HOUSES_REQUIRED = /In the bottom-right quadrant, populate the empty interstitial ground lots/i;
-
-export function infillHousesClause(cls, style = null) {
-  const keep = cls === "WATER_STYLE"
-    ? "Keep the water, green parkland polygons, road network, camera angle, lighting, and dark-outlined stylized shading unchanged."
-    : "Keep the green parkland polygons, road network, camera angle, lighting, and dark-outlined stylized shading unchanged.";
-  const noOverlap = cls === "WATER_STYLE"
-    ? "do not overlap water or green areas."
-    : "do not overlap green areas.";
-  const house = "crisp, sharp-edged rectangular gable-roofed houses with straight dark outlines, sharply pitched eaves, distinct sunlit roof planes, sunlit and shaded side wall planes, and small recessed window dots, copying the clean architectural detail, scale, spacing, and extrusion height of the detailed houses at the very top edge of the tile (never simplified cream blobs)";
-  const rows = "align every house parallel to the adjacent gray road, arranged in neat suburban rows with narrow gaps, short driveways, and narrow setbacks from the roads and existing blocks";
-  // Style ground-albedo override: the literal "beige ground" / "cream blocks"
-  // wording anchored the base-map beige in the edited quadrant, so the
-  // cyberpunk column kept warm beige lower ground while the upper districts
-  // became cool slate-gray. Cyberpunk now states the ground colour explicitly.
-  const ground = style === "cyberpunk"
-    ? " Restyle all open ground in the bottom-right quadrant to the same medium cool slate-gray ground as the restyled upper districts \u2014 no beige, tan, cream, or warm yellow ground left anywhere around the new houses."
-    : "";
-  return `Edit this isometric 3D GIS map render. ${keep} In the bottom-right quadrant, populate the empty interstitial ground lots between the existing building blocks and along the gray roads with ${house}; ${rows};${ground} ${noOverlap}`;
-}
+// The former bottom-right inventory-infill clause ("In the bottom-right
+// quadrant, populate the empty interstitial ground lots ... with gable-roofed
+// houses") was removed: it instructed FLUX to invent a new suburban housing
+// cluster in the bottom-right quadrant of mid-density tiles, producing
+// unprompted hero structures on sparse rows such as z15/19183_13475. Mid-density
+// prompts keep the count lock and extrusion clauses only; candidate-house
+// stamping (--infill-houses) remains an input_image_0 preprocessing feature
+// with no prompt side.
 
 // Tile life-details clauses: tiny styled life on the rendered tile (cars and
 // pedestrians on the roads/walkways, boats on open water), matching the life
@@ -480,6 +459,8 @@ export function buildIso3dPrompt({
   hasVerifiedWater = null,
   spatialAnchor = "",
   retryLock = false,
+  proxyGeometry = false,
+  proxyMaskInput = false,
   strict = true,
 } = {}) {
   if (!ISO3D_STYLES.includes(style)) throw new Error(`Unknown iso3d style: ${style}`);
@@ -491,7 +472,9 @@ export function buildIso3dPrompt({
   const hasWater = hasVerifiedWater !== null ? !!hasVerifiedWater : water >= COASTAL_PROMPT_MIN_WATER;
   const hasBuilt = built >= ISO3D_BUILT_MIN_FRAC && (cls === "LAND" || cls === "WATER_STYLE");
   const sparseBuilt = hasBuilt && built < SPARSE_BUILT_MAX_FRAC;
-  const tokens = `Match the palette and linework swatch card in input_image_1 (${(sparseBuilt ? ISO3D_SPARSE_STYLE_TOKENS : GLOBAL_STYLE_TOKENS)[style]}).`;
+  const tokens = proxyGeometry && proxyMaskInput
+    ? `input_image_1 is the aligned building footprint mask (white polygons = building footprints, black = open ground): use it only to lock footprint positions and roof count, and take the palette and linework style from this prompt (${(sparseBuilt ? ISO3D_SPARSE_STYLE_TOKENS : GLOBAL_STYLE_TOKENS)[style]}).`
+    : `Match the palette and linework swatch card in input_image_1 (${(sparseBuilt ? ISO3D_SPARSE_STYLE_TOKENS : GLOBAL_STYLE_TOKENS)[style]}).`;
   const anchor = spatialAnchor ? ` ${String(spatialAnchor).trim()}` : "";
   const pct = pctLabel(water, waterPctLabel);
   const bridgesOverWaterVerified = bridgesLabel === "yes";
@@ -525,15 +508,12 @@ export function buildIso3dPrompt({
   const denseClause = hasBuilt && built >= DENSE_BUILT_MIN_FRAC
     ? " " + denseBuiltClause(builtPct)
     : "";
-  const infillHouses = hasBuilt && built >= SPARSE_BUILT_MAX_FRAC && built < DENSE_BUILT_MIN_FRAC
-    ? " " + infillHousesClause(cls, style)
-    : "";
   // Life details only where an existing urban fabric can host them: on sparse
   // built tiles (built < SPARSE_BUILT_MAX_FRAC) the cars/pedestrians wording
   // made FLUX invent a whole street grid and town on empty ground (z15/19187_13540
   // and z15/7325_14549 failed built-growth/halo on every seed, while the same
   // tiles passed without the clause). WATER_ONLY keeps its boats sentence.
-  const lifeAllowed = cls === "WATER_ONLY" || (cls !== "FOREST" && hasBuilt && built >= SPARSE_BUILT_MAX_FRAC);
+  const lifeAllowed = !proxyGeometry && (cls === "WATER_ONLY" || (cls !== "FOREST" && hasBuilt && built >= SPARSE_BUILT_MAX_FRAC));
   const lifeClause = lifeAllowed ? tileLifeClause(cls, hasBuilt) : "";
   const greenCover = Math.max(0, Number(forestFrac) || 0);
   const parkTrees = greenCover >= PARK_TREE_MIN_COVER
@@ -572,7 +552,6 @@ export function buildIso3dPrompt({
       suffix,
       FULL_BLEED_CLAUSE,
       lifeClause.trim(),
-      infillHouses.trim(),
     ]
       .filter(Boolean)
       .join(" ");
@@ -642,7 +621,6 @@ export function buildIso3dPrompt({
       suffix,
       FULL_BLEED_CLAUSE,
       lifeClause.trim(),
-      infillHouses.trim(),
     ]
       .filter(Boolean)
       .join(" ");

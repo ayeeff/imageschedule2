@@ -69,6 +69,20 @@ import {
 } from "./lib/iso3d_deterministic.mjs";
 import { transferIso3dStyleRgb } from "./lib/iso3d_style_transfer.mjs";
 import {
+  ISO3D_PROXY_DEFAULTS,
+  detectIso3dFootprints,
+  routeIso3dProxy,
+  planIso3dProxyPolygons,
+  rasterizeIso3dProxyRgb,
+  rasterizeIso3dProxyMask,
+  verifyIso3dProxyRaster,
+  composeIso3dProxyInputRgb,
+  computeIso3dEdgeOverlap,
+  evaluateIso3dProxyPresence,
+  applyIso3dProxyFallback,
+  detectIso3dHeroStructures,
+} from "./lib/iso3d_proxy.mjs";
+import {
   stampInfillHouses,
   isInfillEligible,
   infillGroundColor,
@@ -127,6 +141,13 @@ const PRE_GRAIN = argv.includes("--pre-grain");
 const DETERMINISTIC_SPARSE = argv.includes("--deterministic-sparse");
 const DET_MAX_BUILT = parseFloat(arg("deterministic-max-built", String(ISO3D_DETERMINISTIC_DEFAULTS.maxBuilt)));
 if (!Number.isFinite(DET_MAX_BUILT) || DET_MAX_BUILT <= 0 || DET_MAX_BUILT > 1) { console.error("bad --deterministic-max-built: " + arg("deterministic-max-built", "")); process.exit(2); }
+const GEOMETRY_PROXY = argv.includes("--geometry-proxy");
+const PROXY_MASK_INPUT = argv.includes("--proxy-mask-input");
+if (PROXY_MASK_INPUT && !GEOMETRY_PROXY) { console.error("--proxy-mask-input requires --geometry-proxy"); process.exit(2); }
+const PROXY_MAX_BUILT = parseFloat(arg("proxy-max-built", String(ISO3D_PROXY_DEFAULTS.maxBuilt)));
+if (!Number.isFinite(PROXY_MAX_BUILT) || PROXY_MAX_BUILT <= 0 || PROXY_MAX_BUILT > 1) { console.error("bad --proxy-max-built: " + arg("proxy-max-built", "")); process.exit(2); }
+const PROXY_MIN_SIDE = parseInt(arg("proxy-min-side", String(ISO3D_PROXY_DEFAULTS.minSideOut)), 10);
+if (!Number.isFinite(PROXY_MIN_SIDE) || PROXY_MIN_SIDE < 4 || PROXY_MIN_SIDE > 256) { console.error("bad --proxy-min-side: " + arg("proxy-min-side", "")); process.exit(2); }
 const INFILL_TREES_MAX = parseInt(arg("infill-trees-max", String(ISO3D_INFILL_TREE_DEFAULTS.maxTrees)), 10);
 if (!Number.isFinite(INFILL_TREES_MAX) || INFILL_TREES_MAX < 1 || INFILL_TREES_MAX > 120) { console.error("bad --infill-trees-max: " + arg("infill-trees-max", "")); process.exit(2); }
 const SEED = parseInt(arg("seed", "42"), 10);
@@ -147,6 +168,7 @@ if (argv.includes("--help") || argv.includes("-h")) {
   console.log("       node scripts/iso3d_batch.mjs --retry-from <report.json> --out <dir> [--seed 43] [--water-composite] [--light-normalize] [--dry-run]");
   console.log("       node scripts/iso3d_batch.mjs --tiles ... --out <dir> --two-stage [--base-style isometric] [--deterministic-sparse --deterministic-max-built 0.30] [--model <cf-model-id>]");
   console.log("       --two-stage: one canonical FLUX call per tile (base style) and the other styles are derived by geometry-locked style transfer (lib/iso3d_style_transfer.mjs); low-coverage tiles bypass FLUX via --deterministic-sparse. --base-renders <dir> reuses saved base renders (0 paid calls) for the style stage.");
+  console.log("       --geometry-proxy [--proxy-mask-input] [--proxy-max-built 0.45] [--proxy-min-side 30]: sparse LAND/WATER_STYLE tiles route through a deterministic geometry-proxy pre-pass (lib/iso3d_proxy.mjs). Source footprints are dilated to --proxy-min-side and rasterized as beveled roof quads + shadows into <out>/proxy/z<z>/<x>_<y>/proxy_rgb.png with an aligned building_mask.png; input_image_0 becomes the clean proxy plate (proxy_input.png). --proxy-mask-input sends building_mask as input_image_1 instead of the swatch card. After diffusion, contour/edge overlap and per-box presence are measured, omitted footprint boxes are composited from the style proxy patch with LAB mean/std matching, and unprompted hero structures outside the footprint mask are reported.");
   console.log("       every produced render also writes a reference pair <out>/pairs/<style>/z<z>/<x>_<y>.png (ORIGINAL SAT | AI RENDER); --light-normalize adds <out>/pairs-light/.");
   process.exit(0);
 }
@@ -271,7 +293,7 @@ if (!DRY_RUN && !REUSE_BASE && !DETERMINISTIC_SPARSE && (!ACCOUNT_ID || !API_TOK
 
 fs.mkdirSync(OUT, { recursive: true });
 const REPORT = path.join(OUT, "report.json");
-let report = { startedAt: new Date().toISOString(), model: MODEL, inputSize: INPUT_SIZE, outSize: OUT_SIZE, guidance: GUIDANCE, seed: SEED, deterministic: DETERMINISTIC_SPARSE ? { enabled: true, maxBuilt: DET_MAX_BUILT } : null, twoStage: TWO_STAGE ? { enabled: true, baseStyle: BASE_STYLE, reuseBaseDir: REUSE_BASE || null } : null, infill: INFILL_HOUSES || INFILL_TREES ? { maxHouses: INFILL_HOUSES ? INFILL_MAX : 0, maxTrees: INFILL_TREES ? INFILL_TREES_MAX : 0 } : null, retryFrom: RETRY_FROM ? path.resolve(RETRY_FROM) : null, results: [] };
+let report = { startedAt: new Date().toISOString(), model: MODEL, inputSize: INPUT_SIZE, outSize: OUT_SIZE, guidance: GUIDANCE, seed: SEED, deterministic: DETERMINISTIC_SPARSE ? { enabled: true, maxBuilt: DET_MAX_BUILT } : null, twoStage: TWO_STAGE ? { enabled: true, baseStyle: BASE_STYLE, reuseBaseDir: REUSE_BASE || null } : null, proxy: GEOMETRY_PROXY ? { enabled: true, maxBuilt: PROXY_MAX_BUILT, minSideOut: PROXY_MIN_SIDE, maskInput: PROXY_MASK_INPUT, fallback: true } : null, infill: INFILL_HOUSES || INFILL_TREES ? { maxHouses: INFILL_HOUSES ? INFILL_MAX : 0, maxTrees: INFILL_TREES ? INFILL_TREES_MAX : 0 } : null, retryFrom: RETRY_FROM ? path.resolve(RETRY_FROM) : null, results: [] };
 if (fs.existsSync(REPORT)) {
   try {
     const prev = JSON.parse(fs.readFileSync(REPORT, "utf8"));
@@ -493,12 +515,107 @@ async function baseRgbEntry(tile) {
   return entry;
 }
 
+async function decodedRgb3Resized(buf, size) {
+  const { data, info } = await sharp(buf)
+    .resize(size, size, { fit: "fill", kernel: sharp.kernel.lanczos3 })
+    .removeAlpha()
+    .toColourspace("srgb")
+    .raw()
+    .toBuffer({ resolveWithObject: true });
+  return { data, width: info.width, height: info.height };
+}
+// Geometry-proxy pre-pass (--geometry-proxy): detect footprints, route sparse
+// tiles, plan gap-limited polygons and rasterize proxy_rgb / building_mask /
+// the clean conditioning plate. Cached per tile; zero paid calls.
+const proxyCache = new Map();
+async function proxyInfo(si, tile) {
+  if (!GEOMETRY_PROXY) return { active: false, route: { sparse: false, reason: "disabled" } };
+  if (proxyCache.has(tile.srcPath)) return proxyCache.get(tile.srcPath);
+  const detBuf = await sharp(si.srcBuf).resize(512, 512, { fit: "fill" }).removeAlpha().raw().toBuffer({ resolveWithObject: true });
+  const detRgb = { data: detBuf.data, width: detBuf.info.width, height: detBuf.info.height };
+  const detection = detectIso3dFootprints({ rgb: detRgb, builtMask: si.masks.builtMask, grid: GRID });
+  const route = routeIso3dProxy({
+    cls: si.cls,
+    builtFrac: si.a.structureFrac,
+    footprintStats: detection.stats,
+    options: { maxBuilt: PROXY_MAX_BUILT, minSideOut: PROXY_MIN_SIDE },
+  });
+  if (!route.sparse) {
+    const off = { active: false, route, detection: detection.stats, proxySize: INPUT_SIZE };
+    proxyCache.set(tile.srcPath, off);
+    return off;
+  }
+  const plan = planIso3dProxyPolygons({
+    footprints: detection.footprints,
+    sourceWidth: detRgb.width,
+    sourceHeight: detRgb.height,
+    size: INPUT_SIZE,
+    options: { minSideOut: PROXY_MIN_SIDE },
+  });
+  const proxyRgb = rasterizeIso3dProxyRgb({ polygons: plan.polygons, width: INPUT_SIZE, height: INPUT_SIZE });
+  const mask = rasterizeIso3dProxyMask({ polygons: plan.polygons, width: INPUT_SIZE, height: INPUT_SIZE });
+  const verify = verifyIso3dProxyRaster({ proxyRgb, polygons: plan.polygons, width: INPUT_SIZE, height: INPUT_SIZE });
+  const srcAtProxy = await decodedRgb3Resized(si.srcBuf, INPUT_SIZE);
+  const plate = composeIso3dProxyInputRgb({
+    sourceRgb: srcAtProxy,
+    footprints: detection.footprints,
+    proxyRgb,
+    proxyWidth: INPUT_SIZE,
+    proxyHeight: INPUT_SIZE,
+    sourceWidth: detRgb.width,
+    sourceHeight: detRgb.height,
+    groundLuma: detection.groundLuma,
+    options: { darkLuma: detection.threshold },
+  });
+  const rawAt = { raw: { width: INPUT_SIZE, height: INPUT_SIZE, channels: 3 } };
+  const proxyInputJpeg = await sharp(plate.data, rawAt).jpeg({ quality: 95, chromaSubsampling: "4:4:4" }).toBuffer();
+  const maskPngBuf = await sharp(mask.data, { raw: { width: INPUT_SIZE, height: INPUT_SIZE, channels: 1 } }).png().toBuffer();
+  const proxyPngBuf = await sharp(proxyRgb.data, rawAt).png().toBuffer();
+  const platePngBuf = await sharp(plate.data, rawAt).png().toBuffer();
+  const info = {
+    active: true,
+    route,
+    detection: detection.stats,
+    plan: plan.stats,
+    verify,
+    polygons: plan.polygons,
+    roadBlockMask: detection.roadBlockMask,
+    proxySize: INPUT_SIZE,
+    maskData: mask.data,
+    maskPngBuf,
+    proxyPngBuf,
+    platePngBuf,
+    proxyInputJpeg,
+    plateStats: plate.stats,
+    artifacts: null,
+  };
+  proxyCache.set(tile.srcPath, info);
+  return info;
+}
+function saveProxyArtifacts(px, tile) {
+  if (!px || !px.active) return null;
+  if (px.artifacts) return px.artifacts;
+  const dir = path.join(OUT, "proxy", "z" + tile.z, `${tile.x}_${tile.y}`);
+  fs.mkdirSync(dir, { recursive: true });
+  const proxyRgbPath = path.join(dir, "proxy_rgb.png");
+  const buildingMaskPath = path.join(dir, "building_mask.png");
+  const proxyInputPath = path.join(dir, "proxy_input.png");
+  fs.writeFileSync(proxyRgbPath, px.proxyPngBuf);
+  fs.writeFileSync(buildingMaskPath, px.maskPngBuf);
+  fs.writeFileSync(proxyInputPath, px.platePngBuf);
+  px.artifacts = { proxyRgb: proxyRgbPath, buildingMask: buildingMaskPath, proxyInput: proxyInputPath };
+  return px.artifacts;
+}
+
 let calls = 0;
 for (const task of tasks) {
   const { tile, style } = task;
   const si = await sourceInfo(tile);
   const detEligible = detEligibleFor(si);
   const isDerived = TWO_STAGE && style !== BASE_STYLE && !detEligible;
+  const px = GEOMETRY_PROXY && !detEligible
+    ? await proxyInfo(si, tile)
+    : { active: false, route: { sparse: false, reason: "disabled-or-deterministic" } };
   let infill, treeInfill, preGrain, finalInputJpeg;
   if (isDerived) {
     // Derived styles inherit the canonical base geometry: no model call, no
@@ -507,6 +624,14 @@ for (const task of tasks) {
     treeInfill = { ...blankTreeInfill(si, style), derived: true, inheritedFrom: BASE_STYLE };
     preGrain = { applied: false, pixels: 0, fracGrained: 0, meanAbsDelta: 0 };
     finalInputJpeg = si.inputJpeg;
+  } else if (px.active) {
+    // Geometry-proxy rows condition on the proxy plate, so the heuristic
+    // infill stamps / pre-grain texture are skipped; the proxy roofs carry the
+    // geometry anchor instead.
+    infill = { ...blankHouseInfill(si, style), proxy: true };
+    treeInfill = { ...blankTreeInfill(si, style), proxy: true };
+    preGrain = { applied: false, pixels: 0, fracGrained: 0, meanAbsDelta: 0, proxy: true };
+    finalInputJpeg = px.proxyInputJpeg;
   } else {
     const inf = await infillInput(si, tile, style);
     infill = inf.infill;
@@ -526,16 +651,25 @@ for (const task of tasks) {
     bridgesLabel: "no",
     spatialAnchor: si.sparseAnchor,
     retryLock: !!RETRY_FROM,
+    proxyGeometry: px.active,
+    proxyMaskInput: px.active && PROXY_MASK_INPUT && !isDerived,
     strict: true,
   });
+  const proxyClause = px.active
+    ? " The input image is a flat geometry proxy plate: extrude every beveled roof quad shown at its exact position with the same roof count, and do not add or move buildings."
+    : "";
+  const promptText = built.prompt + proxyClause;
   const refKind = classRefSuffix(si.cls);
   const swatchVariant = si.sparseBuilt ? "sparse" : null;
-  const refChoice = {
-    refName: iso3dSwatchName(style, refKind, swatchVariant),
-    refKind,
-    refVariant: swatchVariant,
-    refPath: "swatch://" + style + "/" + refKind + (swatchVariant ? "_" + swatchVariant : ""),
-  };
+  const proxyMaskRef = px.active && PROXY_MASK_INPUT && !isDerived;
+  const refChoice = proxyMaskRef
+    ? { refName: "building_mask.png", refKind: "mask", refVariant: "proxy", refPath: "proxy://building_mask" }
+    : {
+        refName: iso3dSwatchName(style, refKind, swatchVariant),
+        refKind,
+        refVariant: swatchVariant,
+        refPath: "swatch://" + style + "/" + refKind + (swatchVariant ? "_" + swatchVariant : ""),
+      };
   const baseRec = {
     tile: tile.label, z: tile.z, x: tile.x, y: tile.y, srcPath: tile.srcPath, style, guidance: GUIDANCE, seed: SEED,
     promptClass: si.cls, routedClass: si.routedClass, forcedClass: tile.forcedClass,
@@ -552,10 +686,23 @@ for (const task of tasks) {
     treeInfill,
     preGrain,
     deterministicEligible: DETERMINISTIC_SPARSE ? detEligible : null,
-    prompt: built.prompt,
+    ...(GEOMETRY_PROXY ? {
+      proxy: {
+        active: px.active,
+        route: px.route,
+        ...(px.active ? {
+          detection: px.detection,
+          plan: px.plan,
+          verify: px.verify,
+          plate: px.plateStats,
+          inputMode: PROXY_MASK_INPUT ? "proxy_rgb+building_mask" : "proxy_rgb+swatch",
+        } : {}),
+      },
+    } : {}),
+    prompt: promptText,
   };
   if (DRY_RUN) {
-    console.log(`[dry] ${tile.label} ${style} class=${si.cls}${tile.forcedClass ? '(forced)' : ''} ref=${refChoice.refName} built=${built.hasBuilt} waterTruth=${si.waterTruth.toFixed(3)} forest=${si.a.forestFrac.toFixed(3)} struct=${si.a.structureFrac.toFixed(3)} infill=${infill.applied ? infill.houses + "houses" : "off"} trees=${treeInfill.applied ? treeInfill.trees + "trees" : "off"} sparse=${si.sparseBuilt ? 1 : 0} grain=${preGrain.applied ? preGrain.pixels : 0} det=${detEligible ? 1 : 0} retryLock=${RETRY_FROM ? 1 : 0} derived=${isDerived ? 1 : 0}`);
+    console.log(`[dry] ${tile.label} ${style} class=${si.cls}${tile.forcedClass ? '(forced)' : ''} ref=${refChoice.refName} built=${built.hasBuilt} waterTruth=${si.waterTruth.toFixed(3)} forest=${si.a.forestFrac.toFixed(3)} struct=${si.a.structureFrac.toFixed(3)} infill=${infill.applied ? infill.houses + "houses" : "off"} trees=${treeInfill.applied ? treeInfill.trees + "trees" : "off"} sparse=${si.sparseBuilt ? 1 : 0} grain=${preGrain.applied ? preGrain.pixels : 0} det=${detEligible ? 1 : 0} retryLock=${RETRY_FROM ? 1 : 0} derived=${isDerived ? 1 : 0} proxy=${px.active ? 1 : 0}`);
     report.results.push({ ...baseRec, dryRun: true, ...(isDerived ? { derivedFrom: BASE_STYLE } : {}) });
     continue;
   }
@@ -608,22 +755,59 @@ for (const task of tasks) {
       outBuf = entry.rawBuf;
       baseReused = true;
     } else {
-      const ref = await swatchBuf(style, refKind, swatchVariant);
+      const ref = proxyMaskRef
+        ? { buf: px.maskPngBuf, name: tile.label.replace(/\//g, "-") + "-building-mask.png" }
+        : await swatchBuf(style, refKind, swatchVariant);
+      if (px.active) saveProxyArtifacts(px, tile);
       outBuf = await callFlux({
-        prompt: built.prompt,
+        prompt: promptText,
         inputBuf: finalInputJpeg,
-        inputName: tile.label.replace(/\//g, "-") + "-iso3d.jpg",
+        inputName: tile.label.replace(/\//g, "-") + (px.active ? "-proxy.jpg" : "-iso3d.jpg"),
         refBuf: ref.buf,
         refName: ref.name,
         guidance: GUIDANCE,
         seed: SEED,
       });
       calls++;
-      if (TWO_STAGE && style === BASE_STYLE) {
-        // Cache the canonical base render (pre water composite, so each derived
-        // style applies its own water pass) for the following derived styles.
-        baseRenderCache.set(tile.srcPath, { rawBuf: outBuf, rgb: await decodedRgb3(outBuf) });
+    }
+    // Geometry-proxy QA fallback: measure contour/edge overlap and per-box
+    // presence against building_mask; composite omitted proxy patches with LAB
+    // mean/std matching; report unprompted hero structures outside the mask.
+    let proxyQa = null;
+    if (px.active) {
+      saveProxyArtifacts(px, tile);
+      const renderRgb = await decodedRgb3(outBuf);
+      const proxyW = px.proxySize;
+      const edgeOverlap = computeIso3dEdgeOverlap({ renderRgb, mask: px.maskData, maskWidth: proxyW, maskHeight: proxyW });
+      const presence = evaluateIso3dProxyPresence({ renderRgb, polygons: px.polygons, proxyWidth: proxyW, proxyHeight: proxyW, style });
+      const fb = applyIso3dProxyFallback({
+        renderRgb, polygons: px.polygons, proxyWidth: proxyW, proxyHeight: proxyW,
+        presence, style, anchorRgb: renderRgb,
+      });
+      let afterRgb = renderRgb;
+      if (fb.applied) {
+        outBuf = await sharp(fb.data, { raw: { width: fb.width, height: fb.height, channels: 3 } }).png().toBuffer();
+        afterRgb = { data: fb.data, width: fb.width, height: fb.height };
       }
+      const presenceAfter = fb.applied
+        ? evaluateIso3dProxyPresence({ renderRgb: afterRgb, polygons: px.polygons, proxyWidth: proxyW, proxyHeight: proxyW, style })
+        : presence;
+      const edgeOverlapAfter = fb.applied
+        ? computeIso3dEdgeOverlap({ renderRgb: afterRgb, mask: px.maskData, maskWidth: proxyW, maskHeight: proxyW })
+        : edgeOverlap;
+      const hero = detectIso3dHeroStructures({ renderRgb: afterRgb, polygons: px.polygons, proxyWidth: proxyW, proxyHeight: proxyW, style, roadBlockMask: px.roadBlockMask });
+      proxyQa = {
+        presence: { total: presence.total, present: presence.presentCount, omitted: presence.omittedCount, footprintRecall: presence.footprintRecall },
+        edgeOverlap,
+        fallback: fb.stats,
+        after: { footprintRecall: presenceAfter.footprintRecall, omitted: presenceAfter.omittedCount, edgeOverlap: edgeOverlapAfter },
+        hero: { ok: hero.ok, components: hero.heroComponents, blocks: hero.heroBlocks, outsideStructureBlocks: hero.outsideStructureBlocks, ignoredRoadBlocks: hero.ignoredRoadBlocks, boxes: hero.boxes },
+      };
+    }
+    if (TWO_STAGE && style === BASE_STYLE && !detEligible && !baseReused && !baseRenderCache.has(tile.srcPath)) {
+      // Cache the canonical base render (post proxy fallback, pre water
+      // composite) for the following derived styles.
+      baseRenderCache.set(tile.srcPath, { rawBuf: outBuf, rgb: await decodedRgb3(outBuf) });
     }
     let finalBuf = outBuf;
     let waterComposite = null;
@@ -706,6 +890,7 @@ for (const task of tasks) {
       cellId: tile.label + "|" + style,
       pairPath,
       waterComposite,
+      ...(px.active ? { proxyQa, ...(px.artifacts ? { proxyArtifacts: px.artifacts } : {}) } : {}),
       gate,
       ...(LIGHT_NORMALIZE ? { lightNormalize, lightPath, lightPairPath } : {}),
       ms: Date.now() - t0,

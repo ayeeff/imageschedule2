@@ -15,8 +15,6 @@ import {
   SPARSE_TREE_CANOPY_CLAUSE,
   SPARSE_GROUND_LOCKS,
   sparseGroundLockClause,
-  INFILL_HOUSES_REQUIRED,
-  infillHousesClause,
   PRESERVE_ONLY_CLAUSE,
   DRY_LAND_CLAUSE,
   BUILT_OBJECT_WORDS,
@@ -89,6 +87,24 @@ import {
   ISO3D_STYLE_TRANSFER_DEFAULTS,
   transferIso3dStyleRgb,
 } from "./lib/iso3d_style_transfer.mjs";
+import {
+  ISO3D_PROXY_DEFAULTS,
+  PROXY_NEUTRAL_PALETTE,
+  proxyPaletteForStyle,
+  detectIso3dFootprints,
+  routeIso3dProxy,
+  planIso3dProxyPolygons,
+  rasterizeIso3dProxyRgb,
+  rasterizeIso3dProxyMask,
+  verifyIso3dProxyRaster,
+  composeIso3dProxyInputRgb,
+  rgbToLab,
+  labToRgb,
+  computeIso3dEdgeOverlap,
+  evaluateIso3dProxyPresence,
+  applyIso3dProxyFallback,
+  detectIso3dHeroStructures,
+} from "./lib/iso3d_proxy.mjs";
 import { pixelIsForest } from "./lib/post_render.mjs";
 import {
   ISO3D_GATE_LIMITS,
@@ -190,7 +206,7 @@ const cybCoast = buildIso3dPrompt({ style: "cyberpunk", promptClass: "WATER_STYL
 check("cyberpunk daylight: coastal infill prompt audits ok with bright wording", cybCoast.ok === true && cybCoast.prompt.includes("bright overcast-daylight Cyberpunk") && cybCoast.prompt.includes("calm steel-teal open water (#1c9aa6)"), cybCoast.audit.failures.join(","));
 const cybWater = buildIso3dPrompt({ style: "cyberpunk", promptClass: "WATER_ONLY", waterFrac: 0.8 });
 check("cyberpunk daylight: heavy-water prompt keeps bright token and audits ok", cybWater.ok === true && cybWater.prompt.includes("bright overcast-daylight Cyberpunk"), cybWater.audit.failures.join(","));
-check("cyberpunk daylight: prompts demand cool-gray ground across the frame with no beige/tan terrain", cybLand.prompt.includes("medium cool-gray ground across the whole frame with no beige or tan terrain") && cybLand.prompt.includes("over medium cool-gray open ground matching the restyled upper districts (no beige or tan terrain)") && cybCoast.prompt.includes("Restyle all open ground in the bottom-right quadrant to the same medium cool slate-gray ground as the restyled upper districts"), cybCoast.audit.failures.join(","));
+check("cyberpunk daylight: prompts demand cool-gray ground across the frame with no beige/tan terrain and no bottom-right infill override", cybLand.prompt.includes("medium cool-gray ground across the whole frame with no beige or tan terrain") && cybLand.prompt.includes("over medium cool-gray open ground matching the restyled upper districts (no beige or tan terrain)") && !cybCoast.prompt.includes("bottom-right quadrant"), cybCoast.audit.failures.join(","));
 
 // ---------------------------------------------------------------------------
 // Routing ladder
@@ -1150,23 +1166,22 @@ for (const style of ISO3D_STYLES) {
 }
 
 // ---------------------------------------------------------------------------
-// Explicit inventory-infill clause for mid-density built prompts
+// Bottom-right inventory-infill clause removed (hero-structure prompt bias)
 // ---------------------------------------------------------------------------
 for (const style of ISO3D_STYLES) {
   const midW = buildIso3dPrompt({ style, promptClass: "WATER_STYLE", waterFrac: 0.2375, forestFrac: 0.2475, builtFrac: 0.4297 });
-  check(`infill houses WATER_STYLE ${style}: audited ok`, midW.ok === true, midW.audit.failures.join(","));
-  check(`infill houses WATER_STYLE ${style}: carries explicit bottom-right infill clause`, midW.prompt.includes("Edit this isometric 3D GIS map render.") && INFILL_HOUSES_REQUIRED.test(midW.prompt) && midW.prompt.includes("do not overlap water or green areas") && midW.prompt.trimEnd().endsWith("do not overlap water or green areas."), "missing infill clause");
+  check(`mid-density WATER_STYLE ${style}: audited ok without bottom-right infill clause`, midW.ok === true && !midW.prompt.includes("bottom-right quadrant") && !midW.prompt.includes("populate the empty interstitial ground lots") && !midW.prompt.includes("gable-roofed houses"), midW.audit.failures.join(","));
   const midL = buildIso3dPrompt({ style, promptClass: "LAND", waterFrac: 0, forestFrac: 0, builtFrac: 0.43 });
-  check(`infill houses LAND ${style}: dry wording avoids water words and audits ok`, midL.ok === true && INFILL_HOUSES_REQUIRED.test(midL.prompt) && midL.prompt.includes("do not overlap green areas.") && !midL.prompt.includes("Keep the water") && !WATER_WORDS.test(midL.prompt.replace(DRY_LAND_CLAUSE, " ")), midL.audit.failures.join(","));
+  check(`mid-density LAND ${style}: dry wording avoids water words, no bottom-right infill clause, audits ok`, midL.ok === true && !midL.prompt.includes("bottom-right quadrant") && !midL.prompt.includes("gable-roofed houses") && !midL.prompt.includes("Keep the water") && !WATER_WORDS.test(midL.prompt.replace(DRY_LAND_CLAUSE, " ")), midL.audit.failures.join(","));
   const sparse = buildIso3dPrompt({ style, promptClass: "LAND", waterFrac: 0, forestFrac: 0, builtFrac: 0.1 });
-  check(`infill houses sparse ${style}: clause omitted`, sparse.ok === true && !INFILL_HOUSES_REQUIRED.test(sparse.prompt) && !sparse.prompt.includes("bottom-right quadrant"), sparse.audit.failures.join(","));
+  check(`sparse ${style}: prompt has no bottom-right infill clause`, sparse.ok === true && !sparse.prompt.includes("bottom-right quadrant"), sparse.audit.failures.join(","));
   const dense = buildIso3dPrompt({ style, promptClass: "LAND", waterFrac: 0, forestFrac: 0, builtFrac: 0.8 });
-  check(`infill houses dense ${style}: clause omitted`, dense.ok === true && !INFILL_HOUSES_REQUIRED.test(dense.prompt) && !dense.prompt.includes("bottom-right quadrant"), dense.audit.failures.join(","));
+  check(`dense ${style}: prompt has no bottom-right infill clause`, dense.ok === true && !dense.prompt.includes("bottom-right quadrant"), dense.audit.failures.join(","));
 }
-check("infill houses: WATER_STYLE clause names water, LAND clause omits it", /\bwater\b/i.test(infillHousesClause("WATER_STYLE")) && !/\bwater\b/i.test(infillHousesClause("LAND")));
-check("infill houses: clause specifies crisp gable-roof/wall geometry, top-edge detail anchor and road-aligned rows", ["sharp-edged rectangular gable-roofed houses", "sharply pitched eaves", "distinct sunlit roof planes", "sunlit and shaded side wall planes", "small recessed window dots", "straight dark outlines", "very top edge of the tile", "never simplified cream blobs", "parallel to the adjacent gray road", "neat suburban rows", "short driveways"].every((s) => infillHousesClause("LAND").includes(s) && infillHousesClause("WATER_STYLE").includes(s)));
-check("infill houses: clause no longer anchors raw beige/cream base-map colours", !infillHousesClause("LAND").includes("empty beige ground spaces") && !infillHousesClause("LAND").includes("cream-colored building blocks") && INFILL_HOUSES_REQUIRED.test(infillHousesClause("LAND")) && infillHousesClause("LAND").includes("empty interstitial ground lots"));
-check("infill houses: cyberpunk clause overrides lower ground albedo", infillHousesClause("WATER_STYLE", "cyberpunk").includes("medium cool slate-gray ground") && infillHousesClause("LAND", "cyberpunk").includes("no beige, tan, cream, or warm yellow ground") && !infillHousesClause("LAND", "studioghibli").includes("slate-gray"));
+check("inventory infill clause removed from all five styles (no bottom-right house population prompt)", ISO3D_STYLES.every((style) => {
+  const p = buildIso3dPrompt({ style, promptClass: "LAND", waterFrac: 0, forestFrac: 0, builtFrac: 0.5 });
+  return p.ok === true && !/populate the empty interstitial ground lots/i.test(p.prompt) && !/gable-roofed houses/i.test(p.prompt);
+}));
 check("infill houses: style ground override only for cyberpunk", infillGroundColor("cyberpunk") && infillGroundColor("cyberpunk").join(",") === "154,163,174" && infillGroundColor("studioghibli") === null && infillGroundColor("unknown") === null);
 check("infill houses: style roof palettes cover all 5 styles", ISO3D_STYLES.every((s) => Array.isArray(infillRoofPalette(s)) && infillRoofPalette(s).length >= 4) && infillRoofPalette("unknown") === null);
 check("infill houses: style wall palettes cover all 5 styles", ISO3D_STYLES.every((s) => Array.isArray(infillWallPalette(s)) && infillWallPalette(s).length >= 4 && infillWallPalette(s).every((c) => c.length === 3 && c.every((v) => v >= 0 && v <= 255))) && infillWallPalette("unknown") === null);
@@ -1440,6 +1455,74 @@ check("style transfer: structure/green/water block masks locked across styles", 
 const stConsistency = evaluateIso3dConsistency({ tile: "t-style-transfer", renders: stRenders });
 check("style transfer: five styles pass consistency gate with IoU 1", stConsistency.ok === true && stConsistency.metrics.structureIoU === 1 && stConsistency.metrics.greenIoU === 1, stConsistency.failures.join(","));
 check("style transfer: zero structure spread across derived styles", stConsistency.metrics.structureSpread === 0 && stConsistency.metrics.greenSpread === 0, JSON.stringify(stConsistency.metrics));
+// ---------------------------------------------------------------------------
+// Geometry-proxy pre-pass (footprint router, proxy raster, QA fallback)
+// ---------------------------------------------------------------------------
+check("proxy: defaults exported with sparse router and min pixel floor", ISO3D_PROXY_DEFAULTS.maxBuilt > 0.08 && ISO3D_PROXY_DEFAULTS.maxBuilt <= 0.5 && ISO3D_PROXY_DEFAULTS.minSideOut >= 16 && ISO3D_PROXY_DEFAULTS.boxGap >= 1 && PROXY_NEUTRAL_PALETTE.ink.every((v) => v > 8));
+const prSource = makeRgb(BEIGE);
+const prFoot = [[20, 20, 4, 4], [60, 30, 4, 4], [100, 50, 3, 3], [150, 70, 5, 4], [40, 120, 4, 4], [90, 150, 3, 3]];
+for (const [fx, fy, fw, fh] of prFoot) paintRect(prSource, fx, fy, fx + fw, fy + fh, [25, 25, 25]);
+// gray road line: luma ~92 > building threshold 64, so it is not a footprint
+paintRect(prSource, 0, 200, 256, 204, [95, 92, 86]);
+const prDet = detectIso3dFootprints({ rgb: prSource, builtMask: null, grid: G });
+check("proxy: detector finds only dark building cores, not gray roads", prDet.footprints.length === prFoot.length && prDet.stats.groundLuma === 194 && prDet.threshold === 64 && prDet.darkMask[(201 * 256) + 10] === 0, JSON.stringify(prDet.stats));
+check("proxy: router routes sparse sub-threshold LAND and rejects dense/FOREST", routeIso3dProxy({ cls: "LAND", builtFrac: 0.2, footprintStats: prDet.stats }).sparse === true && routeIso3dProxy({ cls: "LAND", builtFrac: 0.8, footprintStats: prDet.stats }).reason === "dense-built" && routeIso3dProxy({ cls: "FOREST", builtFrac: 0.2, footprintStats: prDet.stats }).sparse === false && routeIso3dProxy({ cls: "LAND", builtFrac: 0.2, footprintStats: { footprints: 2, smallShare: 1 } }).reason === "few-footprints");
+const prPlan = planIso3dProxyPolygons({ footprints: prDet.footprints, sourceWidth: 256, sourceHeight: 256, size: 256, options: { minSideOut: 16 } });
+check("proxy: plan makes one integer polygon per footprint with min pixel floor", prPlan.polygons.length === prFoot.length && prPlan.stats.remainingOverlaps === 0 && prPlan.polygons.every((p) => Number.isInteger(p.x0) && Number.isInteger(p.y0) && Number.isInteger(p.bodyW) && Number.isInteger(p.bodyH) && p.bodyW >= 16 && p.bodyH >= 16 && p.sh >= 1 && p.sh < Math.min(p.bodyW, p.bodyH)), JSON.stringify(prPlan.stats));
+const prProxy = rasterizeIso3dProxyRgb({ polygons: prPlan.polygons, width: 256, height: 256 });
+const prMask = rasterizeIso3dProxyMask({ polygons: prPlan.polygons, width: 256, height: 256 });
+const prVerify = verifyIso3dProxyRaster({ proxyRgb: prProxy, polygons: prPlan.polygons, width: 256, height: 256 });
+check("proxy: every source footprint maps to a distinct non-black polygon with zero merged neighbours", prVerify.ok === true && prVerify.componentCount === prFoot.length && prVerify.distinctComponents === prFoot.length && prVerify.mergedNeighbors === 0 && prVerify.extraComponents === 0 && prVerify.unmappedFootprints === 0, JSON.stringify(prVerify));
+check("proxy: background is pure black and polygons are non-black", prProxy.data[(250 * 256 + 250) * 3] === 0 && prProxy.data[(250 * 256 + 250) * 3 + 1] === 0 && prProxy.data[(250 * 256 + 250) * 3 + 2] === 0 && prProxy.stats.nonBlackPx > 0);
+let prMaskCount = 0;
+for (let i = 0; i < prMask.data.length; i++) if (prMask.data[i] === 255) prMaskCount++;
+const prBodyArea = prPlan.polygons.reduce((s, p) => s + p.bodyW * p.bodyH, 0);
+check("proxy: building_mask channel covers exactly the polygon bodies", prMaskCount === prBodyArea && prMask.width === 256 && prMask.height === 256, prMaskCount + " vs " + prBodyArea);
+const prPlate = composeIso3dProxyInputRgb({ sourceRgb: prSource, footprints: prDet.footprints, proxyRgb: prProxy, proxyWidth: 256, proxyHeight: 256, sourceWidth: 256, sourceHeight: 256, groundLuma: prDet.groundLuma, options: { darkLuma: prDet.threshold } });
+const prPoly0 = prPlan.polygons[0];
+const prPlatePx = ((prPoly0.y0 + 4) * 256 + (prPoly0.x0 + 4)) * 3;
+check("proxy: conditioning plate stamps proxy roofs and leaves far ground unchanged", prPlate.stats.stampedPx === prProxy.stats.nonBlackPx && prPlate.stats.erasedPx >= 0 && prPlate.data[prPlatePx] === prProxy.data[prPlatePx] && prPlate.data[(240 * 256 + 240) * 3] === BEIGE[0], JSON.stringify(prPlate.stats));
+// close-neighbour footprints stay distinct (gap-limited floor)
+const prClose = makeRgb(BEIGE);
+paintRect(prClose, 100, 100, 104, 104, [25, 25, 25]);
+paintRect(prClose, 116, 100, 120, 104, [25, 25, 25]);
+const prCloseDet = detectIso3dFootprints({ rgb: prClose, builtMask: null, grid: G });
+const prClosePlan = planIso3dProxyPolygons({ footprints: prCloseDet.footprints, sourceWidth: 256, sourceHeight: 256, size: 256, options: { minSideOut: 20 } });
+const prCloseProxy = rasterizeIso3dProxyRgb({ polygons: prClosePlan.polygons, width: 256, height: 256 });
+const prCloseVerify = verifyIso3dProxyRaster({ proxyRgb: prCloseProxy, polygons: prClosePlan.polygons, width: 256, height: 256 });
+check("proxy: gap-limited floor keeps close neighbours as distinct polygons", prCloseDet.footprints.length === 2 && prCloseVerify.ok === true && prCloseVerify.mergedNeighbors === 0 && prCloseVerify.componentCount === 2, JSON.stringify({ plan: prClosePlan.stats, verify: prCloseVerify }));
+// QA presence + fallback on a flat render
+const prFlat = makeRgb(BEIGE);
+const prPresence0 = evaluateIso3dProxyPresence({ renderRgb: prFlat, polygons: prPlan.polygons, proxyWidth: 256, proxyHeight: 256, style: "isometric" });
+check("proxy: flat render reports all footprint boxes omitted", prPresence0.total === prFoot.length && prPresence0.presentCount === 0 && prPresence0.omittedCount === prFoot.length && prPresence0.footprintRecall === 0, JSON.stringify(prPresence0));
+const prEdge0 = computeIso3dEdgeOverlap({ renderRgb: prFlat, mask: prMask.data, maskWidth: 256, maskHeight: 256 });
+check("proxy: flat render has zero contour/edge overlap", prEdge0.recall === 0 && prEdge0.contourPixels > 0);
+const prFb = applyIso3dProxyFallback({ renderRgb: prFlat, polygons: prPlan.polygons, proxyWidth: 256, proxyHeight: 256, presence: prPresence0, style: "isometric", anchorRgb: prFlat });
+const prFbRgb = { data: Buffer.from(prFb.data), width: 256, height: 256 };
+const prPresence1 = evaluateIso3dProxyPresence({ renderRgb: prFbRgb, polygons: prPlan.polygons, proxyWidth: 256, proxyHeight: 256, style: "isometric" });
+const prEdge1 = computeIso3dEdgeOverlap({ renderRgb: prFbRgb, mask: prMask.data, maskWidth: 256, maskHeight: 256 });
+check("proxy: fallback composites every omitted box with LAB mean/std matching", prFb.applied === true && prFb.stats.boxesFixed === prFoot.length && prFb.stats.labMatchedPixels > 0 && prFb.stats.labAnchorPixels > 0 && Array.isArray(prFb.stats.labAnchorMean), JSON.stringify(prFb.stats));
+check("proxy: fallback restores footprint recall and edge overlap", prPresence1.footprintRecall === 1 && prPresence1.omittedCount === 0 && prEdge1.recall > 0.5, JSON.stringify({ recall: prPresence1.footprintRecall, edge: prEdge1.recall }));
+const prPresenceOk = evaluateIso3dProxyPresence({ renderRgb: prFbRgb, polygons: prPlan.polygons, proxyWidth: 256, proxyHeight: 256, style: "isometric" });
+const prFb2 = applyIso3dProxyFallback({ renderRgb: prFbRgb, polygons: prPlan.polygons, proxyWidth: 256, proxyHeight: 266, presence: prPresenceOk, style: "isometric" });
+check("proxy: fallback is a no-op once every box is present", prPresenceOk.footprintRecall === 1 && prFb2.applied === false && prFb2.stats.boxesFixed === 0);
+check("proxy: LAB conversion round-trips within 2 units", [rgbToLab(201, 194, 178), rgbToLab(70, 84, 104), rgbToLab(36, 44, 48)].every((lab) => { const rgb = labToRgb(lab[0], lab[1], lab[2]); const back = rgbToLab(rgb[0], rgb[1], rgb[2]); return Math.abs(back[0] - lab[0]) <= 2 && Math.abs(back[1] - lab[1]) <= 3 && Math.abs(back[2] - lab[2]) <= 3; }));
+check("proxy: per-style palette exists for all five styles", ISO3D_STYLES.every((style) => { const pal = proxyPaletteForStyle(style); return pal && pal.ink && pal.ink.every((v) => v > 8) && pal.shadow && pal.roof && pal.roofLight && pal.roofDark; }));
+// hero structures: off-mask checker blocks detected unless marked as source road blocks
+const prHeroRender = makeRgb(BEIGE);
+paintChecker(prHeroRender, 12, 12, 14, 14);
+const prHero = detectIso3dHeroStructures({ renderRgb: prHeroRender, polygons: prPlan.polygons, proxyWidth: 256, proxyHeight: 256, style: "isometric" });
+const prRoadMask = { grid: G, data: new Uint8Array(G * G) };
+for (let by = 12; by < 15; by++) for (let bx = 12; bx < 15; bx++) prRoadMask.data[by * G + bx] = 255;
+const prHeroRoad = detectIso3dHeroStructures({ renderRgb: prHeroRender, polygons: prPlan.polygons, proxyWidth: 256, proxyHeight: 256, style: "isometric", roadBlockMask: prRoadMask });
+check("proxy: hero detector flags off-mask structure clusters", prHero.ok === false && prHero.heroComponents >= 1 && prHero.heroBlocks >= ISO3D_PROXY_DEFAULTS.heroMinBlocks, JSON.stringify(prHero));
+check("proxy: source road blocks are ignored by the hero detector", prHeroRoad.ok === true && prHeroRoad.ignoredRoadBlocks >= 1, JSON.stringify(prHeroRoad));
+// proxy prompt: two aligned inputs description, no bottom-right infill / life clauses
+const prPromptMask = buildIso3dPrompt({ style: "isometric", promptClass: "LAND", builtFrac: 0.332, waterFrac: 0, proxyGeometry: true, proxyMaskInput: true, strict: true });
+const prPromptSwatch = buildIso3dPrompt({ style: "isometric", promptClass: "LAND", builtFrac: 0.332, waterFrac: 0, proxyGeometry: true, proxyMaskInput: false, strict: true });
+check("proxy prompt: mask input describes the aligned building footprint mask", prPromptMask.ok === true && prPromptMask.prompt.includes("aligned building footprint mask") && !prPromptMask.prompt.includes("palette and linework swatch card in input_image_1"), prPromptMask.audit.failures.join(","));
+check("proxy prompt: swatch input keeps the swatch card wording", prPromptSwatch.ok === true && prPromptSwatch.prompt.includes("palette and linework swatch card in input_image_1"), prPromptSwatch.audit.failures.join(","));
+check("proxy prompt: suppresses bottom-right infill and life-detail clauses", !prPromptMask.prompt.includes("bottom-right quadrant") && !prPromptMask.prompt.includes("Populate the gray roads with") && !prPromptSwatch.prompt.includes("bottom-right quadrant") && !prPromptSwatch.prompt.includes("Populate the gray roads with"));
 console.log(fails.length
   ? `iso3d-smoke: ${pass} passed, ${fails.length} failed\n  ${fails.join("\n  ")}`
   : `iso3d-smoke: ${pass} passed, 0 failed`);
