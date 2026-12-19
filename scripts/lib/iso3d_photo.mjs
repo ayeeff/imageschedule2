@@ -67,6 +67,14 @@ export const ISO3D_PHOTO_DEFAULTS = Object.freeze({
   hillshadeScale: 3.2,
   sunAzimuthDeg: 315,
   waterProtect: true,
+  // --- shared proxy-plate vegetation hint (muted olive-green anchor) ---
+  vegetationHint: false,
+  vegetationHintStrength: 0.42,
+  vegetationHintDensity: 0.48,
+  vegetationHintCellFrac: 1 / 26,
+  vegetationHintBandFrac: 0.04,
+  vegetationHintColor: [106, 132, 86],
+  vegetationHintCoreColor: [82, 106, 66],
   // --- feature-mask derivation when no proxy mask is supplied ---
   darkRatio: 0.33,
   darkLumaMin: 40,
@@ -228,6 +236,134 @@ export function deriveIso3dPhotoFeatureMask({
 }
 
 /**
+ * Low-contrast vegetation hint for the proxy conditioning plate: scatters
+ * subtle muted olive-green ground patches and tree dots only on non-building,
+ * non-road, non-water margins near footprints and roads, so every style
+ * workflow shares the same botanical anchor instead of leaving foliage to
+ * style priors. Pure RGB math, deterministic per seed.
+ * Returns { data, width, height, stats }.
+ */
+export function injectIso3dVegetationHintRgb({
+  rgb,
+  featureMask = null,
+  seed = ISO3D_PHOTO_DEFAULTS.seed,
+  options = {},
+} = {}) {
+  if (!rgb || !rgb.data) throw new Error("iso3d-photo: rgb required for vegetation hint");
+  const O = { ...ISO3D_PHOTO_DEFAULTS, ...options };
+  const { data, width: w, height: h } = rgb;
+  const n = w * h;
+  if (data.length < n * 3) throw new Error("iso3d-photo: rgb data too short");
+  const out = Uint8Array.from(data.subarray(0, n * 3));
+  if (!featureMask || featureMask.length < n) {
+    return { data: Buffer.from(out.buffer, out.byteOffset, out.byteLength), width: w, height: h, stats: { applied: false, reason: "no-feature-mask" } };
+  }
+  const scale = w / 1024;
+  const lum = new Float32Array(n);
+  const blocked = new Uint8Array(n);
+  const boundary = new Float32Array(n);
+  for (let p = 0; p < n; p++) {
+    const i = p * 3;
+    const r = data[i], g = data[i + 1], b = data[i + 2];
+    const l = 0.299 * r + 0.587 * g + 0.114 * b;
+    lum[p] = l;
+    const feat = featureMask[p] > 127;
+    const waterPx = pixelIsIso3dWater(r, g, b);
+    const alreadyGreen = g >= r + 5 && g >= b + 10;
+    if (feat || waterPx || alreadyGreen || l < 110) blocked[p] = 1;
+    if (feat) boundary[p] = 1;
+  }
+  // Neutral grey road bands also anchor the clusters (margins along roads).
+  for (let p = 0; p < n; p++) {
+    if (boundary[p] > 0 || blocked[p]) continue;
+    const i = p * 3;
+    const r = data[i], g = data[i + 1], b = data[i + 2];
+    const sat = Math.max(r, g, b) - Math.min(r, g, b);
+    if (sat <= 24 && lum[p] >= 55 && lum[p] <= 170) boundary[p] = 1;
+  }
+  const bandPx = Math.max(3, Math.round(O.vegetationHintBandFrac * w));
+  const prox = boxBlurFloat(boundary, w, h, bandPx);
+  const cell = Math.max(6, Math.round(w * O.vegetationHintCellFrac));
+  const cols = Math.ceil(w / cell), rows = Math.ceil(h / cell);
+  const maxMix = clamp(Number(O.vegetationHintStrength) || 0, 0, 0.8);
+  const density = clamp(Number(O.vegetationHintDensity) || 0, 0, 1);
+  const col = O.vegetationHintColor || [106, 132, 86];
+  const coreCol = O.vegetationHintCoreColor || [82, 106, 66];
+  let patches = 0, dots = 0, hintPixels = 0, mixSum = 0, maxApplied = 0, groundPixels = 0;
+  for (let p = 0; p < n; p++) if (!blocked[p]) groundPixels++;
+  for (let gy = 0; gy < rows; gy++) {
+    for (let gx = 0; gx < cols; gx++) {
+      const h1 = photoHash2(gx + 13, gy + 7, seed ^ 0x1b873593);
+      if (h1 > density) continue;
+      const h2 = photoHash2(gx + 53, gy + 29, seed ^ 0xcc9e2d51);
+      const h3 = photoHash2(gx + 71, gy + 97, seed ^ 0x85ebca6b);
+      const h4 = photoHash2(gx + 131, gy + 17, seed ^ 0x27d4eb2f);
+      const h5 = photoHash2(gx + 199, gy + 61, seed ^ 0x165667b1);
+      const cx = (gx + 0.2 + 0.6 * h2) * cell;
+      const cy = (gy + 0.2 + 0.6 * h3) * cell;
+      const ci = Math.min(h - 1, Math.max(0, Math.round(cy))) * w + Math.min(w - 1, Math.max(0, Math.round(cx)));
+      if (blocked[ci] || prox[ci] < 0.01) continue;
+      const isDot = h4 < 0.45;
+      const rPix = Math.max(2, (isDot ? 0.2 + 0.26 * h5 : 0.3 + 0.36 * h5) * cell * (0.8 + 0.4 * scale));
+      const tint = isDot ? coreCol : col;
+      const peak = maxMix * (isDot ? 0.85 + 0.15 * h5 : 0.65 + 0.35 * h5);
+      const x0 = Math.max(0, Math.floor(cx - rPix)), x1 = Math.min(w - 1, Math.ceil(cx + rPix));
+      const y0 = Math.max(0, Math.floor(cy - rPix)), y1 = Math.min(h - 1, Math.ceil(cy + rPix));
+      let wrote = false;
+      const r2 = rPix * rPix;
+      for (let y = y0; y <= y1; y++) {
+        const dy = y - cy;
+        for (let x = x0; x <= x1; x++) {
+          const dx = x - cx;
+          const d2 = dx * dx + dy * dy;
+          if (d2 >= r2) continue;
+          const p = y * w + x;
+          if (blocked[p]) continue;
+          const fall = 1 - d2 / r2;
+          const alpha = peak * fall * fall;
+          if (alpha < 0.015) continue;
+          const i = p * 3;
+          out[i] = clampByte(out[i] * (1 - alpha) + tint[0] * alpha);
+          out[i + 1] = clampByte(out[i + 1] * (1 - alpha) + tint[1] * alpha);
+          out[i + 2] = clampByte(out[i + 2] * (1 - alpha) + tint[2] * alpha);
+          if (alpha > maxApplied) maxApplied = alpha;
+          wrote = true;
+        }
+      }
+      if (wrote) { if (isDot) dots++; else patches++; }
+    }
+  }
+  for (let p = 0; p < n; p++) {
+    if (blocked[p]) continue;
+    const i = p * 3;
+    if (out[i] !== data[i] || out[i + 1] !== data[i + 1] || out[i + 2] !== data[i + 2]) {
+      hintPixels++;
+      const denom = Math.max(1, Math.abs(data[i] - col[0]));
+      mixSum += Math.min(1, Math.abs(out[i] - data[i]) / denom);
+    }
+  }
+  return {
+    data: Buffer.from(out.buffer, out.byteOffset, out.byteLength),
+    width: w,
+    height: h,
+    stats: {
+      applied: hintPixels > 0,
+      seed: seed >>> 0,
+      patches,
+      dots,
+      hintPixels,
+      hintFrac: groundPixels ? +(hintPixels / groundPixels).toFixed(4) : 0,
+      nonBuildingPixels: groundPixels,
+      bandPx,
+      cell,
+      maxMix: +maxApplied.toFixed(3),
+      meanMix: hintPixels ? +(mixSum / hintPixels).toFixed(3) : 0,
+      color: [...col],
+      coreColor: [...coreCol],
+    },
+  };
+}
+/**
  * Pure core: enrich a flat-colour input plate with photographic surface cues.
  * rgb          { data, width, height } RGB bytes (buffer)
  * featureMask  optional Uint8Array same size: building body pixels (e.g. proxy
@@ -303,6 +439,22 @@ export function enhanceIso3dInputSurfaceRgb({
       out[i + 2] = clampByte(out[i + 2] * (1 - alpha) + smoothRgb[i + 2] * alpha);
       softenedPixels++;
     }
+  }
+
+  // 1b) Optional shared vegetation hint (proxy plate): subtle muted olive-green
+  //     ground patches / tree dots anchored along footprint and road margins.
+  let vegetationHintStats = { applied: false };
+  if (O.vegetationHint) {
+    const fm = new Uint8Array(n);
+    for (let p = 0; p < n; p++) if (feature[p] > 0) fm[p] = 255;
+    const vh = injectIso3dVegetationHintRgb({
+      rgb: { data: Buffer.from(out.buffer, out.byteOffset, out.byteLength), width: w, height: h },
+      featureMask: fm,
+      seed: (seed ^ 0x51ed270b) >>> 0,
+      options: O,
+    });
+    if (vh.stats.applied) out.set(vh.data);
+    vegetationHintStats = vh.stats;
   }
 
   // 2) Material-aware micro-texture on flat polygons. The smooth + fine
@@ -464,6 +616,7 @@ export function enhanceIso3dInputSurfaceRgb({
       curbPixels,
       hillPixels,
       meanAbsHillshade: hillPixels ? +(hillDeltaSum / hillPixels).toFixed(4) : 0,
+      vegetationHint: vegetationHintStats,
       defaults: {
         grainAmplitude: O.grainAmplitude,
         grassGrain: O.grassGrain,

@@ -13,6 +13,8 @@ import {
   PARK_TREE_MIN_COVER,
   PARK_TREE_CLAUSE,
   SPARSE_TREE_CANOPY_CLAUSE,
+  STYLE_FRINGE_VEGETATION,
+  styleFringeVegetationClause,
   SPARSE_GROUND_LOCKS,
   sparseGroundLockClause,
   PRESERVE_ONLY_CLAUSE,
@@ -102,6 +104,7 @@ import {
   ISO3D_PHOTO_DEFAULTS,
   ISO3D_PHOTO_GRADES,
   deriveIso3dPhotoFeatureMask,
+  injectIso3dVegetationHintRgb,
   enhanceIso3dInputSurfaceRgb,
   gradeIso3dPhotoRgb,
   refineIso3dDetailRgb,
@@ -379,6 +382,29 @@ check("sparse trees: clause avoids forbidden pine/sakura/cherry triggers and spa
 check("sparse ground lock: five styles carry distinct ground descriptions", ISO3D_STYLES.every((s) => typeof SPARSE_GROUND_LOCKS[s] === "string" && SPARSE_GROUND_LOCKS[s].length > 10) && new Set(ISO3D_STYLES.map((s) => SPARSE_GROUND_LOCKS[s])).size === 5);
 check("sparse ground lock: clause locks ground colour and forbids re-tinting", /GROUND LOCK: keep all open ground exactly as/i.test(sparseGroundLockClause("studioghibli")) && /do not re-tint, brighten, or darken the empty lower ground/i.test(sparseGroundLockClause("studioghibli")) && /add no objects on it/i.test(sparseGroundLockClause("studioghibli")));
 check("sparse ground lock: unknown style gives empty clause", sparseGroundLockClause("nope") === "");
+
+// Framing vegetation directives for studioghibli and cyberpunk built rows
+check("fringe vegetation: directives cover only studioghibli and cyberpunk", Object.keys(STYLE_FRINGE_VEGETATION).sort().join(",") === "cyberpunk,studioghibli" && styleFringeVegetationClause("isometric") === "" && styleFringeVegetationClause("nope") === "");
+check("fringe vegetation: ghibli clause carries the plantings, placement anchors and occlusion guard", /scattered deciduous trees, rounded green shrubs, and wild grass clusters along roadsides and around building yards, soft dappled cast shadows/i.test(STYLE_FRINGE_VEGETATION.studioghibli) && /open ground stays mostly clear/i.test(STYLE_FRINGE_VEGETATION.studioghibli) && /no canopy hides any building footprint/i.test(STYLE_FRINGE_VEGETATION.studioghibli));
+check("fringe vegetation: cyberpunk clause carries the plantings, placement anchors and occlusion guard", /sparse urban street trees, concrete planter beds with muted dark-green foliage, and moss\/weeds along road edges and lot perimeters/i.test(STYLE_FRINGE_VEGETATION.cyberpunk) && /open ground stays mostly clear/i.test(STYLE_FRINGE_VEGETATION.cyberpunk) && /no canopy hides any building footprint/i.test(STYLE_FRINGE_VEGETATION.cyberpunk));
+check("fringe vegetation: clauses stay free of water nouns, forbidden pine/sakura triggers and sparse-conflict phrases", Object.values(STYLE_FRINGE_VEGETATION).every((c) => !WATER_WORDS.test(c) && !/\b(pine|pines|sakura|cherry)\b/i.test(c) && !SPARSE_FORBIDDEN_RE.test(c)));
+for (const style of ISO3D_STYLES) {
+  const expect = style === "studioghibli" || style === "cyberpunk";
+  const landBuilt = buildIso3dPrompt({ style, promptClass: "LAND", waterFrac: 0, forestFrac: 0.01, builtFrac: 0.35 });
+  check(`fringe vegetation LAND ${style}: audited ok and ${expect ? "carries" : "omits"} the directive`, landBuilt.ok === true && (expect ? landBuilt.prompt.includes(STYLE_FRINGE_VEGETATION[style]) : !landBuilt.prompt.includes("FRAMING VEGETATION:")), landBuilt.audit.failures.join(","));
+  const coastBuilt = buildIso3dPrompt({ style, promptClass: "WATER_STYLE", waterFrac: 0.2, forestFrac: 0.01, builtFrac: 0.35 });
+  check(`fringe vegetation WATER_STYLE ${style}: audited ok and ${expect ? "carries" : "omits"} the directive`, coastBuilt.ok === true && (expect ? coastBuilt.prompt.includes(STYLE_FRINGE_VEGETATION[style]) : !coastBuilt.prompt.includes("FRAMING VEGETATION:")), coastBuilt.audit.failures.join(","));
+  const sparseBuiltVeg = buildIso3dPrompt({ style, promptClass: "LAND", waterFrac: 0, forestFrac: 0.01, builtFrac: 0.1 });
+  check(`fringe vegetation sparse LAND ${style}: audited ok and ${expect ? "carries" : "omits"} the directive`, sparseBuiltVeg.ok === true && (expect ? sparseBuiltVeg.prompt.includes(STYLE_FRINGE_VEGETATION[style]) : !sparseBuiltVeg.prompt.includes("FRAMING VEGETATION:")), sparseBuiltVeg.audit.failures.join(","));
+  const proxyBuiltVeg = buildIso3dPrompt({ style, promptClass: "LAND", waterFrac: 0, forestFrac: 0, builtFrac: 0.35, proxyGeometry: true, proxyFootprintCount: 83 });
+  check(`fringe vegetation proxy LAND ${style}: audited ok and ${expect ? "carries" : "omits"} the directive`, proxyBuiltVeg.ok === true && (expect ? proxyBuiltVeg.prompt.includes(STYLE_FRINGE_VEGETATION[style]) : !proxyBuiltVeg.prompt.includes("FRAMING VEGETATION:")), proxyBuiltVeg.audit.failures.join(","));
+  const noBuiltVeg = buildIso3dPrompt({ style, promptClass: "LAND", waterFrac: 0, forestFrac: 0.01, builtFrac: 0.01 });
+  check(`fringe vegetation ${style}: omitted without building footprints`, noBuiltVeg.ok === true && !noBuiltVeg.prompt.includes("FRAMING VEGETATION:"), noBuiltVeg.audit.failures.join(","));
+  const forestVeg = buildIso3dPrompt({ style, promptClass: "FOREST", waterFrac: 0, forestFrac: 0.7, builtFrac: 0 });
+  check(`fringe vegetation FOREST ${style}: omitted`, forestVeg.ok === true && !forestVeg.prompt.includes("FRAMING VEGETATION:"), forestVeg.audit.failures.join(","));
+  const waterVeg = buildIso3dPrompt({ style, promptClass: "WATER_ONLY", waterFrac: 0.8, builtFrac: 0 });
+  check(`fringe vegetation WATER_ONLY ${style}: omitted`, waterVeg.ok === true && !waterVeg.prompt.includes("FRAMING VEGETATION:"), waterVeg.audit.failures.join(","));
+}
 
 // Sparse urban tile no longer gets the "fill the footprint with houses" wording
 const sparseLand = buildIso3dPrompt({ style: "cyberpunk", promptClass: "LAND", builtFrac: 0.01, waterFrac: 0 });
@@ -1497,6 +1523,40 @@ for (let i = 0; i < SIZE * SIZE; i++) {
 check("photo: plate enhancement adds zero-mean micro-texture, AO, shadow and hillshade bands", phEnh.stats.applied === true && phEnh.stats.grainFrac > 0.5 && phEnh.stats.meanAbsGrainDelta > 0.5 && phEnh.stats.meanAbsGrainDelta < 10 && phEnh.stats.featurePixels === 4096 && phEnh.stats.aoPixels > 0 && phEnh.stats.shadowPixels > 0 && phEnh.stats.hillPixels > 0 && Math.abs(phMean1 - phMean0) / (SIZE * SIZE) < 2, JSON.stringify(phEnh.stats));
 check("photo: plate enhancement is deterministic per seed and seed-sensitive", phEnh2.data.equals(phEnh.data) && !phEnh3.data.equals(phEnh.data));
 check("photo: water pixels are protected from texture and shading", phPlate.data[((240 * SIZE) + 10) * 3] === CYAN[0] && phEnh.data[((240 * SIZE) + 10) * 3] === CYAN[0] && phEnh.data[((240 * SIZE) + 10) * 3 + 1] === CYAN[1] && phEnh.data[((240 * SIZE) + 10) * 3 + 2] === CYAN[2] && phEnh.stats.waterPixels === 9216);
+
+// Shared vegetation hint (proxy cue plate): opt-in muted olive patches/dots on non-building margins
+check("photo: vegetation hint defaults are off, subtle and olive-toned", ISO3D_PHOTO_DEFAULTS.vegetationHint === false && ISO3D_PHOTO_DEFAULTS.vegetationHintStrength > 0 && ISO3D_PHOTO_DEFAULTS.vegetationHintStrength <= 0.5 && ISO3D_PHOTO_DEFAULTS.vegetationHintColor[1] > ISO3D_PHOTO_DEFAULTS.vegetationHintColor[0] && ISO3D_PHOTO_DEFAULTS.vegetationHintColor[1] > ISO3D_PHOTO_DEFAULTS.vegetationHintColor[2]);
+const vhIn = makeRgb(BEIGE);
+paintRect(vhIn, 60, 60, 180, 180, [58, 54, 48]);
+paintRect(vhIn, 0, 238, 256, 244, [120, 118, 114]);
+paintRect(vhIn, 200, 0, 256, 40, CYAN);
+const vhInMask = new Uint8Array(SIZE * SIZE);
+for (let y = 60; y < 180; y++) for (let x = 60; x < 180; x++) vhInMask[y * SIZE + x] = 255;
+const vhNoMask = injectIso3dVegetationHintRgb({ rgb: vhIn, featureMask: null, seed: 77 });
+check("photo: vegetation hint is a data-unchanged no-op without a feature mask", vhNoMask.stats.applied === false && vhNoMask.stats.reason === "no-feature-mask" && vhNoMask.data.equals(vhIn.data));
+const vhDirect = injectIso3dVegetationHintRgb({ rgb: vhIn, featureMask: vhInMask, seed: 77 });
+const vhDirect2 = injectIso3dVegetationHintRgb({ rgb: vhIn, featureMask: vhInMask, seed: 77 });
+const vhDirectOther = injectIso3dVegetationHintRgb({ rgb: vhIn, featureMask: vhInMask, seed: 78 });
+check("photo: vegetation hint scatters subtle patches and dots near footprints/roads", vhDirect.stats.applied === true && vhDirect.stats.patches > 0 && vhDirect.stats.dots > 0 && vhDirect.stats.hintPixels > 0 && vhDirect.stats.maxMix <= ISO3D_PHOTO_DEFAULTS.vegetationHintStrength + 0.001 && vhDirect.stats.meanMix < ISO3D_PHOTO_DEFAULTS.vegetationHintStrength && vhDirect.stats.hintFrac > 0 && vhDirect.stats.hintFrac < 0.8 && vhDirect.stats.bandPx >= 3 && vhDirect.stats.cell >= 6, JSON.stringify(vhDirect.stats));
+check("photo: vegetation hint is deterministic per seed and seed-sensitive", vhDirect2.data.equals(vhDirect.data) && vhDirect2.stats.seed === vhDirect.stats.seed && vhDirectOther.stats.seed !== vhDirect.stats.seed && !vhDirectOther.data.equals(vhDirect.data));
+let vhFeatureChanged = 0, vhWaterChanged = 0, vhFarChanged = 0, vhTintPixels = 0, vhGreenShift = 0;
+for (let p = 0; p < SIZE * SIZE; p++) {
+  const x = p % SIZE, y = (p / SIZE) | 0, i = p * 3;
+  const changed = vhDirect.data[i] !== vhIn.data[i] || vhDirect.data[i + 1] !== vhIn.data[i + 1] || vhDirect.data[i + 2] !== vhIn.data[i + 2];
+  if (vhInMask[p] && changed) vhFeatureChanged++;
+  if (x >= 200 && y < 40 && changed) vhWaterChanged++;
+  if (x < 25 && y < 25 && changed) vhFarChanged++;
+  if (!vhInMask[p] && changed) { vhTintPixels++; vhGreenShift += (vhDirect.data[i + 1] - vhDirect.data[i]) - (vhIn.data[i + 1] - vhIn.data[i]); }
+}
+check("photo: vegetation hint leaves building footprints, water and far open ground untouched", vhFeatureChanged === 0 && vhWaterChanged === 0 && vhFarChanged === 0 && vhTintPixels > 0, JSON.stringify({ vhFeatureChanged, vhWaterChanged, vhFarChanged, vhTintPixels }));
+check("photo: vegetation hint tints margins olive-green (green-red balance shifts toward foliage)", vhTintPixels > 0 && vhGreenShift / vhTintPixels > 3, (vhGreenShift / Math.max(1, vhTintPixels)).toFixed(2));
+const vhOff = enhanceIso3dInputSurfaceRgb({ rgb: vhIn, featureMask: vhInMask, seed: 1234 });
+const vhOn = enhanceIso3dInputSurfaceRgb({ rgb: vhIn, featureMask: vhInMask, seed: 1234, options: { vegetationHint: true } });
+const vhOn2 = enhanceIso3dInputSurfaceRgb({ rgb: vhIn, featureMask: vhInMask, seed: 1234, options: { vegetationHint: true } });
+check("photo: enhanced plate runs the vegetation hint only when opted in", vhOff.stats.vegetationHint.applied === false && vhOn.stats.vegetationHint.applied === true && vhOn.stats.vegetationHint.hintPixels > 0 && vhOn2.data.equals(vhOn.data), JSON.stringify(vhOn.stats.vegetationHint));
+let vhEnhFeatureChanged = 0;
+for (let y = 60; y < 180; y++) for (let x = 60; x < 180; x++) { const i = (y * SIZE + x) * 3; if (vhOn.data[i] !== vhOff.data[i] || vhOn.data[i + 1] !== vhOff.data[i + 1] || vhOn.data[i + 2] !== vhOff.data[i + 2]) vhEnhFeatureChanged++; }
+check("photo: enhanced plate vegetation hint never alters footprint pixels", vhEnhFeatureChanged === 0, "changed=" + vhEnhFeatureChanged);
 
 const phAvgL = (rgb, x0, y0, x1, y1) => { let s = 0, n = 0; for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) { const i = (y * rgb.width + x) * 3; s += 0.299 * rgb.data[i] + 0.587 * rgb.data[i + 1] + 0.114 * rgb.data[i + 2]; n++; } return s / n; };
 const phRight = phAvgL(phEnh, 161, 110, 165, 150);

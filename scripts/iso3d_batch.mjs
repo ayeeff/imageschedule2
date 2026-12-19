@@ -70,6 +70,7 @@ import {
 import { transferIso3dStyleRgb } from "./lib/iso3d_style_transfer.mjs";
 import {
   ISO3D_PHOTO_DEFAULTS,
+  injectIso3dVegetationHintRgb,
   enhanceIso3dInputSurfaceRgb,
   gradeIso3dPhotoRgb,
   refineIso3dDetailRgb,
@@ -173,6 +174,25 @@ if (!Number.isFinite(GRADE_STRENGTH) || GRADE_STRENGTH < 0 || GRADE_STRENGTH > 1
 const DETAIL_REFINE = argv.includes("--detail-refine");
 const DETAIL_REFINE_STRENGTH = parseFloat(arg("detail-refine-strength", String(ISO3D_PHOTO_DEFAULTS.refineStrength)));
 if (!Number.isFinite(DETAIL_REFINE_STRENGTH) || DETAIL_REFINE_STRENGTH < 0 || DETAIL_REFINE_STRENGTH > 1) { console.error("bad --detail-refine-strength: " + arg("detail-refine-strength", "")); process.exit(2); }
+// Proxy cue plate vegetation hint: subtle muted olive-green ground patches +
+// tree dots along footprint and road margins. Default applies it to the two
+// styles whose priors leave ground bare (studioghibli, cyberpunk) so they grow
+// framing greenery without regressing styles that already carry foliage
+// priors; --proxy-vegetation-all applies the same hinted plate to all five
+// styles (parity), --proxy-vegetation-styles a,b selects styles explicitly,
+// --no-proxy-vegetation disables it.
+const PROXY_VEGETATION_ARG = String(arg("proxy-vegetation-styles", "studioghibli,cyberpunk") || "").trim();
+const PROXY_VEGETATION_STYLES = argv.includes("--no-proxy-vegetation")
+  ? []
+  : (argv.includes("--proxy-vegetation-all") || PROXY_VEGETATION_ARG.toLowerCase() === "all")
+    ? [...ISO3D_STYLES]
+    : (PROXY_VEGETATION_ARG === "" || PROXY_VEGETATION_ARG.toLowerCase() === "none")
+      ? []
+      : PROXY_VEGETATION_ARG.split(",").map((s) => s.trim().toLowerCase()).filter(Boolean);
+for (const pvs of PROXY_VEGETATION_STYLES) {
+  if (!ISO3D_STYLES.includes(pvs)) { console.error("bad --proxy-vegetation-styles entry: " + pvs); process.exit(2); }
+}
+const PROXY_VEGETATION = PROXY_VEGETATION_STYLES.length > 0;
 const INFILL_TREES_MAX = parseInt(arg("infill-trees-max", String(ISO3D_INFILL_TREE_DEFAULTS.maxTrees)), 10);
 if (!Number.isFinite(INFILL_TREES_MAX) || INFILL_TREES_MAX < 1 || INFILL_TREES_MAX > 120) { console.error("bad --infill-trees-max: " + arg("infill-trees-max", "")); process.exit(2); }
 const SEED = parseInt(arg("seed", "42"), 10);
@@ -194,7 +214,7 @@ if (argv.includes("--help") || argv.includes("-h")) {
   console.log("       node scripts/iso3d_batch.mjs --tiles ... --out <dir> --two-stage [--base-style isometric] [--deterministic-sparse --deterministic-max-built 0.30] [--model <cf-model-id>]");
   console.log("       --two-stage: one canonical FLUX call per tile (base style) and the other styles are derived by geometry-locked style transfer (lib/iso3d_style_transfer.mjs); --per-style-diffusion replaces the 0-call derived path with an explicit FLUX call per style; low-coverage tiles bypass FLUX via --deterministic-sparse. --base-renders <dir> reuses saved base renders (0 paid calls) for the style stage.");
   console.log("       --geometry-proxy [--proxy-max-built 0.45] [--proxy-min-side 30]: sparse LAND/WATER_STYLE tiles route through a deterministic geometry-proxy pre-pass (lib/iso3d_proxy.mjs). Source footprints are dilated to --proxy-min-side and rasterized into proxy_rgb.png + aligned building_mask.png (QA/fallback layers only, never sent to FLUX); input_image_0 becomes the cue-mode conditioning plate proxy_input.png (flat low-contrast roof tint + thin ridge/eave lines inside the footprint mask, no pre-baked shaded walls), input_image_1 is the per-style palette/swatch card, and every style runs its own FLUX style-workflow call with roof-plane synthesis wording (pitched gable/hip roofs, ridge, eaves, overhangs, material variation). After diffusion, contour/edge overlap, per-box presence and interior roof-detail QA (local variance + edge-orientation diversity) are measured; flat proxy copies with high silhouette recall are re-routed once through the style workflow with building_mask detached and otherwise flagged FAIL_LOW_DETAIL. Omitted footprint boxes are composited from the style proxy patch with LAB mean/std matching, and unprompted hero structures outside the footprint mask are reported. --proxy-mask-input is accepted as a deprecated no-op.");
-  console.log("       --photo pipeline (default on, lib/iso3d_photo.mjs): input_image_0 is enhanced before encoding with material-aware micro-texture, softened dark vector outlines, contact ambient occlusion, a short directional cast shadow, hillshade and road-curb AO; the canonical base render and every derived style get a tone-dependent split-tone grade (cool blue-grey shadows, slightly warm highlights, neutral mid-tones, micro-contrast, soft highlight roll-off, water skipped). --no-photo-plate / --no-photo-grade disable the two stages; --grade-strength 0..1 scales the grade; --detail-refine [--detail-refine-strength 0.5] adds a light final clarity/roll-off pass.");
+  console.log("       --photo pipeline (default on, lib/iso3d_photo.mjs): input_image_0 is enhanced before encoding with material-aware micro-texture, softened dark vector outlines, contact ambient occlusion, a short directional cast shadow, hillshade and road-curb AO; the canonical base render and every derived style get a tone-dependent split-tone grade (cool blue-grey shadows, slightly warm highlights, neutral mid-tones, micro-contrast, soft highlight roll-off, water skipped). --no-photo-plate / --no-photo-grade disable the two stages; --grade-strength 0..1 scales the grade; --detail-refine [--detail-refine-strength 0.5] adds a light final clarity/roll-off pass. On geometry-proxy cue plates the plate enhancement also injects a subtle vegetation hint (muted olive-green ground patches and tree dots along footprint and road margins) for the styles whose priors leave ground bare (default studioghibli,cyberpunk); --proxy-vegetation-all applies the hinted plate to all five styles, --proxy-vegetation-styles a,b selects styles, --no-proxy-vegetation disables it.");
   console.log("       every produced render also writes a reference pair <out>/pairs/<style>/z<z>/<x>_<y>.png (ORIGINAL SAT | AI RENDER); --light-normalize adds <out>/pairs-light/.");
   process.exit(0);
 }
@@ -320,7 +340,7 @@ if (!DRY_RUN && !REUSE_BASE && !DETERMINISTIC_SPARSE && (!ACCOUNT_ID || !API_TOK
 
 fs.mkdirSync(OUT, { recursive: true });
 const REPORT = path.join(OUT, "report.json");
-let report = { startedAt: new Date().toISOString(), model: MODEL, inputSize: INPUT_SIZE, outSize: OUT_SIZE, guidance: GUIDANCE, seed: SEED, deterministic: DETERMINISTIC_SPARSE ? { enabled: true, maxBuilt: DET_MAX_BUILT } : null, twoStage: TWO_STAGE ? { enabled: true, baseStyle: BASE_STYLE, reuseBaseDir: REUSE_BASE || null, perStyleDiffusion: PER_STYLE_DIFFUSION } : null, proxy: GEOMETRY_PROXY ? { enabled: true, maxBuilt: PROXY_MAX_BUILT, minSideOut: PROXY_MIN_SIDE, maskInput: false, maskDetached: true, styleWorkflow: "per-style-flux", fallback: true, plateMode: "cue", detail: { minBoxShare: ISO3D_PROXY_DEFAULTS.detailMinBoxShare, orientMinBins: ISO3D_PROXY_DEFAULTS.detailOrientMinBins, texMinFrac: ISO3D_PROXY_DEFAULTS.detailTexMinFrac, rerouteRecallMin: ISO3D_PROXY_DEFAULTS.detailRerouteRecallMin, maxReroutes: ISO3D_PROXY_DEFAULTS.detailMaxReroutes } } : null, infill: INFILL_HOUSES || INFILL_TREES ? { maxHouses: INFILL_HOUSES ? INFILL_MAX : 0, maxTrees: INFILL_TREES ? INFILL_TREES_MAX : 0 } : null, retryFrom: RETRY_FROM ? path.resolve(RETRY_FROM) : null, photo: { plate: PHOTO_PLATE ? { enabled: true, grain: true, outlineSoften: true, ao: true, shadow: true, hillshade: true, curbAO: true } : { enabled: false }, grade: PHOTO_GRADE ? { enabled: true, strength: GRADE_STRENGTH } : { enabled: false }, detailRefine: DETAIL_REFINE ? { enabled: true, strength: DETAIL_REFINE_STRENGTH } : { enabled: false } }, results: [] };
+let report = { startedAt: new Date().toISOString(), model: MODEL, inputSize: INPUT_SIZE, outSize: OUT_SIZE, guidance: GUIDANCE, seed: SEED, deterministic: DETERMINISTIC_SPARSE ? { enabled: true, maxBuilt: DET_MAX_BUILT } : null, twoStage: TWO_STAGE ? { enabled: true, baseStyle: BASE_STYLE, reuseBaseDir: REUSE_BASE || null, perStyleDiffusion: PER_STYLE_DIFFUSION } : null, proxy: GEOMETRY_PROXY ? { enabled: true, maxBuilt: PROXY_MAX_BUILT, minSideOut: PROXY_MIN_SIDE, maskInput: false, maskDetached: true, styleWorkflow: "per-style-flux", fallback: true, plateMode: "cue", detail: { minBoxShare: ISO3D_PROXY_DEFAULTS.detailMinBoxShare, orientMinBins: ISO3D_PROXY_DEFAULTS.detailOrientMinBins, texMinFrac: ISO3D_PROXY_DEFAULTS.detailTexMinFrac, rerouteRecallMin: ISO3D_PROXY_DEFAULTS.detailRerouteRecallMin, maxReroutes: ISO3D_PROXY_DEFAULTS.detailMaxReroutes } } : null, infill: INFILL_HOUSES || INFILL_TREES ? { maxHouses: INFILL_HOUSES ? INFILL_MAX : 0, maxTrees: INFILL_TREES ? INFILL_TREES_MAX : 0 } : null, retryFrom: RETRY_FROM ? path.resolve(RETRY_FROM) : null, photo: { plate: PHOTO_PLATE ? { enabled: true, grain: true, outlineSoften: true, ao: true, shadow: true, hillshade: true, curbAO: true } : { enabled: false }, proxyVegetation: { enabled: PROXY_VEGETATION, styles: PROXY_VEGETATION_STYLES }, grade: PHOTO_GRADE ? { enabled: true, strength: GRADE_STRENGTH } : { enabled: false }, detailRefine: DETAIL_REFINE ? { enabled: true, strength: DETAIL_REFINE_STRENGTH } : { enabled: false } }, results: [] };
 if (fs.existsSync(REPORT)) {
   try {
     const prev = JSON.parse(fs.readFileSync(REPORT, "utf8"));
@@ -625,6 +645,8 @@ async function proxyInfo(si, tile) {
   // softened dark outlines, so Klein reads elevation instead of flat stickers.
   let plateData = plate.data;
   let photoPlate = { applied: false };
+  let plateDataVeg = plate.data;
+  let photoPlateVeg = { applied: false };
   if (PHOTO_PLATE) {
     const enh = enhanceIso3dInputSurfaceRgb({
       rgb: { data: plate.data, width: INPUT_SIZE, height: INPUT_SIZE },
@@ -633,13 +655,35 @@ async function proxyInfo(si, tile) {
     });
     plateData = enh.data;
     photoPlate = enh.stats;
+    plateDataVeg = plateData;
+    photoPlateVeg = photoPlate;
+    if (PROXY_VEGETATION) {
+      const enhVeg = enhanceIso3dInputSurfaceRgb({
+        rgb: { data: plate.data, width: INPUT_SIZE, height: INPUT_SIZE },
+        featureMask: mask.data,
+        seed: photoSeedForTile(tile),
+        options: { vegetationHint: true },
+      });
+      plateDataVeg = enhVeg.data;
+      photoPlateVeg = enhVeg.stats;
+    }
+  } else if (PROXY_VEGETATION) {
+    const vh = injectIso3dVegetationHintRgb({
+      rgb: { data: plate.data, width: INPUT_SIZE, height: INPUT_SIZE },
+      featureMask: mask.data,
+      seed: (photoSeedForTile(tile) ^ 0x51ed270b) >>> 0,
+    });
+    if (vh.stats.applied) plateDataVeg = vh.data;
+    photoPlateVeg = { applied: false, vegetationHint: vh.stats };
   }
   const rawAt = { raw: { width: INPUT_SIZE, height: INPUT_SIZE, channels: 3 } };
   const proxyInputJpeg = await sharp(plateData, rawAt).jpeg({ quality: 95, chromaSubsampling: "4:4:4" }).toBuffer();
+  const proxyInputJpegVeg = PROXY_VEGETATION ? await sharp(plateDataVeg, rawAt).jpeg({ quality: 95, chromaSubsampling: "4:4:4" }).toBuffer() : proxyInputJpeg;
   const maskPngBuf = await sharp(mask.data, { raw: { width: INPUT_SIZE, height: INPUT_SIZE, channels: 1 } }).png().toBuffer();
   const proxyPngBuf = await sharp(proxyRgb.data, rawAt).png().toBuffer();
   const cuePlatePngBuf = await sharp(plate.data, rawAt).png().toBuffer();
   const platePngBuf = plateData === plate.data ? cuePlatePngBuf : await sharp(plateData, rawAt).png().toBuffer();
+  const platePngBufVeg = PROXY_VEGETATION ? (plateDataVeg === plateData ? platePngBuf : await sharp(plateDataVeg, rawAt).png().toBuffer()) : platePngBuf;
   const info = {
     active: true,
     route,
@@ -653,10 +697,13 @@ async function proxyInfo(si, tile) {
     maskPngBuf,
     proxyPngBuf,
     platePngBuf,
+    platePngBufVeg,
     cuePlatePngBuf,
     proxyInputJpeg,
+    proxyInputJpegVeg,
     plateStats: plate.stats,
     photoPlate,
+    photoPlateVeg,
     artifacts: null,
   };
   proxyCache.set(tile.srcPath, info);
@@ -673,12 +720,17 @@ function saveProxyArtifacts(px, tile) {
   fs.writeFileSync(proxyRgbPath, px.proxyPngBuf);
   fs.writeFileSync(buildingMaskPath, px.maskPngBuf);
   fs.writeFileSync(proxyInputPath, px.platePngBuf);
+  let proxyInputVegPath = null;
+  if (px.platePngBufVeg && px.platePngBufVeg !== px.platePngBuf) {
+    proxyInputVegPath = path.join(dir, "proxy_input_vegetation.png");
+    fs.writeFileSync(proxyInputVegPath, px.platePngBufVeg);
+  }
   let cuePlatePath = null;
   if (px.cuePlatePngBuf) {
     cuePlatePath = path.join(dir, "cue_plate.png");
     fs.writeFileSync(cuePlatePath, px.cuePlatePngBuf);
   }
-  px.artifacts = { proxyRgb: proxyRgbPath, buildingMask: buildingMaskPath, proxyInput: proxyInputPath, ...(cuePlatePath ? { cuePlate: cuePlatePath } : {}) };
+  px.artifacts = { proxyRgb: proxyRgbPath, buildingMask: buildingMaskPath, proxyInput: proxyInputPath, ...(proxyInputVegPath ? { proxyInputVegetation: proxyInputVegPath } : {}), ...(cuePlatePath ? { cuePlate: cuePlatePath } : {}) };
   return px.artifacts;
 }
 
@@ -761,8 +813,9 @@ for (const task of tasks) {
     infill = { ...blankHouseInfill(si, style), proxy: true };
     treeInfill = { ...blankTreeInfill(si, style), proxy: true };
     preGrain = { applied: false, pixels: 0, fracGrained: 0, meanAbsDelta: 0, proxy: true };
-    photoPlate = px.photoPlate || { applied: false };
-    finalInputJpeg = px.proxyInputJpeg;
+    const proxyVegOn = PROXY_VEGETATION && PROXY_VEGETATION_STYLES.includes(style);
+    photoPlate = (proxyVegOn ? (px.photoPlateVeg || px.photoPlate) : px.photoPlate) || { applied: false };
+    finalInputJpeg = proxyVegOn ? (px.proxyInputJpegVeg || px.proxyInputJpeg) : px.proxyInputJpeg;
   } else {
     const inf = await infillInput(si, tile, style);
     infill = inf.infill;

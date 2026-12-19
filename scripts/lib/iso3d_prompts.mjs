@@ -85,6 +85,26 @@ export const PARK_TREE_CLAUSE =
 export const SPARSE_TREE_CANOPY_CLAUSE =
   "SPARSE TREE CANOPY: render the trees and shrubs visible in input_image_0 as an aerial orthographic view of natural deciduous trees, clusters of irregular shrubs, and wild understory foliage matched to the surrounding lighting: organic, feathery leaf clusters, visible branching gaps, varying canopy heights, and uneven rounded crowns of mixed olive, deep forest green, and muted sage leaves; add soft dappled cast shadows falling onto the ground, scattered leaf litter, small wild grass tufts, and natural soil and moss transition edges fading into the open ground; matte foliage under neutral overcast daylight, no pixel grid, no sharp straight borders, no pixel art, no blocky edges, no square hedges, no flat vector circles, no glossy plastic leaves, no synthetic turf.";
 
+// Framing vegetation directives for the two styles whose priors suppress
+// organic greenery (studioghibli keeps cream plaster ground clean; cyberpunk
+// favors smooth cool-grey concrete). Each clause is placement-anchored to
+// roadsides, lot edges and building yards so the style adds framing greenery
+// around the existing footprints without covering the open ground or
+// occluding any building. Free of water nouns (W5), pine/sakura/cherry
+// triggers and SPARSE_FORBIDDEN_RE phrases. Appended only to built LAND and
+// WATER_STYLE prompts.
+export const STYLE_FRINGE_VEGETATION = Object.freeze({
+  studioghibli:
+    "FRAMING VEGETATION: add scattered deciduous trees, rounded green shrubs, and wild grass clusters along roadsides and around building yards, soft dappled cast shadows; keep every planting at roadside, lot-edge or yard scale so the open ground stays mostly clear and no canopy hides any building footprint.",
+  cyberpunk:
+    "FRAMING VEGETATION: add sparse urban street trees, concrete planter beds with muted dark-green foliage, and moss/weeds along road edges and lot perimeters, with clearly visible dark-green and olive-green leaf clusters contrasting the cool-gray ground; keep every planting at roadside or perimeter scale so the open ground stays mostly clear and no canopy hides any building footprint.",
+});
+
+export function styleFringeVegetationClause(style) {
+  const clause = STYLE_FRINGE_VEGETATION[style];
+  return clause ? " " + clause : "";
+}
+
 // Per-style open-ground description for sparse tiles. The five styles drift
 // across sage green, slate blue-grey, warm tan, taupe and saturated green; the
 // exact ground surface is stated so the foliage wording never re-tints the
@@ -635,6 +655,9 @@ export function buildIso3dPrompt({
           : " Keep the canopies on the green land parcels, not as a fringe along the water's edge.")
         : "")
     : "";
+  // Placement-anchored framing vegetation for the two styles whose priors
+  // suppress organic greenery (studioghibli, cyberpunk) on built rows.
+  const fringeVegetation = hasBuilt ? styleFringeVegetationClause(style) : "";
   // Sparse tiles lock the open-ground surface per style so the foliage wording
   // never re-tints the empty lower ground.
   const groundLock = sparseBuilt ? " " + sparseGroundLockClause(style) : "";
@@ -656,6 +679,7 @@ export function buildIso3dPrompt({
       retryClause.trim(),
       denseClause.trim(),
       parkTrees.trim(),
+      fringeVegetation.trim(),
       groundLock.trim(),
       "The entire tile is dry solid ground.",
       PRESERVE_ONLY_CLAUSE,
@@ -726,6 +750,7 @@ export function buildIso3dPrompt({
       retryClause.trim(),
       denseClause.trim(),
       parkTrees.trim(),
+      fringeVegetation.trim(),
       groundLock.trim(),
       `CRITICAL: ${pct} of input_image_0 is verified open water marked as blue rippled water — keep all blue water areas 100% calm, open, flat stylized water with ZERO structures inside. Keep water covering that same ${pct} share in the same location: never shrink, widen, or add water.`,
       bridgeRule.trim(),
