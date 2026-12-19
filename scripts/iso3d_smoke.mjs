@@ -35,6 +35,13 @@ import {
   REF_TRAFFIC_CLAUSE,
   REF_WATER_BOATS_CLAUSE,
   refSceneDetailClause,
+  tileLifeClause,
+  TILE_CARS_CLAUSE,
+  TILE_PEDESTRIANS_LAND_CLAUSE,
+  TILE_PEDESTRIANS_WATER_CLAUSE,
+  TILE_BOATS_CLAUSE,
+  TILE_SHARP_TAIL_BUILT,
+  TILE_SHARP_TAIL_GROUND,
 } from "./lib/iso3d_prompts.mjs";
 import {
   CLASS_REF_SUFFIX,
@@ -68,6 +75,10 @@ import {
   infillWallPalette,
   infillGroundColor,
   stampInfillHousesRgb,
+  stampInfillTreesRgb,
+  isInfillTreeEligible,
+  infillCanopyPalette,
+  infillBlossomPalette,
 } from "./lib/iso3d_infill.mjs";
 import {
   ISO3D_LIGHT_TARGET_MEAN_L,
@@ -947,6 +958,105 @@ check("ref traffic clause: cars parallel to lane markings, contact shadows, pede
 check("ref water boats clause: few distinct boats, ripples, contact shadows, clear of land/bridges, no shoreline added",
   /few small, distinct boats and watercraft/i.test(REF_WATER_BOATS_CLAUSE) && /channel direction/i.test(REF_WATER_BOATS_CLAUSE) && /soft ripples/i.test(REF_WATER_BOATS_CLAUSE) && /contact shadows/i.test(REF_WATER_BOATS_CLAUSE) && /well clear of land and bridges/i.test(REF_WATER_BOATS_CLAUSE) && /Do not add any shoreline, land, pier, dock, beach, bridge, island, or horizon/i.test(REF_WATER_BOATS_CLAUSE) && /consistent in scale with the existing buildings/i.test(REF_WATER_BOATS_CLAUSE),
   REF_WATER_BOATS_CLAUSE.slice(0, 80));
+// ---------------------------------------------------------------------------
+// Tile life-details wording (cars/pedestrians on land, boats on water)
+// ---------------------------------------------------------------------------
+check("tile life: LAND clause has cars + pedestrians, no water words, built tail",
+  tileLifeClause("LAND", true).includes(TILE_CARS_CLAUSE) && tileLifeClause("LAND", true).includes(TILE_PEDESTRIANS_LAND_CLAUSE) && tileLifeClause("LAND", true).includes(TILE_SHARP_TAIL_BUILT) && !WATER_WORDS.test(tileLifeClause("LAND", true)) && !/boats|watercraft/i.test(tileLifeClause("LAND", true)) && !/waterfront/i.test(tileLifeClause("LAND", true)));
+check("tile life: LAND clause without buildings uses the ground tail and no built noun",
+  tileLifeClause("LAND", false).includes(TILE_SHARP_TAIL_GROUND) && !BUILT_OBJECT_WORDS.test(tileLifeClause("LAND", false)) && tileLifeClause("LAND", false).includes(TILE_CARS_CLAUSE));
+check("tile life: WATER_STYLE carries cars + waterfront pedestrians + boats + built tail",
+  tileLifeClause("WATER_STYLE", true).includes(TILE_CARS_CLAUSE) && tileLifeClause("WATER_STYLE", true).includes(TILE_PEDESTRIANS_WATER_CLAUSE) && tileLifeClause("WATER_STYLE", true).includes(TILE_BOATS_CLAUSE) && tileLifeClause("WATER_STYLE", true).includes(TILE_SHARP_TAIL_BUILT) && /waterfront walkways/.test(tileLifeClause("WATER_STYLE", true)) && /parallel to the lane markings/.test(tileLifeClause("WATER_STYLE", true)) && /shoreline and channel direction/.test(tileLifeClause("WATER_STYLE", true)) && /soft ripples and contact shadows/.test(tileLifeClause("WATER_STYLE", true)) && /kept well clear of land and bridges/.test(tileLifeClause("WATER_STYLE", true)));
+check("tile life: WATER_ONLY boats only, no land object noun, ground tail",
+  tileLifeClause("WATER_ONLY", false).includes(TILE_BOATS_CLAUSE) && tileLifeClause("WATER_ONLY", false).includes(TILE_SHARP_TAIL_GROUND) && !LAND_OBJECT_WORDS.test(tileLifeClause("WATER_ONLY", false)) && !/cars|pedestrians/i.test(tileLifeClause("WATER_ONLY", false)));
+check("tile life: FOREST empty", tileLifeClause("FOREST", false) === "");
+{
+  const sparseLand = buildIso3dPrompt({ style: "studioghibli", promptClass: "LAND", waterFrac: 0, forestFrac: 0.06, builtFrac: 0.1 });
+  const midLand = buildIso3dPrompt({ style: "studioghibli", promptClass: "LAND", waterFrac: 0, forestFrac: 0.1, builtFrac: 0.3 });
+  const sparseCoast = buildIso3dPrompt({ style: "cyberpunk", promptClass: "WATER_STYLE", waterFrac: 0.2, forestFrac: 0.1, builtFrac: 0.1 });
+  const waterOnly = buildIso3dPrompt({ style: "cyberpunk", promptClass: "WATER_ONLY", waterFrac: 0.8, builtFrac: 0 });
+  check("tile life: sparse built LAND/WATER_STYLE prompts omit the life clause, mid built keeps it, WATER_ONLY keeps boats",
+    sparseLand.ok && !sparseLand.prompt.includes(TILE_CARS_CLAUSE) && !sparseLand.prompt.includes(TILE_PEDESTRIANS_LAND_CLAUSE)
+    && sparseCoast.ok && !sparseCoast.prompt.includes(TILE_CARS_CLAUSE) && !sparseCoast.prompt.includes(TILE_BOATS_CLAUSE)
+    && midLand.ok && midLand.prompt.includes(TILE_CARS_CLAUSE) && midLand.prompt.includes(TILE_PEDESTRIANS_LAND_CLAUSE)
+    && waterOnly.ok && waterOnly.prompt.includes(TILE_BOATS_CLAUSE),
+    [sparseLand.audit.failures.join(","), sparseCoast.audit.failures.join(","), midLand.audit.failures.join(",")].join("|"));
+}
+for (const style of ISO3D_STYLES) {
+  const tLand = buildIso3dPrompt({ style, promptClass: "LAND", waterFrac: 0, forestFrac: 0.1, builtFrac: 0.5 });
+  const tCoast = buildIso3dPrompt({ style, promptClass: "WATER_STYLE", waterFrac: 0.2, forestFrac: 0.1, builtFrac: 0.5 });
+  const tWater = buildIso3dPrompt({ style, promptClass: "WATER_ONLY", waterFrac: 0.8, builtFrac: 0 });
+  const tForest = buildIso3dPrompt({ style, promptClass: "FOREST", waterFrac: 0, forestFrac: 0.7, builtFrac: 0.05 });
+  check("tile life " + style + ": class prompts carry the class-safe life clause",
+    tLand.ok && tLand.prompt.includes(TILE_CARS_CLAUSE) && !tLand.prompt.includes(TILE_BOATS_CLAUSE)
+    && tCoast.ok && tCoast.prompt.includes(TILE_CARS_CLAUSE) && tCoast.prompt.includes(TILE_BOATS_CLAUSE)
+    && tWater.ok && tWater.prompt.includes(TILE_BOATS_CLAUSE) && !tWater.prompt.includes(TILE_CARS_CLAUSE)
+    && tForest.ok && !tForest.prompt.includes(TILE_CARS_CLAUSE) && !tForest.prompt.includes(TILE_BOATS_CLAUSE),
+    [...tLand.audit.failures, ...tCoast.audit.failures, ...tWater.audit.failures, ...tForest.audit.failures].join(","));
+}
+// Boat preservation inside the source water footprint (compositeIso3dWaterRgb)
+const boatStyle = "cyberpunk";
+const boatHex = ISO3D_WATER_HEX[boatStyle].replace(/^#/, "");
+const boatTone = [parseInt(boatHex.slice(0, 2), 16), parseInt(boatHex.slice(2, 4), 16), parseInt(boatHex.slice(4, 6), 16)];
+check("water composite: style hex reads as style water", pixelIsStyleWater(boatStyle, boatTone[0], boatTone[1], boatTone[2]) === true, boatTone.join(","));
+const boatSrc = makeRgb(BEIGE);
+paintRect(boatSrc, 0, 192, 256, 256, CYAN);
+const bayWaterRender = makeRgb(BEIGE);
+paintRect(bayWaterRender, 0, 192, 256, 256, boatTone);
+paintRect(bayWaterRender, 120, 220, 132, 225, [40, 40, 50]);
+const boatComp = compositeIso3dWaterRgb({ renderRgb: bayWaterRender, sourceRgb: boatSrc, style: boatStyle, grid: G });
+const boatAt = (rgb, x, y) => { const i = (y * 256 + x) * 3; return [rgb.data[i], rgb.data[i + 1], rgb.data[i + 2]]; };
+const boatEq = (a, b) => a[0] === b[0] && a[1] === b[1] && a[2] === b[2];
+check("water composite: small interior boat blob inside the source footprint is preserved",
+  boatComp.stats.boatsPreserved >= 1 && boatComp.stats.boatPixels >= 60 && boatEq(boatAt(boatComp.rgb, 125, 222), [40, 40, 50]) && boatEq(boatAt(boatComp.rgb, 60, 240), boatTone), JSON.stringify(boatComp.stats));
+const boatOff = compositeIso3dWaterRgb({ renderRgb: bayWaterRender, sourceRgb: boatSrc, style: boatStyle, grid: G, preserveBoats: false });
+check("water composite: preserveBoats false repaints the boat", boatOff.stats.boatsPreserved === 0 && !boatEq(boatAt(boatOff.rgb, 125, 222), [40, 40, 50]) && pixelIsStyleWater(boatStyle, ...boatAt(boatOff.rgb, 125, 222)), JSON.stringify(boatOff.stats));
+const shoreRender = makeRgb(BEIGE);
+paintRect(shoreRender, 0, 192, 256, 256, boatTone);
+paintRect(shoreRender, 120, 193, 132, 197, [40, 40, 50]);
+const shoreComp = compositeIso3dWaterRgb({ renderRgb: shoreRender, sourceRgb: boatSrc, style: boatStyle, grid: G });
+check("water composite: shore-touching blob is repainted, not preserved", shoreComp.stats.boatsPreserved === 0 && !boatEq(boatAt(shoreComp.rgb, 125, 195), [40, 40, 50]) && pixelIsStyleWater(boatStyle, ...boatAt(shoreComp.rgb, 125, 195)), JSON.stringify(shoreComp.stats));
+const greenBlobRender = makeRgb(BEIGE);
+paintRect(greenBlobRender, 0, 192, 256, 256, boatTone);
+paintRect(greenBlobRender, 120, 220, 132, 225, [70, 150, 70]);
+const greenBlobComp = compositeIso3dWaterRgb({ renderRgb: greenBlobRender, sourceRgb: boatSrc, style: boatStyle, grid: G });
+check("water composite: green interior blob is not preserved as a boat", greenBlobComp.stats.boatsPreserved === 0, JSON.stringify(greenBlobComp.stats));
+// ---------------------------------------------------------------------------
+// Deterministic park-tree infill (--infill-trees)
+// ---------------------------------------------------------------------------
+check("infill trees: built LAND/WATER_STYLE with parkland green eligible; sparse rural, FOREST, WATER_ONLY, low green not",
+  isInfillTreeEligible({ cls: "LAND", forestFrac: PARK_TREE_MIN_COVER, builtFrac: 0.3 }) === true && isInfillTreeEligible({ cls: "WATER_STYLE", forestFrac: 0.2475, builtFrac: 0.4297 }) === true && isInfillTreeEligible({ cls: "LAND", forestFrac: 0.134, builtFrac: 0.762 }) === true && isInfillTreeEligible({ cls: "LAND", forestFrac: 0.064, builtFrac: 0.031 }) === false && isInfillTreeEligible({ cls: "LAND", forestFrac: 0.049, builtFrac: 0.5 }) === false && isInfillTreeEligible({ cls: "FOREST", forestFrac: 0.7, builtFrac: 0.5 }) === false && isInfillTreeEligible({ cls: "WATER_ONLY", forestFrac: 0.2, builtFrac: 0.5 }) === false && isInfillTreeEligible({ cls: "LAND", forestFrac: 0, builtFrac: 0.5 }) === false && isInfillTreeEligible({ cls: "LAND", forestFrac: 0.2 }) === false);
+check("infill trees: canopy + blossom palettes cover the styles as designed", ISO3D_STYLES.every((s) => Array.isArray(infillCanopyPalette(s)) && infillCanopyPalette(s).length >= 4) && infillBlossomPalette("rainforest").length >= 2 && infillBlossomPalette("cyberpunk") === null && infillCanopyPalette("unknown") === null);
+const trW = 96, trH = 80;
+const trBuf = Buffer.alloc(trW * trH * 3);
+const trPx = (buf, x, y, r, g, b) => { const i = (y * trW + x) * 3; buf[i] = r; buf[i + 1] = g; buf[i + 2] = b; };
+for (let y = 0; y < trH; y++) for (let x = 0; x < trW; x++) trPx(trBuf, x, y, 201, 194, 178);
+for (let y = 0; y < trH; y++) for (let x = 0; x < 12; x++) trPx(trBuf, x, y, 136, 168, 184);
+for (let y = 8; y < 72; y++) for (let x = 24; x < 88; x++) trPx(trBuf, x, y, 168, 184, 120);
+const trRes = stampInfillTreesRgb({ data: trBuf, width: trW, height: trH, style: "rainforest", maxTrees: 6, edgeMargin: 1, searchStep: 2, waterMarginPx: 4, maxAddedFrac: 0.6, canopySizes: [[8, 8], [10, 10]], blossomEvery: 2 });
+check("infill trees: stamps candidate canopies inside the green park", trRes.stats.applied === true && trRes.stats.trees >= 1 && trRes.stats.trees <= 6 && trRes.stats.palette === "style" && trRes.stats.positions.every((p) => p[0] >= 24 && p[0] + p[2] <= 88 && p[1] >= 8 && p[1] + p[3] <= 72), JSON.stringify({ trees: trRes.stats.trees, positions: trRes.stats.positions }));
+const trAt = (buf, x, y) => [buf[(y * trW + x) * 3], buf[(y * trW + x) * 3 + 1], buf[(y * trW + x) * 3 + 2]];
+const trEq = (a, b) => a[0] === b[0] && a[1] === b[1] && a[2] === b[2];
+check("infill trees: water and beige ground untouched", trEq(trAt(trRes.data, 5, 40), [136, 168, 184]) && trEq(trAt(trRes.data, 18, 40), [201, 194, 178]));
+const trCan = infillCanopyPalette("rainforest"), trBlo = infillBlossomPalette("rainforest");
+let trCanPx = 0, trBloPx = 0, trInkPx = 0;
+for (let i = 0; i < trRes.data.length; i += 3) {
+  const c = [trRes.data[i], trRes.data[i + 1], trRes.data[i + 2]];
+  if (trCan.some((p) => trEq(c, p))) trCanPx++;
+  if (trBlo.some((p) => trEq(c, p))) trBloPx++;
+  if (trEq(c, [48, 44, 38])) trInkPx++;
+}
+check("infill trees: style canopy palette, ink ring, shadow and rainforest blossom dots drawn", trRes.stats.blossoms === "style" && trCanPx >= 80 && trBloPx >= 2 && trInkPx >= 20, JSON.stringify({ trCanPx, trBloPx, trInkPx }));
+const trBuf2 = Buffer.from(trBuf);
+for (let y = 0; y < trH; y++) for (let x = 12; x < 24; x++) trPx(trBuf2, x, y, 168, 184, 120);
+const trRes2 = stampInfillTreesRgb({ data: trBuf2, width: trW, height: trH, style: "isometric", maxTrees: 4, edgeMargin: 1, searchStep: 2, waterMarginPx: 4, maxAddedFrac: 0.6, canopySizes: [[8, 8]] });
+check("infill trees: no canopy planted within waterMarginPx of water", trRes2.stats.applied === true && trRes2.stats.positions.every((p) => p[0] - 1 >= 16), JSON.stringify(trRes2.stats.positions));
+const trCap = stampInfillTreesRgb({ data: trBuf, width: trW, height: trH, maxTrees: 5, edgeMargin: 1, searchStep: 2, maxAddedFrac: 0.0001 });
+check("infill trees: maxAddedFrac cap skips stamps", trCap.stats.applied === false && trCap.stats.trees === 0);
+const trEmpty = Buffer.alloc(trW * trH * 3);
+for (let i = 0; i < trEmpty.length; i += 3) { trEmpty[i] = 136; trEmpty[i + 1] = 168; trEmpty[i + 2] = 184; }
+const trEmptyRes = stampInfillTreesRgb({ data: trEmpty, width: trW, height: trH, maxTrees: 3, searchStep: 2 });
+check("infill trees: no green parkland -> no-op", trEmptyRes.stats.applied === false && trEmptyRes.stats.trees === 0 && trEmptyRes.stats.candidates === 0);
 console.log(fails.length
   ? `iso3d-smoke: ${pass} passed, ${fails.length} failed\n  ${fails.join("\n  ")}`
   : `iso3d-smoke: ${pass} passed, 0 failed`);

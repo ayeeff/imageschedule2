@@ -60,6 +60,9 @@ import {
   isInfillEligible,
   infillGroundColor,
   ISO3D_INFILL_DEFAULTS,
+  stampInfillTrees,
+  isInfillTreeEligible,
+  ISO3D_INFILL_TREE_DEFAULTS,
 } from "./lib/iso3d_infill.mjs";
 
 const MODEL = "@cf/black-forest-labs/flux-2-klein-4b";
@@ -104,11 +107,14 @@ const LIGHT_NORMALIZE = argv.includes("--light-normalize");
 const INFILL_HOUSES = argv.includes("--infill-houses");
 const INFILL_MAX = parseInt(arg("infill-max", String(ISO3D_INFILL_DEFAULTS.maxHouses)), 10);
 if (!Number.isFinite(INFILL_MAX) || INFILL_MAX < 1 || INFILL_MAX > 60) { console.error("bad --infill-max: " + arg("infill-max", "")); process.exit(2); }
+const INFILL_TREES = argv.includes("--infill-trees");
+const INFILL_TREES_MAX = parseInt(arg("infill-trees-max", String(ISO3D_INFILL_TREE_DEFAULTS.maxTrees)), 10);
+if (!Number.isFinite(INFILL_TREES_MAX) || INFILL_TREES_MAX < 1 || INFILL_TREES_MAX > 120) { console.error("bad --infill-trees-max: " + arg("infill-trees-max", "")); process.exit(2); }
 const SEED = parseInt(arg("seed", "42"), 10);
 if (!Number.isFinite(SEED)) { console.error("bad --seed: " + arg("seed", "")); process.exit(2); }
 const RETRY_FROM = arg("retry-from", "");
 if (argv.includes("--help") || argv.includes("-h")) {
-  console.log("usage: node scripts/iso3d_batch.mjs --tiles <z<z>/<x>_<y>.png[::CLASS],...> --out <dir> [--styles all|a,b] [--input-size 1024] [--out-size 1024] [--guidance 1.0] [--seed 42] [--water-composite] [--light-normalize] [--infill-houses [--infill-max 24]] [--dry-run] [--max-calls 25]");
+  console.log("usage: node scripts/iso3d_batch.mjs --tiles <z<z>/<x>_<y>.png[::CLASS],...> --out <dir> [--styles all|a,b] [--input-size 1024] [--out-size 1024] [--guidance 1.0] [--seed 42] [--water-composite] [--light-normalize] [--infill-houses [--infill-max 24]] [--infill-trees [--infill-trees-max 48]] [--dry-run] [--max-calls 25]");
   console.log("       node scripts/iso3d_batch.mjs --retry-from <report.json> --out <dir> [--seed 43] [--water-composite] [--light-normalize] [--dry-run]");
   console.log("       every produced render also writes a reference pair <out>/pairs/<style>/z<z>/<x>_<y>.png (ORIGINAL SAT | AI RENDER); --light-normalize adds <out>/pairs-light/.");
   process.exit(0);
@@ -232,7 +238,7 @@ if (!DRY_RUN && (!ACCOUNT_ID || !API_TOKEN)) {
 
 fs.mkdirSync(OUT, { recursive: true });
 const REPORT = path.join(OUT, "report.json");
-let report = { startedAt: new Date().toISOString(), model: MODEL, inputSize: INPUT_SIZE, outSize: OUT_SIZE, guidance: GUIDANCE, seed: SEED, infill: INFILL_HOUSES ? { maxHouses: INFILL_MAX } : null, retryFrom: RETRY_FROM ? path.resolve(RETRY_FROM) : null, results: [] };
+let report = { startedAt: new Date().toISOString(), model: MODEL, inputSize: INPUT_SIZE, outSize: OUT_SIZE, guidance: GUIDANCE, seed: SEED, infill: INFILL_HOUSES || INFILL_TREES ? { maxHouses: INFILL_HOUSES ? INFILL_MAX : 0, maxTrees: INFILL_TREES ? INFILL_TREES_MAX : 0 } : null, retryFrom: RETRY_FROM ? path.resolve(RETRY_FROM) : null, results: [] };
 if (fs.existsSync(REPORT)) {
   try {
     const prev = JSON.parse(fs.readFileSync(REPORT, "utf8"));
@@ -264,30 +270,41 @@ async function sourceInfo(t) {
   // Candidate-house infill eligibility (--infill-houses). The stamp itself is
   // built per style below so stamped roofs carry the style roof palette.
   const infillEligible = isInfillEligible({ cls, builtFrac: a.structureFrac, forestFrac: a.forestFrac });
+  const treeInfillEligible = isInfillTreeEligible({ cls, forestFrac: a.forestFrac, builtFrac: a.structureFrac });
   const inputJpeg = await sharp(srcBuf)
     .resize(INPUT_SIZE, INPUT_SIZE, { fit: "fill", kernel: sharp.kernel.lanczos3 })
     .jpeg({ quality: 95, chromaSubsampling: "4:4:4" })
     .toBuffer();
-  const info = { srcBuf, rgb, a, masks: { ...masks, waterMask }, cls, routedClass, waterTruth, waterVerified, infillEligible, inputJpeg };
+  const info = { srcBuf, rgb, a, masks: { ...masks, waterMask }, cls, routedClass, waterTruth, waterVerified, infillEligible, treeInfillEligible, inputJpeg };
   sourceCache.set(t.srcPath, info);
   return info;
 }
 
-// Deterministic candidate-house infill (--infill-houses), cached per tile x
-// style: stamp same-scale, style-coloured candidate house symbols into the
-// beige interstitial ground of the bottom-right quadrant on the image sent to
-// FLUX (masked-edit stand-in; the endpoint takes no mask/denoise controls).
-// ORIGINAL srcBuf still feeds pairs, water composite and the gate masks.
+// Deterministic candidate-house (--infill-houses) and park-tree (--infill-trees)
+// infill, cached per tile x style: stamp same-scale, style-coloured symbols into
+// the image sent to FLUX (masked-edit stand-in; the endpoint takes no
+// mask/denoise controls). Houses go onto beige interstitial ground of the
+// bottom-right quadrant; trees go onto pure green parkland. ORIGINAL srcBuf
+// still feeds pairs, water composite and the gate masks.
 const infillCache = new Map();
+function blankHouseInfill(si, style) {
+  return { applied: false, eligible: si.infillEligible, maxHouses: INFILL_HOUSES ? INFILL_MAX : 0, houses: 0, style };
+}
+function blankTreeInfill(si, style) {
+  return { applied: false, eligible: si.treeInfillEligible, maxTrees: INFILL_TREES ? INFILL_TREES_MAX : 0, trees: 0, style };
+}
 async function infillInput(si, tile, style) {
-  const base = { applied: false, eligible: si.infillEligible, maxHouses: INFILL_HOUSES ? INFILL_MAX : 0, houses: 0, style };
-  if (!INFILL_HOUSES || !si.infillEligible) return { inputJpeg: si.inputJpeg, infill: base };
+  const baseHouse = blankHouseInfill(si, style);
+  const baseTree = blankTreeInfill(si, style);
+  const wantHouses = INFILL_HOUSES && si.infillEligible;
+  const wantTrees = INFILL_TREES && si.treeInfillEligible;
+  if (!wantHouses && !wantTrees) return { inputJpeg: si.inputJpeg, infill: baseHouse, treeInfill: baseTree };
   const key = tile.srcPath + ":" + style;
   if (infillCache.has(key)) return infillCache.get(key);
   // Stamp at MODEL INPUT RESOLUTION: upscale the source tile to INPUT_SIZE
   // first and scale every stamp dimension by the same factor, so the sharp
-  // roof/eave/wall/window-dot edges reach input_image_0 unblurred (stamping
-  // on a 512px tile and upscaling 2x smeared the houses into rounded blobs).
+  // roof/eave/wall/window-dot and canopy edges reach input_image_0 unblurred
+  // (stamping on a 512px tile and upscaling 2x smeared the houses into blobs).
   let baseW = 0;
   try { baseW = (await sharp(si.srcBuf).metadata()).width || 0; } catch {}
   const scale = baseW > 0 ? INPUT_SIZE / baseW : 1;
@@ -296,37 +313,65 @@ async function infillInput(si, tile, style) {
     .resize(INPUT_SIZE, INPUT_SIZE, { fit: "fill", kernel: sharp.kernel.lanczos3 })
     .png()
     .toBuffer();
-  const D = ISO3D_INFILL_DEFAULTS;
-  const inf = await stampInfillHouses({
-    srcBuf: upBuf,
-    style,
-    maxHouses: INFILL_MAX,
-    minGap: S(D.minGap),
-    edgeMargin: S(D.edgeMargin),
-    searchStep: S(D.searchStep),
-    nearBuiltMaxDist: S(D.nearBuiltMaxDist),
-    inkBandPx: S(D.inkBandPx),
-    shadowPx: S(D.shadowPx),
-    facadePx: S(D.facadePx),
-    highlightPx: S(D.highlightPx),
-    eavePx: S(D.eavePx),
-    windowPx: S(D.windowPx),
-    roofSizes: D.roofSizes.map(([w, h]) => [S(w), S(h)]),
-    groundRgb: infillGroundColor(style),
-  });
+  let buf = upBuf;
+  let houseStats = { ...baseHouse };
+  let treeStats = { ...baseTree };
+  if (wantHouses) {
+    const D = ISO3D_INFILL_DEFAULTS;
+    const inf = await stampInfillHouses({
+      srcBuf: buf,
+      style,
+      maxHouses: INFILL_MAX,
+      minGap: S(D.minGap),
+      edgeMargin: S(D.edgeMargin),
+      searchStep: S(D.searchStep),
+      nearBuiltMaxDist: S(D.nearBuiltMaxDist),
+      inkBandPx: S(D.inkBandPx),
+      shadowPx: S(D.shadowPx),
+      facadePx: S(D.facadePx),
+      highlightPx: S(D.highlightPx),
+      eavePx: S(D.eavePx),
+      windowPx: S(D.windowPx),
+      roofSizes: D.roofSizes.map(([w, h]) => [S(w), S(h)]),
+      groundRgb: infillGroundColor(style),
+    });
+    buf = inf.buf;
+    houseStats = { ...inf.stats, eligible: true, maxHouses: INFILL_MAX, inputSize: INPUT_SIZE, scale: +scale.toFixed(3), inputPath: null };
+  }
+  if (wantTrees) {
+    const T = ISO3D_INFILL_TREE_DEFAULTS;
+    const inf = await stampInfillTrees({
+      srcBuf: buf,
+      style,
+      maxTrees: INFILL_TREES_MAX,
+      minGap: S(T.minGap),
+      edgeMargin: S(T.edgeMargin),
+      searchStep: S(T.searchStep),
+      maxAddedFrac: T.maxAddedFrac,
+      inkBandPx: S(T.inkBandPx),
+      shadowPx: S(T.shadowPx),
+      highlightPx: S(T.highlightPx),
+      waterMarginPx: S(T.waterMarginPx),
+      blossomEvery: T.blossomEvery,
+      canopySizes: T.canopySizes.map(([w, h]) => [S(w), S(h)]),
+    });
+    buf = inf.buf;
+    treeStats = { ...inf.stats, eligible: true, maxTrees: INFILL_TREES_MAX, inputSize: INPUT_SIZE, scale: +scale.toFixed(3), inputPath: null };
+  }
   let inputJpeg = si.inputJpeg;
-  let infilledPath = null;
-  if (inf.stats.applied) {
+  if (houseStats.applied || treeStats.applied) {
     const infDir = path.join(OUT, "infilled", "z" + tile.z);
     fs.mkdirSync(infDir, { recursive: true });
-    infilledPath = path.join(infDir, `${tile.x}_${tile.y}-${style}.png`);
-    fs.writeFileSync(infilledPath, inf.buf);
-    inputJpeg = await sharp(inf.buf)
+    const infilledPath = path.join(infDir, `${tile.x}_${tile.y}-${style}.png`);
+    fs.writeFileSync(infilledPath, buf);
+    inputJpeg = await sharp(buf)
       .resize(INPUT_SIZE, INPUT_SIZE, { fit: "fill", kernel: sharp.kernel.lanczos3 })
       .jpeg({ quality: 95, chromaSubsampling: "4:4:4" })
       .toBuffer();
+    if (houseStats.applied) houseStats.inputPath = infilledPath;
+    if (treeStats.applied) treeStats.inputPath = infilledPath;
   }
-  const entry = { inputJpeg, infill: { ...inf.stats, eligible: true, maxHouses: INFILL_MAX, inputSize: INPUT_SIZE, scale: +scale.toFixed(3), inputPath: infilledPath } };
+  const entry = { inputJpeg, infill: houseStats, treeInfill: treeStats };
   infillCache.set(key, entry);
   return entry;
 }
@@ -335,7 +380,7 @@ let calls = 0;
 for (const task of tasks) {
   const { tile, style } = task;
   const si = await sourceInfo(tile);
-  const { inputJpeg: modelInputJpeg, infill } = await infillInput(si, tile, style);
+  const { inputJpeg: modelInputJpeg, infill, treeInfill } = await infillInput(si, tile, style);
   const pct = Math.round(si.waterTruth * 100);
   const built = buildIso3dPrompt({
     style,
@@ -365,10 +410,11 @@ for (const task of tasks) {
       blockGrid: GRID,
     },
     infill,
+    treeInfill,
     prompt: built.prompt,
   };
   if (DRY_RUN) {
-    console.log(`[dry] ${tile.label} ${style} class=${si.cls}${tile.forcedClass ? '(forced)' : ''} ref=${refChoice.refName} built=${built.hasBuilt} waterTruth=${si.waterTruth.toFixed(3)} forest=${si.a.forestFrac.toFixed(3)} struct=${si.a.structureFrac.toFixed(3)} infill=${infill.applied ? infill.houses + "houses" : "off"}`);
+    console.log(`[dry] ${tile.label} ${style} class=${si.cls}${tile.forcedClass ? '(forced)' : ''} ref=${refChoice.refName} built=${built.hasBuilt} waterTruth=${si.waterTruth.toFixed(3)} forest=${si.a.forestFrac.toFixed(3)} struct=${si.a.structureFrac.toFixed(3)} infill=${infill.applied ? infill.houses + "houses" : "off"} trees=${treeInfill.applied ? treeInfill.trees + "trees" : "off"}`);
     report.results.push({ ...baseRec, dryRun: true });
     continue;
   }

@@ -39,7 +39,7 @@
 
 import sharp from "sharp";
 import { pixelIsIso3dWater } from "./iso3d_gate.mjs";
-import { SPARSE_BUILT_MAX_FRAC, DENSE_BUILT_MIN_FRAC } from "./iso3d_prompts.mjs";
+import { SPARSE_BUILT_MAX_FRAC, DENSE_BUILT_MIN_FRAC, PARK_TREE_MIN_COVER } from "./iso3d_prompts.mjs";
 import { FOREST_MIN_COVER, FOREST_MAX_SOURCE_BUILT } from "./preflight.mjs";
 
 // Style roof palettes for stamped infill houses (RGB). Picked from each
@@ -350,6 +350,265 @@ export async function stampInfillHouses({ srcBuf, ...opts } = {}) {
     throw new Error("stampInfillHouses: expected RGB source, got " + info.channels + " channels");
   }
   const res = stampInfillHousesRgb({ data, width: info.width, height: info.height, channels: info.channels, ...opts });
+  const buf = await sharp(res.data, { raw: { width: info.width, height: info.height, channels: info.channels } }).png().toBuffer();
+  return { buf, stats: res.stats };
+}
+
+// ---------------------------------------------------------------------------
+// Deterministic park-tree infill (--infill-trees)
+// ---------------------------------------------------------------------------
+// Deterministic candidate-tree infill for LAND / WATER_STYLE tiles whose
+// source green cover (forestFrac >= PARK_TREE_MIN_COVER) carries parkland: it
+// stamps SAME-SCALE flat round top-down circular tree canopies into pure green
+// parkland pixels on the image sent to FLUX (input_image_0; masked-edit
+// stand-in, the endpoint takes no mask/denoise controls), so parks are never
+// returned as bare flat lawn. Every stamp is an ellipse canopy with a sunlit
+// highlight, a shaded lower-right crescent, a 1px ink ring, a short contact
+// shadow, and (rainforest) coral-red blossom dots; no side-view trunks.
+// Stamps must sit wholly inside green parkland with an edge margin ring and
+// stay at least waterMarginPx from any source water pixel, so canopies never
+// become a fringe along the water's edge. Selected trees are spread by a
+// deterministic hash of their position, separated by minGap pixels, capped at
+// maxTrees and maxAddedFrac of the tile.
+export const INFILL_STYLE_CANOPIES = Object.freeze({
+  studioghibli: Object.freeze([[86, 140, 78], [70, 124, 70], [104, 150, 88], [58, 108, 66]]),
+  cyberpunk: Object.freeze([[72, 126, 110], [58, 110, 98], [88, 138, 118], [64, 118, 104]]),
+  sinosphere: Object.freeze([[72, 116, 80], [58, 100, 70], [88, 126, 86], [50, 90, 64]]),
+  isometric: Object.freeze([[84, 136, 86], [66, 118, 76], [102, 148, 92], [58, 108, 72]]),
+  rainforest: Object.freeze([[54, 130, 72], [72, 146, 80], [42, 110, 66], [88, 150, 84]]),
+});
+
+export const INFILL_STYLE_BLOSSOMS = Object.freeze({
+  rainforest: Object.freeze([[206, 92, 74], [214, 116, 88]]),
+});
+
+export function infillCanopyPalette(style) {
+  return style && INFILL_STYLE_CANOPIES[style] ? INFILL_STYLE_CANOPIES[style] : null;
+}
+
+export function infillBlossomPalette(style) {
+  return style && INFILL_STYLE_BLOSSOMS[style] ? INFILL_STYLE_BLOSSOMS[style] : null;
+}
+
+export const ISO3D_INFILL_TREE_DEFAULTS = Object.freeze({
+  maxTrees: 48,
+  minGap: 2,
+  edgeMargin: 2,
+  searchStep: 4,
+  maxAddedFrac: 0.04,
+  inkBandPx: 1,
+  shadowPx: 2,
+  highlightPx: 1,
+  waterMarginPx: 5,
+  blossomEvery: 6,
+  canopySizes: Object.freeze([[8, 8], [10, 10], [12, 10], [9, 11], [11, 12], [12, 12]]),
+  inkRgb: Object.freeze([48, 44, 38]),
+  canopyRgb: Object.freeze([86, 134, 80]),
+});
+
+/**
+ * True when a tile is a built LAND / WATER_STYLE tile (source builtFrac >=
+ * SPARSE_BUILT_MAX_FRAC) with parkland greenery (source forestFrac >=
+ * PARK_TREE_MIN_COVER) eligible for deterministic candidate-tree infill.
+ * FOREST tiles already render unbroken canopy; WATER_ONLY has no land.
+ * Sparse rural tiles (built < 0.3) are excluded: stamping dozens of dark-ringed
+ * canopies on open farmland read as a settlement to FLUX and blew the
+ * built-growth and halo gates on z15/7325_14549 (source built 0.031,
+ * struct 0.14-0.46 vs 0.131 limit across all 5 styles, seed 42).
+ */
+export function isInfillTreeEligible({ cls, forestFrac = 0, builtFrac = 0 } = {}) {
+  if (cls !== "LAND" && cls !== "WATER_STYLE") return false;
+  if ((Math.max(0, Number(builtFrac) || 0)) < SPARSE_BUILT_MAX_FRAC) return false;
+  return (Math.max(0, Number(forestFrac) || 0)) >= PARK_TREE_MIN_COVER;
+}
+
+/**
+ * Pure pixel pass: stamp flat round top-down circular tree canopies into pure
+ * green parkland pixels of the tile.
+ * @returns {{data: Buffer, stats: object}}
+ */
+export function stampInfillTreesRgb({
+  data,
+  width: W,
+  height: H,
+  channels: C = 3,
+  style = null,
+  canopyColors = null,
+  blossomColors = null,
+  maxTrees = ISO3D_INFILL_TREE_DEFAULTS.maxTrees,
+  minGap = ISO3D_INFILL_TREE_DEFAULTS.minGap,
+  edgeMargin = ISO3D_INFILL_TREE_DEFAULTS.edgeMargin,
+  searchStep = ISO3D_INFILL_TREE_DEFAULTS.searchStep,
+  maxAddedFrac = ISO3D_INFILL_TREE_DEFAULTS.maxAddedFrac,
+  inkBandPx = ISO3D_INFILL_TREE_DEFAULTS.inkBandPx,
+  shadowPx = ISO3D_INFILL_TREE_DEFAULTS.shadowPx,
+  highlightPx = ISO3D_INFILL_TREE_DEFAULTS.highlightPx,
+  waterMarginPx = ISO3D_INFILL_TREE_DEFAULTS.waterMarginPx,
+  blossomEvery = ISO3D_INFILL_TREE_DEFAULTS.blossomEvery,
+  inkRgb = ISO3D_INFILL_TREE_DEFAULTS.inkRgb,
+  canopyRgb = ISO3D_INFILL_TREE_DEFAULTS.canopyRgb,
+  canopySizes = ISO3D_INFILL_TREE_DEFAULTS.canopySizes,
+} = {}) {
+  if (!data || !W || !H) throw new Error("stampInfillTreesRgb: data/width/height required");
+  const N = W * H;
+  const green = new Uint8Array(N);
+  const water = new Uint8Array(N);
+  const sourceGreens = [];
+  for (let p = 0, i = 0; p < N; p++, i += C) {
+    const r = data[i], g = data[i + 1], b = data[i + 2];
+    if (pixelIsIso3dWater(r, g, b)) { water[p] = 1; continue; }
+    if (g >= r + 6 && g >= b + 12) {
+      green[p] = 1;
+      if ((p % 41) === 0) sourceGreens.push([r, g, b]);
+    }
+  }
+  // Water clearance: grow a water distance field up to waterMarginPx so no
+  // canopy is planted as a fringe along the water's edge.
+  const wm = Math.max(0, Math.round(waterMarginPx) || 0);
+  const dist = new Int16Array(N).fill(32000);
+  if (wm > 0) {
+    const queue = new Int32Array(N);
+    let head = 0, tail = 0;
+    for (let p = 0; p < N; p++) if (water[p]) { dist[p] = 0; queue[tail++] = p; }
+    while (head < tail) {
+      const q = queue[head++];
+      const d = dist[q] + 1;
+      if (d > wm) continue;
+      const x = q % W, y = (q - x) / W;
+      for (let k = 0; k < 4; k++) {
+        const xx = x + (k === 0 ? 1 : k === 1 ? -1 : 0);
+        const yy = y + (k === 2 ? 1 : k === 3 ? -1 : 0);
+        if (xx < 0 || xx >= W || yy < 0 || yy >= H) continue;
+        const j = yy * W + xx;
+        if (dist[j] > d) { dist[j] = d; queue[tail++] = j; }
+      }
+    }
+  }
+  const plantable = new Uint8Array(N);
+  for (let p = 0; p < N; p++) if (green[p] && dist[p] > wm) plantable[p] = 1;
+
+  const b = Math.max(0, Math.round(inkBandPx) || 0);
+  const sh = Math.max(0, Math.round(shadowPx) || 0);
+  const margin = Math.max(0, Math.round(edgeMargin) || 0);
+  const step = Math.max(1, Math.round(searchStep) || 6);
+  const maxAdded = Math.max(0, Math.min(1, maxAddedFrac)) * N;
+  const sizes = canopySizes && canopySizes.length ? canopySizes : ISO3D_INFILL_TREE_DEFAULTS.canopySizes;
+  const candidates = [];
+  for (let y = margin; y < H - margin - 2; y += step) {
+    for (let x = margin; x < W - margin - 2; x += step) {
+      const variant = sizes[Math.abs((x * 7 + y * 13) % sizes.length)];
+      const cw = variant[0], ch = variant[1];
+      const wI = cw + 2 * b, hI = ch + 2 * b;
+      const bw = wI + sh, bh = hI + sh;
+      const x1 = x + bw - 1, y1 = y + bh - 1;
+      if (x1 + margin >= W || y1 + margin >= H) continue;
+      let ok = true;
+      for (let yy = y - margin; yy <= y1 + margin && ok; yy++) {
+        for (let xx = x - margin; xx <= x1 + margin; xx++) {
+          if (!plantable[yy * W + xx]) { ok = false; break; }
+        }
+      }
+      if (!ok) continue;
+      const hsh = ((Math.imul(x, 73856093) ^ Math.imul(y, 19349663)) >>> 0);
+      candidates.push({ x, y, cw, ch, bw, bh, hsh });
+    }
+  }
+  candidates.sort((a, c) => a.hsh - c.hsh || a.y - c.y || a.x - c.x);
+  const trees = [];
+  let addedPx = 0;
+  for (const c of candidates) {
+    if (trees.length >= maxTrees) break;
+    if (addedPx + c.bw * c.bh > maxAdded) continue;
+    let clash = false;
+    for (const t of trees) {
+      if (c.x < t.x + t.bw + minGap && c.x + c.bw + minGap > t.x
+        && c.y < t.y + t.bh + minGap && c.y + c.bh + minGap > t.y) { clash = true; break; }
+    }
+    if (clash) continue;
+    trees.push(c);
+    addedPx += c.bw * c.bh;
+  }
+
+  const palette = (canopyColors && canopyColors.length) ? canopyColors
+    : (infillCanopyPalette(style) || (sourceGreens.length ? sourceGreens.slice(0, 16) : null));
+  const paletteSource = (canopyColors && canopyColors.length) ? "custom"
+    : (infillCanopyPalette(style) ? "style" : (sourceGreens.length ? "source" : "default"));
+  const blossoms = (blossomColors && blossomColors.length) ? blossomColors : infillBlossomPalette(style);
+  const out = Buffer.from(data);
+  const setPx = (x, y, rgb) => {
+    const i = (y * W + x) * C;
+    out[i] = rgb[0]; out[i + 1] = rgb[1]; out[i + 2] = rgb[2];
+  };
+  const paintEllipse = (cx, cy, rx, ry, rgb) => {
+    const x0 = Math.max(0, Math.floor(cx - rx)), x1 = Math.min(W - 1, Math.ceil(cx + rx));
+    const y0 = Math.max(0, Math.floor(cy - ry)), y1 = Math.min(H - 1, Math.ceil(cy + ry));
+    for (let yy = y0; yy <= y1; yy++) {
+      for (let xx = x0; xx <= x1; xx++) {
+        const dx = (xx - cx) / Math.max(0.5, rx), dy = (yy - cy) / Math.max(0.5, ry);
+        if (dx * dx + dy * dy <= 1.0) setPx(xx, yy, rgb);
+      }
+    }
+  };
+  const hi = Math.max(1, Math.round(highlightPx) || 1);
+  const every = Math.max(1, Math.round(blossomEvery) || 6);
+  trees.forEach((t, idx) => {
+    const pick = Math.abs(t.x * 31 + t.y * 17);
+    const col = palette && palette.length ? palette[pick % palette.length] : canopyRgb;
+    const cx = t.x + b + (t.cw - 1) / 2, cy = t.y + b + (t.ch - 1) / 2;
+    const rx = t.cw / 2, ry = t.ch / 2;
+    if (sh > 0) paintEllipse(cx + sh, cy + sh, rx, ry, shadeRgb(col, 0.5));
+    if (b > 0) paintEllipse(cx, cy, rx + b, ry + b, inkRgb);
+    paintEllipse(cx, cy, rx, ry, col);
+    paintEllipse(cx + t.cw * 0.18, cy + t.ch * 0.18, rx * 0.36, ry * 0.36, shadeRgb(col, 0.84));
+    paintEllipse(cx - t.cw * 0.18, cy - t.ch * 0.18, rx * 0.30, ry * 0.30, shadeRgb(col, 1.16, 8));
+    if (blossoms && blossoms.length && (idx % every) === every - 1) {
+      const dot = Math.max(1, Math.min(3, hi));
+      const spots = [[cx - t.cw * 0.22, cy + t.ch * 0.08], [cx + t.cw * 0.16, cy - t.ch * 0.14], [cx + t.cw * 0.06, cy + t.ch * 0.24]];
+      for (const [sx, sy] of spots) {
+        const rgb = blossoms[(idx + Math.round(sx + sy)) % blossoms.length];
+        for (let yy = 0; yy < dot; yy++) for (let xx = 0; xx < dot; xx++) {
+          const px = Math.round(sx) + xx, py = Math.round(sy) + yy;
+          if (px >= 0 && px < W && py >= 0 && py < H) setPx(px, py, rgb);
+        }
+      }
+    }
+  });
+  return {
+    data: out,
+    stats: {
+      applied: trees.length > 0,
+      width: W,
+      height: H,
+      style: style || null,
+      palette: paletteSource,
+      blossoms: blossoms && blossoms.length ? "style" : "off",
+      detail: { inkBandPx: b, shadowPx: sh, highlightPx: hi },
+      trees: trees.length,
+      candidates: candidates.length,
+      maxTrees,
+      minGap,
+      edgeMargin: margin,
+      waterMarginPx: wm,
+      blossomEvery: every,
+      addedFrac: +(addedPx / N).toFixed(4),
+      maxAddedFrac: +maxAddedFrac.toFixed(4),
+      positions: trees.map((t) => [t.x, t.y, t.cw, t.ch]),
+    },
+  };
+}
+
+/**
+ * Buffer wrapper: decode an encoded source image, run stampInfillTreesRgb,
+ * and return a PNG buffer of the stamped tile.
+ * @returns {Promise<{buf: Buffer, stats: object}>}
+ */
+export async function stampInfillTrees({ srcBuf, ...opts } = {}) {
+  if (!srcBuf) throw new Error("stampInfillTrees: srcBuf required");
+  const { data, info } = await sharp(srcBuf).removeAlpha().raw().toBuffer({ resolveWithObject: true });
+  if (info.channels !== 3 && info.channels !== 4) {
+    throw new Error("stampInfillTrees: expected RGB source, got " + info.channels + " channels");
+  }
+  const res = stampInfillTreesRgb({ data, width: info.width, height: info.height, channels: info.channels, ...opts });
   const buf = await sharp(res.data, { raw: { width: info.width, height: info.height, channels: info.channels } }).png().toBuffer();
   return { buf, stats: res.stats };
 }

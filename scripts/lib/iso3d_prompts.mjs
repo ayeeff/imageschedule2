@@ -105,6 +105,32 @@ export function infillHousesClause(cls, style = null) {
   return `Edit this isometric 3D GIS map render. ${keep} In the bottom-right quadrant, populate the empty interstitial ground lots between the existing building blocks and along the gray roads with ${house}; ${rows};${ground} ${noOverlap}`;
 }
 
+// Tile life-details clauses: tiny styled life on the rendered tile (cars and
+// pedestrians on the roads/walkways, boats on open water), matching the life
+// details of the regenerated class references. Class-safe variants: LAND omits
+// every water noun (W5), WATER_ONLY keeps only the boats sentence and a
+// building-free tail (W6), FOREST stays pure canopy (empty string).
+export const TILE_CARS_CLAUSE =
+  "Populate the gray roads with small, crisp, sharp-edged cars aligned parallel to the lane markings with subtle contact shadows, styled to match the scene.";
+export const TILE_PEDESTRIANS_LAND_CLAUSE =
+  "Add tiny, cleanly rendered pedestrians walking along sidewalks, pedestrian walkways, and park paths, dressed in clothing matching the scene's style.";
+export const TILE_PEDESTRIANS_WATER_CLAUSE =
+  "Add tiny, cleanly rendered pedestrians walking along sidewalks, waterfront walkways, and park paths, dressed in clothing matching the scene's style.";
+export const TILE_BOATS_CLAUSE =
+  "On any open water bodies present, place a few small, distinct boats and watercraft aligned with the shoreline and channel direction with soft ripples and contact shadows, styled to match the scene and kept well clear of land and bridges.";
+export const TILE_SHARP_TAIL_BUILT =
+  "Keep all outlines, edges, and textures sharp and consistent in scale with the existing buildings.";
+export const TILE_SHARP_TAIL_GROUND =
+  "Keep all outlines, edges, and textures sharp and consistent in scale with the existing map features.";
+
+export function tileLifeClause(cls, hasBuilt = true) {
+  const tail = hasBuilt ? TILE_SHARP_TAIL_BUILT : TILE_SHARP_TAIL_GROUND;
+  if (cls === "LAND") return `${TILE_CARS_CLAUSE} ${TILE_PEDESTRIANS_LAND_CLAUSE} ${tail}`;
+  if (cls === "WATER_STYLE") return `${TILE_CARS_CLAUSE} ${TILE_PEDESTRIANS_WATER_CLAUSE} ${TILE_BOATS_CLAUSE} ${tail}`;
+  if (cls === "WATER_ONLY") return `${TILE_BOATS_CLAUSE} ${TILE_SHARP_TAIL_GROUND}`;
+  return "";
+}
+
 // 2.5D prefixes/suffixes without any building noun, used on tiles with no
 // building footprint (sparse LAND, FOREST) and on open water. Keeping them
 // noun-free is what makes S3-built-noun-without-footprint enforceable.
@@ -335,6 +361,13 @@ export function buildIso3dPrompt({
   const infillHouses = hasBuilt && built >= SPARSE_BUILT_MAX_FRAC && built < DENSE_BUILT_MIN_FRAC
     ? " " + infillHousesClause(cls, style)
     : "";
+  // Life details only where an existing urban fabric can host them: on sparse
+  // built tiles (built < SPARSE_BUILT_MAX_FRAC) the cars/pedestrians wording
+  // made FLUX invent a whole street grid and town on empty ground (z15/19187_13540
+  // and z15/7325_14549 failed built-growth/halo on every seed, while the same
+  // tiles passed without the clause). WATER_ONLY keeps its boats sentence.
+  const lifeAllowed = cls === "WATER_ONLY" || (cls !== "FOREST" && hasBuilt && built >= SPARSE_BUILT_MAX_FRAC);
+  const lifeClause = lifeAllowed ? tileLifeClause(cls, hasBuilt) : "";
   const greenCover = Math.max(0, Number(forestFrac) || 0);
   const parkTrees = greenCover >= PARK_TREE_MIN_COVER
     ? " " + PARK_TREE_CLAUSE + (cls === "WATER_STYLE" ? " Keep the canopies on the green land parcels, not as a fringe along the water's edge." : "")
@@ -355,6 +388,7 @@ export function buildIso3dPrompt({
       DRY_LAND_CLAUSE,
       suffix,
       FULL_BLEED_CLAUSE,
+      lifeClause.trim(),
       infillHouses.trim(),
     ]
       .filter(Boolean)
@@ -380,20 +414,21 @@ export function buildIso3dPrompt({
       .join(" ");
   } else if (cls === "WATER_ONLY") {
     const waterClause = hasWater
-      ? ` CRITICAL: ${pct} of input_image_0 is verified open water — keep all blue water areas 100% calm, empty, flat stylized water with ZERO structures inside. Keep water covering that same ${pct} share in the same location: never shrink, widen, or add water.`
+      ? ` CRITICAL: ${pct} of input_image_0 is verified open water — keep all blue water areas 100% calm, open, flat stylized water with ZERO structures inside. Keep water covering that same ${pct} share in the same location: never shrink, widen, or add water.`
       : "";
     prompt = [
       AXONOMETRIC_25D_WATER_PREFIX,
       tokens,
       `2.5D axonometric surface styling: ${waterSurface} filling the regions marked as water in input_image_0, with clean natural stylized shoreline edges matching input_image_0.`,
       waterClause.trim(),
-      "Keep all open water completely empty and calm.",
+      "Keep all open water calm and open, with no structures on it.",
       bridgeRule.trim(),
       PRESERVE_ONLY_CLAUSE,
       anchor.trim(),
       "Use input_image_1 (palette and linework swatch card) ONLY for water colour, ripple linework, and ink style; it is a colour and ink swatch with no scene, so NEVER copy or invent layout or geometry from it. Do not widen or decorate the shoreline: no beach, no sand, no rocks, no trees, no land strip along the water's edge.",
       AXONOMETRIC_25D_WATER_SUFFIX,
       FULL_BLEED_CLAUSE,
+      lifeClause.trim(),
     ]
       .filter(Boolean)
       .join(" ");
@@ -407,7 +442,7 @@ export function buildIso3dPrompt({
       sparseClause.trim(),
       denseClause.trim(),
       parkTrees.trim(),
-      `CRITICAL: ${pct} of input_image_0 is verified open water marked as blue rippled water — keep all blue water areas 100% calm, empty, flat stylized water with ZERO structures inside. Keep water covering that same ${pct} share in the same location: never shrink, widen, or add water.`,
+      `CRITICAL: ${pct} of input_image_0 is verified open water marked as blue rippled water — keep all blue water areas 100% calm, open, flat stylized water with ZERO structures inside. Keep water covering that same ${pct} share in the same location: never shrink, widen, or add water.`,
       bridgeRule.trim(),
       UNIFIED_WATER_RULE,
       "Keep all remaining land dry solid ground.",
@@ -416,6 +451,7 @@ export function buildIso3dPrompt({
       "Use input_image_1 (palette and linework swatch card) ONLY for style, sand palette, linework and water palette; it is a colour and ink swatch with no scene, so NEVER copy or invent layout or geometry from it. Keep the water boundary exactly where input_image_0 shows it: do not widen, shrink, or reshape the water; no rocks or tree fringe along the water's edge.",
       suffix,
       FULL_BLEED_CLAUSE,
+      lifeClause.trim(),
       infillHouses.trim(),
     ]
       .filter(Boolean)

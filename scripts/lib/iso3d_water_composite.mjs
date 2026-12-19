@@ -46,7 +46,7 @@ function hexToRgb(hex) {
  * style      iso3d style key
  * Returns { rgb, applied, stats }.
  */
-export function compositeIso3dWaterRgb({ renderRgb, sourceRgb, style, grid = 16 } = {}) {
+export function compositeIso3dWaterRgb({ renderRgb, sourceRgb, style, grid = 16, preserveBoats = true, boatMinAreaPx = null, boatMaxAreaFrac = 0.004, boatMaxDimFrac = 0.08, boatShoreMarginFrac = 0.025, boatMinContrast = 45 } = {}) {
   const G = grid;
   const W = renderRgb.width, H = renderRgb.height;
   const srcW = sourceRgb.width, srcH = sourceRgb.height;
@@ -127,6 +127,95 @@ export function compositeIso3dWaterRgb({ renderRgb, sourceRgb, style, grid = 16 
     ground[b * 3] = r; ground[b * 3 + 1] = g; ground[b * 3 + 2] = bl;
   }
 
+  // Boat preservation inside the source water footprint: a painted boat is a
+  // small, high-contrast, non-water blob sitting fully in open water away from
+  // the shoreline. Without this, the footprint repaint erased every boat the
+  // tile prompt asked for. Shore-touching, green or over-large anomalies are
+  // not boats and are repainted as before.
+  const preserve = new Uint8Array(W * H);
+  let boatsPreserved = 0, boatPixels = 0;
+  if (preserveBoats) {
+    const N = W * H;
+    const inFoot = new Uint8Array(N);
+    for (let y = 0; y < H; y++) {
+      for (let x = 0; x < W; x++) {
+        const bi = blockIdx[y * W + x];
+        if (dil.data[bi] && srcWaterAt(x, y)) inFoot[y * W + x] = 1;
+      }
+    }
+    const marginPx = Math.max(2, Math.round(Math.min(W, H) * boatShoreMarginFrac));
+    const shoreDist = new Int16Array(N).fill(32000);
+    {
+      const queue = new Int32Array(N);
+      let head = 0, tail = 0;
+      for (let p = 0; p < N; p++) if (!inFoot[p]) { shoreDist[p] = 0; queue[tail++] = p; }
+      while (head < tail) {
+        const q = queue[head++];
+        const d = shoreDist[q] + 1;
+        if (d > marginPx) continue;
+        const x = q % W, y = (q - x) / W;
+        for (let k = 0; k < 4; k++) {
+          const xx = x + (k === 0 ? 1 : k === 1 ? -1 : 0);
+          const yy = y + (k === 2 ? 1 : k === 3 ? -1 : 0);
+          if (xx < 0 || xx >= W || yy < 0 || yy >= H) continue;
+          const j = yy * W + xx;
+          if (shoreDist[j] > d) { shoreDist[j] = d; queue[tail++] = j; }
+        }
+      }
+    }
+    const minArea = boatMinAreaPx != null ? boatMinAreaPx : Math.max(12, Math.round(N * 0.00003));
+    const maxArea = Math.max(minArea, Math.round(N * boatMaxAreaFrac));
+    const maxDim = Math.max(2, Math.round(Math.max(W, H) * boatMaxDimFrac));
+    const visited = new Uint8Array(N);
+    const stack = new Int32Array(N);
+    for (let p0 = 0; p0 < N; p0++) {
+      if (visited[p0] || !inFoot[p0]) continue;
+      const i0 = p0 * 3;
+      if (pixelIsStyleWater(style, renderRgb.data[i0], renderRgb.data[i0 + 1], renderRgb.data[i0 + 2])) continue;
+      let sp = 0;
+      stack[sp++] = p0;
+      visited[p0] = 1;
+      let comp = [];
+      let minX = W, maxX = 0, minY = H, maxY = 0, minShore = 32000;
+      let sumR = 0, sumG = 0, sumB = 0;
+      let tooBig = false;
+      while (sp > 0) {
+        const q = stack[--sp];
+        const x = q % W, y = (q - x) / W;
+        if (x < minX) minX = x; if (x > maxX) maxX = x;
+        if (y < minY) minY = y; if (y > maxY) maxY = y;
+        if (shoreDist[q] < minShore) minShore = shoreDist[q];
+        if (!tooBig) {
+          const i = q * 3;
+          sumR += renderRgb.data[i]; sumG += renderRgb.data[i + 1]; sumB += renderRgb.data[i + 2];
+          comp.push(q);
+          if (comp.length > maxArea) { tooBig = true; comp = []; }
+        }
+        for (let k = 0; k < 4; k++) {
+          const xx = x + (k === 0 ? 1 : k === 1 ? -1 : 0);
+          const yy = y + (k === 2 ? 1 : k === 3 ? -1 : 0);
+          if (xx < 0 || xx >= W || yy < 0 || yy >= H) continue;
+          const j = yy * W + xx;
+          if (visited[j] || !inFoot[j]) continue;
+          const ij = j * 3;
+          if (pixelIsStyleWater(style, renderRgb.data[ij], renderRgb.data[ij + 1], renderRgb.data[ij + 2])) continue;
+          visited[j] = 1;
+          stack[sp++] = j;
+        }
+      }
+      if (tooBig || comp.length < minArea) continue;
+      if ((maxX - minX + 1) > maxDim || (maxY - minY + 1) > maxDim) continue;
+      if (minShore < marginPx) continue;
+      const mr = sumR / comp.length, mg = sumG / comp.length, mb = sumB / comp.length;
+      if (mg > Math.max(mr, mb) + 10) continue; // green tree fringe, not a boat
+      const contrast = Math.hypot(mr - target[0], mg - target[1], mb - target[2]);
+      if (contrast < boatMinContrast) continue;
+      for (const q of comp) preserve[q] = 1;
+      boatsPreserved++;
+      boatPixels += comp.length;
+    }
+  }
+
   let painted = 0, filled = 0;
   for (let y = 0; y < H; y++) {
     for (let x = 0; x < W; x++) {
@@ -134,6 +223,7 @@ export function compositeIso3dWaterRgb({ renderRgb, sourceRgb, style, grid = 16 
       const i = (y * W + x) * 3;
       const r = renderRgb.data[i], g = renderRgb.data[i + 1], b = renderRgb.data[i + 2];
       if (dil.data[bi] && srcWaterAt(x, y)) {
+        if (preserve[y * W + x]) continue;
         const lum = 0.299 * r + 0.587 * g + 0.114 * b;
         const f = meanLum ? 1 + 0.14 * Math.max(-0.5, Math.min(0.5, (lum - meanLum) / meanLum)) : 1;
         out[i] = Math.max(0, Math.min(255, Math.round(target[0] * f)));
@@ -160,6 +250,8 @@ export function compositeIso3dWaterRgb({ renderRgb, sourceRgb, style, grid = 16 
       filledPixels: filled,
       paintedFrac: +(painted / total).toFixed(4),
       filledFrac: +(filled / total).toFixed(4),
+      boatsPreserved,
+      boatPixels,
     },
   };
 }
@@ -168,7 +260,7 @@ export function compositeIso3dWaterRgb({ renderRgb, sourceRgb, style, grid = 16 
  * Buffer wrapper: decode render PNG/JPEG, load the source tile at 256 (same
  * measurement the gate uses), run the pure core and re-encode PNG.
  */
-export async function compositeIso3dWater({ renderBuf, sourceBuf, style, grid = 16 } = {}) {
+export async function compositeIso3dWater({ renderBuf, sourceBuf, style, grid = 16, ...opts } = {}) {
   const { data, info } = await sharp(renderBuf)
     .removeAlpha()
     .raw()
@@ -176,7 +268,7 @@ export async function compositeIso3dWater({ renderBuf, sourceBuf, style, grid = 
   if (info.channels !== 3) throw new Error("iso3d-water-composite: expected 3 channels, got " + info.channels);
   const renderRgb = { data, width: info.width, height: info.height };
   const sourceRgb = await loadIso3dRgb(sourceBuf, 256);
-  const core = compositeIso3dWaterRgb({ renderRgb, sourceRgb, style, grid });
+  const core = compositeIso3dWaterRgb({ renderRgb, sourceRgb, style, grid, ...opts });
   if (!core.applied) return { buf: renderBuf, applied: false, stats: core.stats };
   const buf = await sharp(Buffer.from(core.rgb.data), {
     raw: { width: core.rgb.width, height: core.rgb.height, channels: 3 },
