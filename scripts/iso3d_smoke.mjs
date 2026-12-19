@@ -1098,6 +1098,37 @@ check("water composite: no water source and no render water is a no-op", noop.ap
 const again = compositeIso3dWaterRgb({ renderRgb: beigeRender, sourceRgb: baySrc, style: "cyberpunk", grid: G });
 const twice = compositeIso3dWaterRgb({ renderRgb: again.rgb, sourceRgb: baySrc, style: "cyberpunk", grid: G });
 check("water composite: second pass repaints nothing new", twice.stats.filledPixels === 0 && twice.stats.paintedFrac === again.stats.paintedFrac);
+// Thin source water: no block reaches the 30% water-mask floor, so the block
+// mask is empty; the compositor must not erase styled pond pixels sitting on
+// real source-water pixels (z15/29147_12886 dropped its 1.9% pond to 0).
+const thinSrc = makeRgb(BEIGE);
+for (let b = 0; b < 11; b++) paintRect(thinSrc, b * 16, 0, b * 16 + 8, 8, CYAN); // 11 blocks x 25% water
+const thinMasks = buildIso3dSourceMasks(thinSrc, G);
+const thinStyle = "cyberpunk";
+const thinHex = ISO3D_WATER_HEX[thinStyle].replace(/^#/, "");
+const thinTone = [parseInt(thinHex.slice(0, 2), 16), parseInt(thinHex.slice(2, 4), 16), parseInt(thinHex.slice(4, 6), 16)];
+const thinRender = makeRgb(BEIGE);
+paintRect(thinRender, 0, 0, 176, 16, thinTone); // 11 full styled blocks over the thin pond
+const thinDefault = compositeIso3dWaterRgb({ renderRgb: thinRender, sourceRgb: thinSrc, style: thinStyle, grid: G });
+const thinDefaultAfter = analyzeIso3dRgb(thinDefault.rgb, { grid: G, style: thinStyle });
+check("water composite: thin-water fallback is off by default so dry LAND tiles are untouched", thinDefault.stats.paintedPixels === 0 && thinDefault.stats.filledPixels > 0 && thinDefaultAfter.waterFrac === 0, "painted=" + thinDefault.stats.paintedPixels + " wf=" + thinDefaultAfter.waterFrac);
+const thinComp = compositeIso3dWaterRgb({ renderRgb: thinRender, sourceRgb: thinSrc, style: thinStyle, grid: G, thinWater: true });
+const thinAfter = analyzeIso3dRgb(thinComp.rgb, { grid: G, style: thinStyle });
+const thinSig = analyzeIso3dBlockSignature(thinComp.rgb, { style: thinStyle, grid: G });
+const thinWaterFrac = 11 * 64 / 65536;
+check("water composite: thin source water (empty block mask) keeps source-water pixels and flattens the rest", [...thinMasks.waterMask.data].every((v) => v === 0) && thinComp.stats.paintedPixels === 704 && thinComp.stats.filledPixels > 0 && thinAfter.waterFrac > 0 && Math.abs(thinAfter.waterFrac - thinWaterFrac) < 0.0005 && thinSig.waterBlocks === 0, `wf=${thinAfter.waterFrac} filled=${thinComp.stats.filledPixels} blocks=${thinSig.waterBlocks}`);
+const thinGate = evaluateIso3dGate({
+  renderRgb: thinComp.rgb,
+  sourceWaterFrac: thinWaterFrac,
+  sourceWaterVerified: true,
+  waterMask: thinMasks.waterMask,
+  builtMask: thinMasks.builtMask,
+  sourceBuiltFrac: 0,
+  forestFrac: 0,
+  style: thinStyle,
+  grid: G,
+});
+check("water composite: thin source water keeps a non-zero render water fraction so the water guard applies", thinGate.guard && thinGate.guard.apply === true && !thinGate.failures.some((f) => f.includes("water")), thinGate.failures.join(","));
 
 // ---------------------------------------------------------------------------
 // Global light normalization + light benchmark (lib/iso3d_lightnorm.mjs)
@@ -1536,6 +1567,22 @@ check("style transfer: structure/green/water block masks locked across styles", 
 const stConsistency = evaluateIso3dConsistency({ tile: "t-style-transfer", renders: stRenders });
 check("style transfer: five styles pass consistency gate with IoU 1", stConsistency.ok === true && stConsistency.metrics.structureIoU === 1 && stConsistency.metrics.greenIoU === 1, stConsistency.failures.join(","));
 check("style transfer: zero structure spread across derived styles", stConsistency.metrics.structureSpread === 0 && stConsistency.metrics.greenSpread === 0, JSON.stringify(stConsistency.metrics));
+let stPostCalls = 0;
+const stPost = transferIso3dStyleRgb({
+  baseRgb: stBase, baseStyle: "isometric", targetStyle: "cyberpunk", grid: G,
+  postProcess: (rgb) => {
+    stPostCalls++;
+    const d = Buffer.alloc(rgb.data.length);
+    for (let i = 0; i < d.length; i += 3) { d[i] = 200; d[i + 1] = 195; d[i + 2] = 180; }
+    return { data: d, width: rgb.width, height: rgb.height };
+  },
+});
+const stPostSig = analyzeIso3dBlockSignature({ data: Buffer.from(stPost.data), width: stPost.width, height: stPost.height }, { style: "cyberpunk", grid: G });
+let stPostLocked = true;
+for (let i = 0; i < G * G; i++) {
+  if (!!stPostSig.structure[i] !== !!stBaseSig.structure[i] || !!stPostSig.green[i] !== !!stBaseSig.green[i] || !!stPostSig.water[i] !== !!stBaseSig.water[i]) stPostLocked = false;
+}
+check("style transfer: postProcess runs before signature repair and the result is re-locked to the base classes", stPostCalls === 1 && stPost.stats.matched === true && stPost.stats.mismatches === 0 && stPostLocked, "calls=" + stPostCalls + " mismatches=" + stPost.stats.mismatches + " locked=" + stPostLocked);
 // ---------------------------------------------------------------------------
 // Photographic surface pipeline (lib/iso3d_photo.mjs + photoreal prompt vocabulary)
 // ---------------------------------------------------------------------------

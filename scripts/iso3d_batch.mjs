@@ -52,7 +52,7 @@ import {
   evaluateIso3dBenchmarkGates,
   ISO3D_CONSISTENCY_LIMITS,
 } from "./lib/iso3d_gate.mjs";
-import { compositeIso3dWater } from "./lib/iso3d_water_composite.mjs";
+import { compositeIso3dWater, compositeIso3dWaterRgb } from "./lib/iso3d_water_composite.mjs";
 import { normalizeIso3dLight } from "./lib/iso3d_lightnorm.mjs";
 import {
   composeIso3dPairBuf,
@@ -328,7 +328,7 @@ if (RETRY_FROM) {
   const styleOrder = TWO_STAGE ? [BASE_STYLE, ...STYLES.filter((s) => s !== BASE_STYLE)] : STYLES;
   for (const style of styleOrder) tasks.push({ tile, style });
 }
-const perStylePaid = PER_STYLE_DIFFUSION || GEOMETRY_PROXY;
+const perStylePaid = PER_STYLE_DIFFUSION || (GEOMETRY_PROXY && !TWO_STAGE);
 const paidTaskList = TWO_STAGE && !perStylePaid ? tasks.filter((t) => t.style === BASE_STYLE) : tasks;
 if (!DRY_RUN && !REUSE_BASE && !DETERMINISTIC_SPARSE && paidTaskList.length > MAX_CALLS) {
   console.error(`refusing ${paidTaskList.length} paid calls (cap ${MAX_CALLS}); raise --max-calls to proceed`);
@@ -341,7 +341,7 @@ if (!DRY_RUN && !REUSE_BASE && !DETERMINISTIC_SPARSE && (!ACCOUNT_ID || !API_TOK
 
 fs.mkdirSync(OUT, { recursive: true });
 const REPORT = path.join(OUT, "report.json");
-let report = { startedAt: new Date().toISOString(), model: MODEL, inputSize: INPUT_SIZE, outSize: OUT_SIZE, guidance: GUIDANCE, seed: SEED, deterministic: DETERMINISTIC_SPARSE ? { enabled: true, maxBuilt: DET_MAX_BUILT } : null, twoStage: TWO_STAGE ? { enabled: true, baseStyle: BASE_STYLE, reuseBaseDir: REUSE_BASE || null, perStyleDiffusion: PER_STYLE_DIFFUSION } : null, proxy: GEOMETRY_PROXY ? { enabled: true, maxBuilt: PROXY_MAX_BUILT, minSideOut: PROXY_MIN_SIDE, maskInput: false, maskDetached: true, styleWorkflow: "per-style-flux", fallback: true, plateMode: "cue", detail: { minBoxShare: ISO3D_PROXY_DEFAULTS.detailMinBoxShare, orientMinBins: ISO3D_PROXY_DEFAULTS.detailOrientMinBins, texMinFrac: ISO3D_PROXY_DEFAULTS.detailTexMinFrac, rerouteRecallMin: ISO3D_PROXY_DEFAULTS.detailRerouteRecallMin, maxReroutes: ISO3D_PROXY_DEFAULTS.detailMaxReroutes } } : null, infill: INFILL_HOUSES || INFILL_TREES ? { maxHouses: INFILL_HOUSES ? INFILL_MAX : 0, maxTrees: INFILL_TREES ? INFILL_TREES_MAX : 0 } : null, retryFrom: RETRY_FROM ? path.resolve(RETRY_FROM) : null, photo: { plate: PHOTO_PLATE ? { enabled: true, grain: true, outlineSoften: true, ao: true, shadow: true, hillshade: true, curbAO: true } : { enabled: false }, proxyVegetation: { enabled: PROXY_VEGETATION, styles: PROXY_VEGETATION_STYLES }, grade: PHOTO_GRADE ? { enabled: true, strength: GRADE_STRENGTH } : { enabled: false }, detailRefine: DETAIL_REFINE ? { enabled: true, strength: DETAIL_REFINE_STRENGTH } : { enabled: false } }, results: [] };
+let report = { startedAt: new Date().toISOString(), model: MODEL, inputSize: INPUT_SIZE, outSize: OUT_SIZE, guidance: GUIDANCE, seed: SEED, deterministic: DETERMINISTIC_SPARSE ? { enabled: true, maxBuilt: DET_MAX_BUILT } : null, twoStage: TWO_STAGE ? { enabled: true, baseStyle: BASE_STYLE, reuseBaseDir: REUSE_BASE || null, perStyleDiffusion: PER_STYLE_DIFFUSION } : null, proxy: GEOMETRY_PROXY ? { enabled: true, maxBuilt: PROXY_MAX_BUILT, minSideOut: PROXY_MIN_SIDE, maskInput: false, maskDetached: true, styleWorkflow: (TWO_STAGE && !PER_STYLE_DIFFUSION) ? "base-flux+derived-style-transfer" : "per-style-flux", fallback: true, plateMode: "cue", detail: { minBoxShare: ISO3D_PROXY_DEFAULTS.detailMinBoxShare, orientMinBins: ISO3D_PROXY_DEFAULTS.detailOrientMinBins, texMinFrac: ISO3D_PROXY_DEFAULTS.detailTexMinFrac, rerouteRecallMin: ISO3D_PROXY_DEFAULTS.detailRerouteRecallMin, maxReroutes: ISO3D_PROXY_DEFAULTS.detailMaxReroutes } } : null, infill: INFILL_HOUSES || INFILL_TREES ? { maxHouses: INFILL_HOUSES ? INFILL_MAX : 0, maxTrees: INFILL_TREES ? INFILL_TREES_MAX : 0 } : null, retryFrom: RETRY_FROM ? path.resolve(RETRY_FROM) : null, photo: { plate: PHOTO_PLATE ? { enabled: true, grain: true, outlineSoften: true, ao: true, shadow: true, hillshade: true, curbAO: true } : { enabled: false }, proxyVegetation: { enabled: PROXY_VEGETATION, styles: PROXY_VEGETATION_STYLES }, grade: PHOTO_GRADE ? { enabled: true, strength: GRADE_STRENGTH } : { enabled: false }, detailRefine: DETAIL_REFINE ? { enabled: true, strength: DETAIL_REFINE_STRENGTH } : { enabled: false } }, results: [] };
 if (fs.existsSync(REPORT)) {
   try {
     const prev = JSON.parse(fs.readFileSync(REPORT, "utf8"));
@@ -793,10 +793,13 @@ for (const task of tasks) {
   const px = GEOMETRY_PROXY && !detEligible
     ? await proxyInfo(si, tile)
     : { active: false, route: { sparse: false, reason: "disabled-or-deterministic" } };
-  // Proxy rows never take the 0-call derived recolor path: every style runs its
-  // own FLUX style-workflow call. --per-style-diffusion extends that dispatch to
-  // non-proxy rows as well.
-  const proxyStyleDispatch = px.active || (TWO_STAGE && PER_STYLE_DIFFUSION);
+  // Under --two-stage, proxy rows follow the same geometry-locked pipeline as
+  // every other row: only the base style runs FLUX (through the proxy cue
+  // plate + proxy QA/reroute) and the other four styles are derived from that
+  // base render with transferIso3dStyleRgb, so all five styles share one block
+  // signature (C1). Without --two-stage (or with --per-style-diffusion) every
+  // style still runs its own FLUX style-workflow call.
+  const proxyStyleDispatch = px.active ? (!TWO_STAGE || PER_STYLE_DIFFUSION) : (TWO_STAGE && PER_STYLE_DIFFUSION);
   const isDerived = TWO_STAGE && style !== BASE_STYLE && !detEligible && !proxyStyleDispatch;
   let infill, treeInfill, preGrain, photoPlate, finalInputJpeg;
   if (isDerived) {
@@ -890,7 +893,7 @@ for (const task of tasks) {
           inputMode: "proxy_input.png(cue-plate)+swatch",
           maskInput: false,
           maskDetached: true,
-          styleWorkflow: "per-style-flux",
+          styleWorkflow: isDerived ? "style-transfer-from-base" : ((TWO_STAGE && !PER_STYLE_DIFFUSION) ? "base-flux" : "per-style-flux"),
         } : {}),
       },
     } : {}),
@@ -912,6 +915,7 @@ for (const task of tasks) {
     let gateSourceBuiltFrac = si.a.structureFrac;
     let photoGrade = { applied: false };
     let detailRefine = { applied: false };
+    let transferWaterComposite = null;
     if (detEligible) {
       // Near-empty tile: bypass diffusion and render the deterministic 2.5D plate.
       // Dark olive/green clumps that the flat cover mask calls structure are
@@ -934,14 +938,31 @@ for (const task of tasks) {
       // Two-stage style run: recolour the canonical base render into this
       // style with its block geometry signature locked (0 paid calls).
       const entry = await baseRgbEntry(tile);
-      const tr = transferIso3dStyleRgb({
+      const trOpts = {
         baseRgb: entry.rgb,
         baseStyle: BASE_STYLE,
         targetStyle: style,
         grid: GRID,
         applyGrade: PHOTO_GRADE,
         gradeStrength: GRADE_STRENGTH,
-      });
+      };
+      if (WATER_COMPOSITE) {
+        // Composite water BEFORE the transfer signature repair so the finished
+        // derived render keeps the base's exact block signature (C1) even when
+        // the water pass repaints thin ponds or flattens invented water.
+        trOpts.postProcess = (rgb) => {
+          const comp = compositeIso3dWaterRgb({
+            renderRgb: rgb,
+            sourceRgb: si.rgb,
+            style,
+            grid: GRID,
+            thinWater: si.waterVerified,
+          });
+          transferWaterComposite = { applied: comp.applied, ...comp.stats };
+          return comp.rgb;
+        };
+      }
+      const tr = transferIso3dStyleRgb(trOpts);
       photoGrade = tr.stats.photoGrade || { applied: false };
       outBuf = await sharp(
         Buffer.from(tr.data.buffer, tr.data.byteOffset, tr.data.byteLength),
@@ -976,7 +997,7 @@ for (const task of tasks) {
     // through the style workflow with the mask detached; if it still lacks
     // interior detail it is reported as FAIL_LOW_DETAIL instead of PASS.
     let proxyQa = null;
-    if (px.active) {
+    if (px.active && !isDerived) {
       saveProxyArtifacts(px, tile);
       let qa = await proxyQaFor(outBuf, px, style, { attempts: 0 });
       outBuf = qa.outBuf;
@@ -1029,11 +1050,6 @@ for (const task of tasks) {
       proxyQa.detailStatus = proxyQa.status;
       proxyQa.detail.status = proxyQa.status;
     }
-    if (TWO_STAGE && style === BASE_STYLE && !detEligible && !baseReused && !baseRenderCache.has(tile.srcPath)) {
-      // Cache the canonical base render (post proxy fallback, pre water
-      // composite) for the following derived styles.
-      baseRenderCache.set(tile.srcPath, { rawBuf: outBuf, rgb: await decodedRgb3(outBuf) });
-    }
     // Post-pass photo grade on the canonical base render (derived styles are
     // graded inside transferIso3dStyleRgb above; the cached base stays raw so
     // derived styles are graded once in their own style). Tone-dependent
@@ -1058,13 +1074,23 @@ for (const task of tasks) {
     }
     let finalBuf = outBuf;
     let waterComposite = null;
-    if (WATER_COMPOSITE) {
+    if (WATER_COMPOSITE && !isDerived) {
       // Deterministic water pass: paint the verified source water footprint in
       // the style tone and flatten invented off-footprint water to local ground
       // (lib/iso3d_water_composite.mjs). Buildings are untouched.
-      const comp = await compositeIso3dWater({ renderBuf: outBuf, sourceBuf: si.srcBuf, style, grid: GRID });
+      const comp = await compositeIso3dWater({ renderBuf: outBuf, sourceBuf: si.srcBuf, style, grid: GRID, thinWater: si.waterVerified });
       if (comp.applied) finalBuf = comp.buf;
       waterComposite = { applied: comp.applied, ...comp.stats };
+    } else if (WATER_COMPOSITE && isDerived) {
+      // Derived rows were water-composited inside transferIso3dStyleRgb before
+      // the signature repair loop; do not composite them a second time.
+      waterComposite = transferWaterComposite || { applied: false };
+    }
+    if (TWO_STAGE && style === BASE_STYLE && !detEligible && !baseReused && !baseRenderCache.has(tile.srcPath)) {
+      // Cache the canonical base render AFTER the photo grade (and proxy
+      // fallback) AND its water composite, so every derived style inherits the
+      // exact block signature the saved base render carries (C1).
+      baseRenderCache.set(tile.srcPath, { rawBuf: finalBuf, rgb: await decodedRgb3(finalBuf) });
     }
     const meta = await sharp(finalBuf).metadata();
     const outDir = path.join(OUT, "renders", style, "z" + tile.z);
@@ -1110,7 +1136,7 @@ for (const task of tasks) {
       const ln = await normalizeIso3dLight({ renderBuf: outBuf, style });
       let lightBuf = ln.buf;
       if (WATER_COMPOSITE) {
-        const compLight = await compositeIso3dWater({ renderBuf: ln.buf, sourceBuf: si.srcBuf, style, grid: GRID });
+        const compLight = await compositeIso3dWater({ renderBuf: ln.buf, sourceBuf: si.srcBuf, style, grid: GRID, thinWater: si.waterVerified });
         if (compLight.applied) lightBuf = compLight.buf;
       }
       const lightDir = path.join(OUT, "renders-light", style, "z" + tile.z);
@@ -1126,6 +1152,12 @@ for (const task of tasks) {
       fs.writeFileSync(lightPairPath, lightPair.buf);
       lightNormalize = ln.stats;
     }
+    let proxyQaForRec = proxyQa;
+    if (px.active && isDerived) {
+      // Derived proxy styles inherit the base render's proxy QA verdict.
+      const baseProxyRec = report.results.find((r) => r.tile === tile.label && r.style === BASE_STYLE && r.ok && r.proxyQa);
+      proxyQaForRec = { ...(baseProxyRec ? baseProxyRec.proxyQa : {}), inheritedFrom: BASE_STYLE };
+    }
     const rec = {
       ...baseRec,
       ok: true,
@@ -1139,7 +1171,7 @@ for (const task of tasks) {
       waterComposite,
       photoGrade,
       ...(DETAIL_REFINE ? { detailRefine } : {}),
-      ...(px.active ? { proxyQa, ...(px.artifacts ? { proxyArtifacts: px.artifacts } : {}) } : {}),
+      ...(px.active ? { proxyQa: proxyQaForRec, ...(px.artifacts ? { proxyArtifacts: px.artifacts } : {}) } : {}),
       gate,
       ...(LIGHT_NORMALIZE ? { lightNormalize, lightPath, lightPairPath } : {}),
       ms: Date.now() - t0,

@@ -46,12 +46,19 @@ function hexToRgb(hex) {
  * style      iso3d style key
  * Returns { rgb, applied, stats }.
  */
-export function compositeIso3dWaterRgb({ renderRgb, sourceRgb, style, grid = 16, preserveBoats = true, boatMinAreaPx = null, boatMaxAreaFrac = 0.004, boatMaxDimFrac = 0.08, boatShoreMarginFrac = 0.025, boatMinContrast = 45 } = {}) {
+export function compositeIso3dWaterRgb({ renderRgb, sourceRgb, style, grid = 16, preserveBoats = true, thinWater = false, boatMinAreaPx = null, boatMaxAreaFrac = 0.004, boatMaxDimFrac = 0.08, boatShoreMarginFrac = 0.025, boatMinContrast = 45 } = {}) {
   const G = grid;
   const W = renderRgb.width, H = renderRgb.height;
   const srcW = sourceRgb.width, srcH = sourceRgb.height;
   const masks = buildIso3dSourceMasks(sourceRgb, G);
   const dil = dilateBlockMask(masks.waterMask, G, ISO3D_GATE_LIMITS.waterMaskTolerance);
+  // Thin-water fallback: when source water is spread so that no 16x16 block
+  // reaches the 30% water-mask floor, the block mask is empty. Fall back to
+  // the pixel-level source-water footprint (srcWaterAt) so the pass still
+  // paints the real thin pond instead of flattening every styled water pixel.
+  let maskBlocks = 0;
+  for (let i = 0; i < dil.data.length; i++) if (dil.data[i]) maskBlocks++;
+  const thinFootprint = thinWater === true && maskBlocks === 0;
   const out = new Uint8ClampedArray(renderRgb.data.length);
   out.set(renderRgb.data);
   const blockIdx = new Int32Array(W * H);
@@ -68,6 +75,7 @@ export function compositeIso3dWaterRgb({ renderRgb, sourceRgb, style, grid = 16,
     const si = (sy * srcW + sx) * 3;
     return pixelIsIso3dWater(sourceRgb.data[si], sourceRgb.data[si + 1], sourceRgb.data[si + 2]);
   };
+  const inFootprint = (bi, x, y) => srcWaterAt(x, y) && (thinFootprint || dil.data[bi] !== 0);
 
   // Target tone: the render's own water inside the painted region when it is
   // already in the style envelope, else the style water hex.
@@ -75,8 +83,7 @@ export function compositeIso3dWaterRgb({ renderRgb, sourceRgb, style, grid = 16,
   for (let y = 0; y < H; y++) {
     for (let x = 0; x < W; x++) {
       const bi = blockIdx[y * W + x];
-      if (!dil.data[bi]) continue;
-      if (!srcWaterAt(x, y)) continue;
+      if (!inFootprint(bi, x, y)) continue;
       const i = (y * W + x) * 3;
       const r = renderRgb.data[i], g = renderRgb.data[i + 1], b = renderRgb.data[i + 2];
       lumSum += 0.299 * r + 0.587 * g + 0.114 * b;
@@ -102,7 +109,7 @@ export function compositeIso3dWaterRgb({ renderRgb, sourceRgb, style, grid = 16,
       const i = (y * W + x) * 3;
       const r = renderRgb.data[i], g = renderRgb.data[i + 1], b = renderRgb.data[i + 2];
       if (pixelIsStyleWater(style, r, g, b)) continue;
-      if (dil.data[bi] && srcWaterAt(x, y)) continue;
+      if (inFootprint(bi, x, y)) continue;
       sumR[bi] += r; sumG[bi] += g; sumB[bi] += b; cnt[bi]++;
     }
   }
@@ -140,7 +147,7 @@ export function compositeIso3dWaterRgb({ renderRgb, sourceRgb, style, grid = 16,
     for (let y = 0; y < H; y++) {
       for (let x = 0; x < W; x++) {
         const bi = blockIdx[y * W + x];
-        if (dil.data[bi] && srcWaterAt(x, y)) inFoot[y * W + x] = 1;
+        if (inFootprint(bi, x, y)) inFoot[y * W + x] = 1;
       }
     }
     const marginPx = Math.max(2, Math.round(Math.min(W, H) * boatShoreMarginFrac));
@@ -222,7 +229,7 @@ export function compositeIso3dWaterRgb({ renderRgb, sourceRgb, style, grid = 16,
       const bi = blockIdx[y * W + x];
       const i = (y * W + x) * 3;
       const r = renderRgb.data[i], g = renderRgb.data[i + 1], b = renderRgb.data[i + 2];
-      if (dil.data[bi] && srcWaterAt(x, y)) {
+      if (inFootprint(bi, x, y)) {
         if (preserve[y * W + x]) continue;
         const lum = 0.299 * r + 0.587 * g + 0.114 * b;
         const f = meanLum ? 1 + 0.14 * Math.max(-0.5, Math.min(0.5, (lum - meanLum) / meanLum)) : 1;

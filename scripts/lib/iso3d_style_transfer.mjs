@@ -163,6 +163,7 @@ export function transferIso3dStyleRgb({
   applyGrade = ISO3D_STYLE_TRANSFER_DEFAULTS.photoGrade,
   gradeStrength = ISO3D_STYLE_TRANSFER_DEFAULTS.gradeStrength,
   gradeOptions = null,
+  postProcess = null,
 } = {}) {
   if (!baseRgb || !baseRgb.data) throw new Error("iso3d style-transfer: baseRgb required");
   if (!ISO3D_STYLES.includes(baseStyle)) throw new Error("iso3d style-transfer: unknown base style: " + baseStyle);
@@ -260,6 +261,14 @@ export function transferIso3dStyleRgb({
     });
     if (gr.applied) out.set(gr.data);
     photoGradeStats = gr.stats;
+  }
+  // Optional post-process (the batch passes the water composite here) runs on
+  // the graded buffer BEFORE signature verification, so the repair loop below
+  // restores the base block classes even when the pass repaints or flattens
+  // water pixels.
+  if (typeof postProcess === "function") {
+    const pp = postProcess(targetRgb());
+    if (pp && pp.data) out.set(pp.data);
   }
   // Verify and enforce the base block signature on the recoloured image.
   // Repairs are mean-colour preserving and adaptive so a signature fix never
