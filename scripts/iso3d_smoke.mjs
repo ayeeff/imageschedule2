@@ -2050,6 +2050,10 @@ check("water lock: tints water interior toward the style water tone and leaves d
 })(), JSON.stringify(wl1.stats));
 const wl0 = lockIso3dWaterRgb({ renderRgb: wlRender, waterMask: wlMask, maskWidth: 32, maskHeight: 32, style: "sinosphere", opacity: 0 });
 check("water lock: opacity 0 is a no-op and every style has a water tone", wl0.applied === false && wl0.stats.changedPixels === 0 && Buffer.compare(Buffer.from(wl0.data), wlRender.data) === 0 && ISO3D_STYLES.every((s) => ISO3D_WATER_LOCK_RGB[s] && ISO3D_WATER_LOCK_RGB[s].length === 3) && ISO3D_WATER_LOCK_DEFAULTS.featherPx > 0);
+const wlBinaryMask = new Uint8Array(32 * 32);
+for (let y = 8; y < 24; y++) for (let x = 8; x < 24; x++) wlBinaryMask[y * 32 + x] = 1;
+const wlBinary = lockIso3dWaterRgb({ renderRgb: wlRender, waterMask: wlBinaryMask, maskWidth: 32, maskHeight: 32, style: "isometric", opacity: 0.6, featherPx: 2 });
+check("water lock: accepts binary 0/1 masks from Stage 1 decomposition", wlBinary.applied === true && wlBinary.stats.waterPixels === 256 && wlBinary.stats.changedPixels > 0 && wlBinary.data[(16 * 32 + 16) * 3] < 210, JSON.stringify(wlBinary.stats));
 const unRefTex = makeRgb([226, 223, 216]);
 const unTexRender = makeRgb([226, 223, 216]);
 for (let y = 0; y < SIZE; y++) for (let x = 0; x < SIZE; x++) {
@@ -2067,6 +2071,17 @@ check("unrendered gate: flat plate fails FAIL_UNRENDERED against a textured styl
 })(), "unrendered gate mismatch");
 const fanQaUnrendered = evaluateIso3dFanoutQa({ renderRgb: fanQaRender, preOverlayRgb: fanQaRender, qaMask: fanQaMask, refRgb: fanRefSame, floorRefRgb: unRefTex, waterMask: unWaterMask, maskWidth: SIZE, maskHeight: SIZE, style: "isometric" });
 check("fanout QA: FAIL_UNRENDERED joins the QA failures without breaking geometry/style/seam", fanQaUnrendered.geometry.ok === true && fanQaUnrendered.styleMatch.ok === true && fanQaUnrendered.unrendered.ok === false && fanQaUnrendered.failures.includes("FAIL_UNRENDERED") && fanQaUnrendered.ok === false, JSON.stringify(fanQaUnrendered.unrendered));
+const unWaterBinary = new Uint8Array(SIZE * SIZE);
+const unWetMixRender = makeRgb([226, 223, 216]);
+for (let y = 0; y < SIZE; y++) for (let x = 0; x < SIZE; x++) {
+  const dark = (((x >> 2) + (y >> 2)) & 1) === 0;
+  if (y < 64) { unWaterBinary[y * SIZE + x] = 1; continue; }
+  paintRect(unWetMixRender, x, y, x + 1, y + 1, dark ? [110, 100, 90] : [230, 216, 170]);
+}
+const unWetBinary = evaluateIso3dUnrenderedGate({ renderRgb: unWetMixRender, floorRefRgb: unRefTex, waterMask: unWaterBinary, maskWidth: SIZE, maskHeight: SIZE, style: "studioghibli" });
+check("unrendered gate: binary water mask enables the WATER zone check and flags flat water", unWetBinary.water.checked === true && unWetBinary.water.ok === false && unWetBinary.land.ok === true && unWetBinary.ok === false && unWetBinary.failures.includes("FAIL_UNRENDERED"), JSON.stringify(unWetBinary.water));
+const unDryFlat = evaluateIso3dUnrenderedGate({ renderRgb: unFlatRender, floorRefRgb: unRefTex, waterMask: unWaterBinary, maskWidth: SIZE, maskHeight: SIZE, style: "studioghibli" });
+check("unrendered gate: detects flat LAND and flat WATER zones together", unDryFlat.land.checked === true && unDryFlat.land.ok === false && unDryFlat.water.checked === true && unDryFlat.water.ok === false, JSON.stringify({ land: unDryFlat.land.ok, water: unDryFlat.water.ok }));
 check("unrendered gate: skipped when no floor reference is supplied", (() => {
   const skipped = evaluateIso3dUnrenderedGate({ renderRgb: unFlatRender, style: "isometric" });
   return skipped.ok === true && skipped.skipped === true;

@@ -147,7 +147,7 @@ export function lockIso3dWaterRgb({
     const my = mh === H ? y : Math.min(mh - 1, Math.floor((y * mh) / H));
     for (let x = 0; x < W; x++) {
       const mx = mw === W ? x : Math.min(mw - 1, Math.floor((x * mw) / W));
-      if (waterMask[my * mw + mx] >= 128) { raw[y * W + x] = 1; maskPixels++; }
+      if (waterMask[my * mw + mx] > 0) { raw[y * W + x] = 1; maskPixels++; }
     }
   }
   const target = waterRgb || (style && ISO3D_WATER_LOCK_RGB[style]) || ISO3D_VECTOR_OVERLAY_DEFAULTS.waterRgb;

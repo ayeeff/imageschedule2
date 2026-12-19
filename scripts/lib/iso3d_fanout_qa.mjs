@@ -173,7 +173,7 @@ export function evaluateIso3dUnrenderedGate({
       const my = Math.min(maskHeight - 1, Math.floor((y * maskHeight) / H));
       for (let x = 0; x < W; x++) {
         const mx = Math.min(maskWidth - 1, Math.floor((x * maskWidth) / W));
-        if (waterMask[my * maskWidth + mx] >= 128) { water[y * W + x] = 1; waterCount++; }
+        if (waterMask[my * maskWidth + mx] > 0) { water[y * W + x] = 1; waterCount++; }
       }
     }
   }
