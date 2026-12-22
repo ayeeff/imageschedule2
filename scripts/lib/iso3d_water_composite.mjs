@@ -32,6 +32,7 @@ import {
   ISO3D_GATE_LIMITS,
 } from "./iso3d_gate.mjs";
 import { ISO3D_WATER_HEX } from "./iso3d_prompts.mjs";
+import { synthesizeIso3dTexturePatches } from "./iso3d_texture_patch.mjs";
 
 function hexToRgb(hex) {
   const h = String(hex || "").replace(/^#/, "");
@@ -100,39 +101,200 @@ export function compositeIso3dWaterRgb({ renderRgb, sourceRgb, style, grid = 16,
   }
   const meanLum = lumN ? lumSum / lumN : 150;
 
-  // Flat local ground colour per block: mean of render pixels that are neither
-  // style water nor source-water footprint; empty blocks borrow the 3x3 ring.
-  const sumR = new Float64Array(G * G), sumG = new Float64Array(G * G), sumB = new Float64Array(G * G), cnt = new Uint32Array(G * G);
+  // Continuous local ground recovery for off-footprint invented water.
+  //
+  // The old implementation replaced each offending pixel with the flat mean
+  // colour of its 16x16 block; large invented lakes / teal washes therefore
+  // became visible 64px squares (the v26 mosaic-block artefact). Instead solve
+  // a smooth ground field from the render pixels that are neither style water
+  // nor inside the source-water footprint:
+  //   1. build a coarse-to-fine pyramid of area-weighted ground colours,
+  //   2. pull it back down (known pixels stay exact, unknown pixels are
+  //      bilinearly initialised from the coarser level),
+  //   3. relax the unknown pixels with alternating Gauss-Seidel sweeps of the
+  //      4-neighbour Laplace equation so the fill joins the surrounding ground
+  //      continuously with no block quantisation.
+  // Only pixels that the off-footprint style-water test selects are written
+  // back, so all other render pixels remain byte-identical.
+  const N = W * H;
+  const known = new Uint8Array(N);
+  let gr = 0, gg = 0, gb = 0, gn = 0, offFootprintWater = 0;
   for (let y = 0; y < H; y++) {
     for (let x = 0; x < W; x++) {
-      const bi = blockIdx[y * W + x];
-      const i = (y * W + x) * 3;
+      const p = y * W + x;
+      const bi = blockIdx[p];
+      const i = p * 3;
       const r = renderRgb.data[i], g = renderRgb.data[i + 1], b = renderRgb.data[i + 2];
-      if (pixelIsStyleWater(style, r, g, b)) continue;
-      if (inFootprint(bi, x, y)) continue;
-      sumR[bi] += r; sumG[bi] += g; sumB[bi] += b; cnt[bi]++;
+      const inFoot = inFootprint(bi, x, y);
+      const isWater = pixelIsStyleWater(style, r, g, b);
+      if (isWater || inFoot) {
+        if (isWater && !inFoot) offFootprintWater++;
+        continue;
+      }
+      known[p] = 1;
+      gr += r; gg += g; gb += b; gn++;
     }
   }
-  const ground = new Float64Array(G * G * 3);
-  for (let b = 0; b < G * G; b++) {
-    let r, g, bl, n = cnt[b];
-    if (n > 0) { r = sumR[b] / n; g = sumG[b] / n; bl = sumB[b] / n; }
-    else {
-      let ar = 0, ag = 0, ab = 0, ac = 0;
-      const bx = b % G, by = Math.floor(b / G);
-      for (let dy = -1; dy <= 1; dy++) {
-        for (let dx = -1; dx <= 1; dx++) {
-          const xx = bx + dx, yy = by + dy;
-          if (xx < 0 || yy < 0 || xx >= G || yy >= G) continue;
-          const j = yy * G + xx;
-          if (!cnt[j]) continue;
-          ar += sumR[j]; ag += sumG[j]; ab += sumB[j]; ac += cnt[j];
+  const fallback = gn > 0 ? [gr / gn, gg / gn, gb / gn] : [150, 160, 150];
+  const fallbackLum = 0.299 * fallback[0] + 0.587 * fallback[1] + 0.114 * fallback[2];
+  let groundField = null;
+  let knownTextureStd = 0;
+  let hfRes = null;
+  let hfCount = 0;
+  if (offFootprintWater > 0) {
+    // Measure high-frequency ground micro-texture on known pixels and collect
+    // real render residuals so large off-footprint replacements retain crisp
+    // style brushwork/grain instead of reading as a flat harmonic smudge.
+    if (gn > 16) {
+      const maxRes = 4096;
+      hfRes = new Float32Array(maxRes * 3);
+      let hfSumSq = 0;
+      for (let y = 2; y + 2 < H; y += 2) {
+        for (let x = 2; x + 2 < W; x += 2) {
+          const p = y * W + x;
+          if (!known[p] || !known[p - 1] || !known[p + 1] || !known[p - W] || !known[p + W]) continue;
+          const i = p * 3;
+          const lC = 0.299 * renderRgb.data[i] + 0.587 * renderRgb.data[i + 1] + 0.114 * renderRgb.data[i + 2];
+          if (lC < fallbackLum - 55) continue;
+          const mR = (renderRgb.data[i - 3] + renderRgb.data[i + 3] + renderRgb.data[i - W * 3] + renderRgb.data[i + W * 3]) * 0.25;
+          const mG = (renderRgb.data[i - 2] + renderRgb.data[i + 4] + renderRgb.data[i - W * 3 + 1] + renderRgb.data[i + W * 3 + 1]) * 0.25;
+          const mB = (renderRgb.data[i - 1] + renderRgb.data[i + 5] + renderRgb.data[i - W * 3 + 2] + renderRgb.data[i + W * 3 + 2]) * 0.25;
+          const dR = renderRgb.data[i] - mR, dG = renderRgb.data[i + 1] - mG, dB = renderRgb.data[i + 2] - mB;
+          const dL = 0.299 * dR + 0.587 * dG + 0.114 * dB;
+          hfSumSq += dL * dL;
+          if (hfCount < maxRes) {
+            const ri = hfCount * 3;
+            hfRes[ri] = dR; hfRes[ri + 1] = dG; hfRes[ri + 2] = dB;
+          }
+          hfCount++;
         }
       }
-      if (ac > 0) { r = ar / ac; g = ag / ac; bl = ab / ac; } else { r = 150; g = 160; bl = 150; }
+      hfCount = Math.min(hfCount, maxRes);
+      if (hfCount > 0) knownTextureStd = Math.max(3, Math.min(14, Math.sqrt(hfSumSq / hfCount) * 1.35));
     }
-    ground[b * 3] = r; ground[b * 3 + 1] = g; ground[b * 3 + 2] = bl;
+    const levels = [];
+    {
+      const r = new Float32Array(N), g = new Float32Array(N), b = new Float32Array(N), wt = new Float32Array(N);
+      for (let p = 0; p < N; p++) {
+        if (!known[p]) continue;
+        const i = p * 3;
+        const lum = 0.299 * renderRgb.data[i] + 0.587 * renderRgb.data[i + 1] + 0.114 * renderRgb.data[i + 2];
+        // Downweight dark building-roof edges when solving the open-ground field
+        // so dark structures don't bleed a grey shadow across large sand flats.
+        const w = (gn > 256 && lum < fallbackLum - 45) ? 0.08 : 1.0;
+        r[p] = renderRgb.data[i]; g[p] = renderRgb.data[i + 1]; b[p] = renderRgb.data[i + 2];
+        wt[p] = w;
+      }
+      levels.push({ w: W, h: H, r, g, b, wt });
+    }
+    while (levels[levels.length - 1].w > 1 || levels[levels.length - 1].h > 1) {
+      const lo = levels[levels.length - 1];
+      const pw = Math.max(1, Math.ceil(lo.w / 2));
+      const ph = Math.max(1, Math.ceil(lo.h / 2));
+      const r = new Float32Array(pw * ph), g = new Float32Array(pw * ph), b = new Float32Array(pw * ph), wt = new Float32Array(pw * ph);
+      for (let y = 0; y < lo.h; y++) {
+        const py = y >> 1;
+        for (let x = 0; x < lo.w; x++) {
+          const p = y * lo.w + x;
+          const w = lo.wt[p];
+          if (!w) continue;
+          const q = py * pw + (x >> 1);
+          r[q] += lo.r[p] * w; g[q] += lo.g[p] * w; b[q] += lo.b[p] * w; wt[q] += w;
+        }
+      }
+      for (let p = 0; p < pw * ph; p++) {
+        if (wt[p] > 0) { r[p] /= wt[p]; g[p] /= wt[p]; b[p] /= wt[p]; }
+      }
+      levels.push({ w: pw, h: ph, r, g, b, wt });
+    }
+    for (let li = levels.length - 1; li >= 0; li--) {
+      const lv = levels[li];
+      if (li === levels.length - 1) {
+        let sr = 0, sg = 0, sb = 0, sw = 0;
+        for (let p = 0; p < lv.w * lv.h; p++) {
+          const w = lv.wt[p];
+          if (w > 0) { sr += lv.r[p] * w; sg += lv.g[p] * w; sb += lv.b[p] * w; sw += w; }
+        }
+        const fr = sw > 0 ? sr / sw : fallback[0];
+        const fg = sw > 0 ? sg / sw : fallback[1];
+        const fb = sw > 0 ? sb / sw : fallback[2];
+        for (let p = 0; p < lv.w * lv.h; p++) {
+          if (lv.wt[p] > 0) continue;
+          lv.r[p] = fr; lv.g[p] = fg; lv.b[p] = fb;
+        }
+      } else {
+        const up = levels[li + 1];
+        for (let y = 0; y < lv.h; y++) {
+          const fy = Math.max(0, Math.min(up.h - 1, ((y + 0.5) * up.h) / lv.h - 0.5));
+          const y0 = Math.floor(fy), y1 = Math.min(up.h - 1, y0 + 1), ty = fy - y0;
+          for (let x = 0; x < lv.w; x++) {
+            const p = y * lv.w + x;
+            if (lv.wt[p] > 0) continue;
+            const fx = Math.max(0, Math.min(up.w - 1, ((x + 0.5) * up.w) / lv.w - 0.5));
+            const x0 = Math.floor(fx), x1 = Math.min(up.w - 1, x0 + 1), tx = fx - x0;
+            const i00 = y0 * up.w + x0, i10 = y0 * up.w + x1, i01 = y1 * up.w + x0, i11 = y1 * up.w + x1;
+            const w00 = (1 - tx) * (1 - ty), w10 = tx * (1 - ty), w01 = (1 - tx) * ty, w11 = tx * ty;
+            lv.r[p] = up.r[i00] * w00 + up.r[i10] * w10 + up.r[i01] * w01 + up.r[i11] * w11;
+            lv.g[p] = up.g[i00] * w00 + up.g[i10] * w10 + up.g[i01] * w01 + up.g[i11] * w11;
+            lv.b[p] = up.b[i00] * w00 + up.b[i10] * w10 + up.b[i01] * w01 + up.b[i11] * w11;
+          }
+        }
+      }
+    }
+    groundField = levels[0];
+    const jacobiSweeps = 20;
+    for (let pass = 0; pass < jacobiSweeps; pass++) {
+      const forward = (pass & 1) === 0;
+      for (let yi = 0; yi < H; yi++) {
+        const y = forward ? yi : H - 1 - yi;
+        for (let xi = 0; xi < W; xi++) {
+          const x = forward ? xi : W - 1 - xi;
+          const p = y * W + x;
+          if (known[p]) continue;
+          let sr = 0, sg = 0, sb = 0, cn = 0;
+          if (x > 0) { const q = p - 1; sr += groundField.r[q]; sg += groundField.g[q]; sb += groundField.b[q]; cn++; }
+          if (x + 1 < W) { const q = p + 1; sr += groundField.r[q]; sg += groundField.g[q]; sb += groundField.b[q]; cn++; }
+          if (y > 0) { const q = p - W; sr += groundField.r[q]; sg += groundField.g[q]; sb += groundField.b[q]; cn++; }
+          if (y + 1 < H) { const q = p + W; sr += groundField.r[q]; sg += groundField.g[q]; sb += groundField.b[q]; cn++; }
+          if (cn > 0) { groundField.r[p] = sr / cn; groundField.g[p] = sg / cn; groundField.b[p] = sb / cn; }
+        }
+      }
+    }
   }
+  const hash2 = (ix, iy) => {
+    let h = Math.imul(ix, 374761393) ^ Math.imul(iy, 668265263);
+    h = Math.imul(h ^ (h >>> 13), 1274126177);
+    return ((h ^ (h >>> 16)) >>> 0) / 4294967295 - 0.5;
+  };
+  const smoothNoise = (x, y, step) => {
+    const fx = x / step, fy = y / step;
+    const x0 = Math.floor(fx), y0 = Math.floor(fy);
+    const tx = fx - x0, ty = fy - y0;
+    const sx = tx * tx * (3 - 2 * tx), sy = ty * ty * (3 - 2 * ty);
+    const n00 = hash2(x0, y0), n10 = hash2(x0 + 1, y0), n01 = hash2(x0, y0 + 1), n11 = hash2(x0 + 1, y0 + 1);
+    return (n00 * (1 - sx) + n10 * sx) * (1 - sy) + (n01 * (1 - sx) + n11 * sx) * sy;
+  };
+  const safeGround = (p, x, y) => {
+    const grain = knownTextureStd > 0
+      ? (smoothNoise(x, y, 4) * 0.60 + smoothNoise(x + 17, y + 31, 12) * 0.40) * knownTextureStd * 1.9
+      : 0;
+    let resR = 0, resG = 0, resB = 0;
+    if (hfRes && hfCount > 0) {
+      const idx = Math.floor((hash2(x, y) + 0.5) * hfCount) % hfCount;
+      const ri = idx * 3;
+      resR = hfRes[ri] * 0.75; resG = hfRes[ri + 1] * 0.75; resB = hfRes[ri + 2] * 0.75;
+    }
+    let r = Math.max(0, Math.min(255, Math.round((groundField ? groundField.r[p] : fallback[0]) + grain + resR)));
+    let g = Math.max(0, Math.min(255, Math.round((groundField ? groundField.g[p] : fallback[1]) + grain * 0.95 + resG)));
+    let b = Math.max(0, Math.min(255, Math.round((groundField ? groundField.b[p] : fallback[2]) + grain * 0.85 + resB)));
+    if (pixelIsStyleWater(style, r, g, b)) {
+      r = Math.max(0, Math.min(255, Math.round(fallback[0])));
+      g = Math.max(0, Math.min(255, Math.round(fallback[1])));
+      b = Math.max(0, Math.min(255, Math.round(fallback[2])));
+      if (pixelIsStyleWater(style, r, g, b)) { r = 150; g = 160; b = 150; }
+    }
+    return [r, g, b];
+  };
 
   // Boat preservation inside the source water footprint: a painted boat is a
   // small, high-contrast, non-water blob sitting fully in open water away from
@@ -223,8 +385,10 @@ export function compositeIso3dWaterRgb({ renderRgb, sourceRgb, style, grid = 16,
     }
   }
 
-  let painted = 0, filled = 0;
+  let painted = 0, filled = 0, hueShifted = 0;
+  const filledMask = new Uint8Array(N);
   for (let y = 0; y < H; y++) {
+    const sy = Math.min(srcH - 1, Math.floor((y * srcH) / H));
     for (let x = 0; x < W; x++) {
       const bi = blockIdx[y * W + x];
       const i = (y * W + x) * 3;
@@ -237,13 +401,83 @@ export function compositeIso3dWaterRgb({ renderRgb, sourceRgb, style, grid = 16,
         out[i + 1] = Math.max(0, Math.min(255, Math.round(target[1] * f)));
         out[i + 2] = Math.max(0, Math.min(255, Math.round(target[2] * f)));
         painted++;
-      } else if (pixelIsStyleWater(style, r, g, b)) {
-        out[i] = Math.round(ground[bi * 3]);
-        out[i + 1] = Math.round(ground[bi * 3 + 1]);
-        out[i + 2] = Math.round(ground[bi * 3 + 2]);
+      } else if (pixelIsStyleWater(style, r, g, b) && !(style === "sinosphere" && ((g > b + 24 && b < r + 22) || b < r + 14)) && (style !== "cyberpunk" || ((0.299 * r + 0.587 * g + 0.114 * b) >= 112 && b >= r + 28))) {
+        const sx = Math.min(srcW - 1, Math.floor((x * srcW) / W));
+        const si = (sy * srcW + sx) * 3;
+        const sr = sourceRgb.data[si], sg = sourceRgb.data[si + 1], sb = sourceRgb.data[si + 2];
+        const sl = 0.299 * sr + 0.587 * sg + 0.114 * sb;
+        const srcIsGreen = sg >= sr + 4 && sg >= sb + 10 && sl > 60;
+        if (srcIsGreen && g >= b - 4) {
+          // Preserve original render detail/texture on green park tiles whose
+          // pale-sage foliage touches the style water hue boundary; shift hue
+          // gently out of the water envelope in place instead of flattening.
+          let nr = Math.min(255, r + 10), ng = Math.min(255, g + 2), nb = Math.max(0, b - 18);
+          if (pixelIsStyleWater(style, nr, ng, nb)) {
+            nr = Math.min(255, nr + 12);
+            nb = Math.max(0, nb - 18);
+          }
+          if (!pixelIsStyleWater(style, nr, ng, nb)) {
+            out[i] = nr; out[i + 1] = ng; out[i + 2] = nb;
+            hueShifted++;
+            filled++;
+            continue;
+          }
+        }
+        const [fr, fg, fb] = safeGround(y * W + x, x, y);
+        out[i] = fr;
+        out[i + 1] = fg;
+        out[i + 2] = fb;
+        filledMask[y * W + x] = 1;
         filled++;
       }
     }
+  }
+  // Smooth out bright cyan fringe pixels (just above the style-water luma
+  // cutoff) adjacent to filled off-footprint regions so no salt-and-pepper
+  // speckles remain.
+  if (filled > 0) {
+    for (let y = 1; y + 1 < H; y++) {
+      for (let x = 1; x + 1 < W; x++) {
+        const p = y * W + x;
+        if (filledMask[p]) continue;
+        const bi = blockIdx[p];
+        if (inFootprint(bi, x, y)) continue;
+        if (!filledMask[p - 1] && !filledMask[p + 1] && !filledMask[p - W] && !filledMask[p + W]) continue;
+        const i = p * 3;
+        const r = out[i], g = out[i + 1], b = out[i + 2];
+        const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+        if (b > r + 6 && g > r + 4 && lum > 185) {
+          filledMask[p] = 1;
+        }
+      }
+    }
+  }
+  let textureStats = { synthesized: 0, exemplarPatches: 0 };
+  if (filled > 0 && W >= 64 && H >= 64) {
+    const validGround = new Uint8Array(N);
+    for (let p = 0; p < N; p++) {
+      if (!known[p]) continue;
+      const i = p * 3;
+      const lum = 0.299 * renderRgb.data[i] + 0.587 * renderRgb.data[i + 1] + 0.114 * renderRgb.data[i + 2];
+      if (gn <= 256 || lum >= fallbackLum - 45) validGround[p] = 1;
+    }
+    textureStats = synthesizeIso3dTexturePatches({
+      srcData: renderRgb.data,
+      outData: out,
+      width: W,
+      height: H,
+      targetMask: filledMask,
+      validMask: validGround,
+      baseRgbAt: (p) => [
+        groundField ? groundField.r[p] : fallback[0],
+        groundField ? groundField.g[p] : fallback[1],
+        groundField ? groundField.b[p] : fallback[2],
+      ],
+      isUnsafeColor: (r, g, b) => pixelIsStyleWater(style, r, g, b),
+      patchSize: 16,
+      detailGain: 1.0,
+      fallbackClumpAmp: Math.max(8, knownTextureStd || 10),
+    });
   }
   const total = W * H;
   return {
@@ -255,6 +489,8 @@ export function compositeIso3dWaterRgb({ renderRgb, sourceRgb, style, grid = 16,
       targetSource,
       paintedPixels: painted,
       filledPixels: filled,
+      hueShiftedPixels: hueShifted,
+      exemplarPatches: textureStats.exemplarPatches,
       paintedFrac: +(painted / total).toFixed(4),
       filledFrac: +(filled / total).toFixed(4),
       boatsPreserved,

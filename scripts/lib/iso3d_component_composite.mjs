@@ -14,7 +14,7 @@ export const ISO3D_COMPONENT_COMPOSITE_DEFAULTS = Object.freeze({
   featherPx: 2,
   featherRef: 1024,
   edgeRgb: Object.freeze([58, 62, 68]),
-  edgeOpacity: 0.35,
+  edgeOpacity: 0,
   spillRadiusPx: 4,
   spillRadiusRef: 1024,
   spillBlurPx: 3,

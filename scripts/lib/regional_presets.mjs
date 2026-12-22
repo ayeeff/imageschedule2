@@ -134,7 +134,7 @@ export const REGIONAL_PALETTES = {
 const DEFAULT_STYLE_PALETTE_BLEND = {
   studioghibli: 0.45,
   isometric: 0.45,
-  sinosphere: 0.45,
+  sinosphere: 0.0,
   rainforest: 0.0,
   cyberpunk: 0.0,
 };

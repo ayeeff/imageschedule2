@@ -5,13 +5,16 @@ import { PMTiles, tileIdToZxy } from "pmtiles";
 
 export const MIN_PATCHED_WATER_TILES = 3;
 export const MIN_PATCHED_FOREST_TILES = 3;
+export const MIN_PATCHED_AIR_TILES = 0;
 
 const DEEP_BLUE_WATER_COLOR = [22, 74, 122]; // #164a7a (unified deep & shallow water patch)
 const TEAL_WATER_COLOR = [43, 122, 140];     // #2b7a8c (legacy v6 teal water patch)
 const FOREST_COLOR = [45, 138, 62];          // #2d8a3e (marked green forest canopy patch)
+const AIR_COLOR = [196, 220, 240];           // #c4dcf0 (uniform clear sky / air-void patch)
 const COLOR_TOL = 24;
 const MIN_WATER_FRAC = 0.05;
 const MIN_FOREST_FRAC = 0.05;
+const MIN_AIR_FRAC = 0.05;
 const MIN_RAW_DIFF_FRAC = 0.03;
 const MAX_PATCH_COLOR_STDDEV = 14;
 
@@ -68,10 +71,12 @@ async function analyzeTileBuffer(buf, rawBuf = null) {
   let seaMatch = 0;
   let mudMatch = 0;
   let forestMatch = 0;
+  let airMatch = 0;
   let diffPx = 0;
   let sr = 0, sg = 0, sb = 0, sr2 = 0, sg2 = 0, sb2 = 0;
   let mr = 0, mg = 0, mb = 0, mr2 = 0, mg2 = 0, mb2 = 0;
   let fr = 0, fg = 0, fb = 0, fr2 = 0, fg2 = 0, fb2 = 0;
+  let ar = 0, ag = 0, ab = 0, ar2 = 0, ag2 = 0, ab2 = 0;
 
   for (let i = 0; i < n; i++) {
     const r = data[i * 3];
@@ -98,6 +103,11 @@ async function analyzeTileBuffer(buf, rawBuf = null) {
       Math.abs(r - FOREST_COLOR[0]) <= COLOR_TOL &&
       Math.abs(g - FOREST_COLOR[1]) <= COLOR_TOL &&
       Math.abs(b - FOREST_COLOR[2]) <= COLOR_TOL;
+    const isAir =
+      b >= r + 10 &&
+      Math.abs(r - AIR_COLOR[0]) <= COLOR_TOL &&
+      Math.abs(g - AIR_COLOR[1]) <= COLOR_TOL &&
+      Math.abs(b - AIR_COLOR[2]) <= COLOR_TOL;
 
     if (isSea) {
       seaMatch++;
@@ -111,6 +121,10 @@ async function analyzeTileBuffer(buf, rawBuf = null) {
       forestMatch++;
       fr += r; fg += g; fb += b;
       fr2 += r * r; fg2 += g * g; fb2 += b * b;
+    } else if (isAir) {
+      airMatch++;
+      ar += r; ag += g; ab += b;
+      ar2 += r * r; ag2 += g * g; ab2 += b * b;
     }
 
     if (rawData) {
@@ -124,6 +138,7 @@ async function analyzeTileBuffer(buf, rawBuf = null) {
 
   const waterFrac = (seaMatch + mudMatch) / n;
   const forestFrac = forestMatch / n;
+  const airFrac = airMatch / n;
   const diffFrac = rawData ? diffPx / n : null;
 
   let isPatchedWater = false;
@@ -152,16 +167,30 @@ async function analyzeTileBuffer(buf, rawBuf = null) {
     }
   }
 
+  let isPatchedAir = false;
+  let airStdDev = null;
+  if (airFrac >= MIN_AIR_FRAC) {
+    if (rawData) {
+      isPatchedAir = diffFrac >= MIN_RAW_DIFF_FRAC;
+    } else {
+      airStdDev = +bucketStdDev(airMatch, ar, ag, ab, ar2, ag2, ab2).toFixed(2);
+      isPatchedAir = airStdDev < MAX_PATCH_COLOR_STDDEV;
+    }
+  }
+
   return {
     isPatchedWater,
     isPatchedForest,
+    isPatchedAir,
     waterFrac,
     seaFrac: seaMatch / n,
     mudFrac: mudMatch / n,
     forestFrac,
+    airFrac,
     diffFrac,
     waterStdDev,
     forestStdDev,
+    airStdDev,
   };
 }
 
@@ -192,14 +221,18 @@ export async function verifyPatchedWaterTiles({
   jobs = [],
   minPatched = MIN_PATCHED_WATER_TILES,
   minPatchedForest = MIN_PATCHED_FOREST_TILES,
+  minPatchedAir = MIN_PATCHED_AIR_TILES,
 } = {}) {
   const minReq = Math.max(0, Number(minPatched) ?? MIN_PATCHED_WATER_TILES);
   const minForestReq = Math.max(0, Number(minPatchedForest) ?? MIN_PATCHED_FOREST_TILES);
+  const minAirReq = Math.max(0, Number(minPatchedAir) ?? MIN_PATCHED_AIR_TILES);
   const found = [];
   const foundForest = [];
+  const foundAir = [];
   let checked = 0;
 
-  const doneSampling = () => found.length >= minReq && foundForest.length >= minForestReq;
+  const doneSampling = () =>
+    found.length >= minReq && foundForest.length >= minForestReq && foundAir.length >= minAirReq;
 
   if (patchedPmtiles) {
     const pmPath = path.resolve(patchedPmtiles);
@@ -210,8 +243,10 @@ export async function verifyPatchedWaterTiles({
         checked: 0,
         found,
         foundForest,
+        foundAir,
         minPatched: minReq,
         minPatchedForest: minForestReq,
+        minPatchedAir: minAirReq,
         reason: `patched PMTiles not found: ${pmPath}`,
       };
     }
@@ -246,6 +281,13 @@ export async function verifyPatchedWaterTiles({
           ...(m.diffFrac !== null ? { diffFrac: +m.diffFrac.toFixed(3) } : { stdDev: m.forestStdDev }),
         });
       }
+      if (m.isPatchedAir && foundAir.length < minAirReq) {
+        foundAir.push({
+          tileId: `z${z}/${x}/${y}`,
+          airFrac: +m.airFrac.toFixed(3),
+          ...(m.diffFrac !== null ? { diffFrac: +m.diffFrac.toFixed(3) } : { stdDev: m.airStdDev }),
+        });
+      }
     };
 
     for (const job of Array.isArray(jobs) ? jobs : []) {
@@ -275,13 +317,15 @@ export async function verifyPatchedWaterTiles({
     }
 
     return {
-      ok: found.length >= minReq && foundForest.length >= minForestReq,
+      ok: found.length >= minReq && foundForest.length >= minForestReq && foundAir.length >= minAirReq,
       source: pmPath,
       checked,
       found,
       foundForest,
+      foundAir,
       minPatched: minReq,
       minPatchedForest: minForestReq,
+      minPatchedAir: minAirReq,
     };
   }
 
@@ -294,8 +338,10 @@ export async function verifyPatchedWaterTiles({
         checked: 0,
         found,
         foundForest,
+        foundAir,
         minPatched: minReq,
         minPatchedForest: minForestReq,
+        minPatchedAir: minAirReq,
         reason: `patched satellite dir not found: ${dir}`,
       };
     }
@@ -347,16 +393,26 @@ export async function verifyPatchedWaterTiles({
           ...(m.diffFrac !== null ? { diffFrac: +m.diffFrac.toFixed(3) } : { stdDev: m.forestStdDev }),
         });
       }
+      if (m.isPatchedAir && foundAir.length < minAirReq) {
+        foundAir.push({
+          tileId: item.tileId,
+          file: item.name,
+          airFrac: +m.airFrac.toFixed(3),
+          ...(m.diffFrac !== null ? { diffFrac: +m.diffFrac.toFixed(3) } : { stdDev: m.airStdDev }),
+        });
+      }
     }
 
     return {
-      ok: found.length >= minReq && foundForest.length >= minForestReq,
+      ok: found.length >= minReq && foundForest.length >= minForestReq && foundAir.length >= minAirReq,
       source: dir,
       checked,
       found,
       foundForest,
+      foundAir,
       minPatched: minReq,
       minPatchedForest: minForestReq,
+      minPatchedAir: minAirReq,
     };
   }
 
@@ -366,8 +422,10 @@ export async function verifyPatchedWaterTiles({
     checked: 0,
     found,
     foundForest,
+    foundAir,
     minPatched: minReq,
     minPatchedForest: minForestReq,
+    minPatchedAir: minAirReq,
     reason: "neither PATCHED_SAT_PMTILES nor PATCHED_SAT_ROOT supplied",
   };
 }

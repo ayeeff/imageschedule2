@@ -38,6 +38,7 @@
 // identical bytes. Zero paid calls.
 import { pixelIsIso3dWater } from "./iso3d_gate.mjs";
 import { pixelIsForest } from "./post_render.mjs";
+import { iso3dSemanticRgb } from "./iso3d_semantic_color.mjs";
 
 export const ISO3D_DETERMINISTIC_DEFAULTS = Object.freeze({
   // Below this source built share (and on LAND / WATER_STYLE only) the tile is
@@ -102,6 +103,20 @@ export const ISO3D_DETERMINISTIC_DEFAULTS = Object.freeze({
   // Understory base inside tree / canopy blocks: crown gaps read as shadowed
   // foliage and branch gaps, not bare ground. Multiplier on the canopy tones.
   understoryShade: 0.54,
+  // v24 pure terrain: render zero building structures (built blocks never draw
+  // houses) and replicate the interior terrain into a border-zeroing collar so
+  // tiles never bleed structures across seams.
+  zeroStructures: false,
+  // v25: suppress building structures only (forest canopy plates keep tree /
+  // canopy rendering); barrenMode switches the pure terrain palette to natural
+  // warm sand/rock/scrub tones that the QA structure detector exempts.
+  zeroBuilt: false,
+  barrenMode: false,
+  borderCollarPx: 0,
+  // v24 pure terrain texture amplitude multiplier (palette-matched terrain
+  // grain, field patches, grass flecks and water ripples; keeps block cv under
+  // the structure threshold while meeting the style unrendered contrast floor).
+  pureTextureAmp: 2.6,
   seed: 0x51ed270b,
 });
 
@@ -112,7 +127,7 @@ export const ISO3D_DETERMINISTIC_DEFAULTS = Object.freeze({
 // g >= b + 12 so its block reads as green cover, not structure.
 export const DET_STYLE_PALETTES = Object.freeze({
   studioghibli: Object.freeze({
-    water: Object.freeze([95, 196, 176]),
+    water: Object.freeze(iso3dSemanticRgb("studioghibli", "water")),
     ink: Object.freeze([30, 49, 61]),
     roofs: Object.freeze([[198, 118, 92], [214, 170, 132], [140, 160, 160], [172, 120, 96]].map((c) => Object.freeze(c))),
     walls: Object.freeze([[233, 217, 176], [226, 210, 190], [220, 214, 196], [236, 222, 190]].map((c) => Object.freeze(c))),
@@ -120,7 +135,7 @@ export const DET_STYLE_PALETTES = Object.freeze({
     ground: Object.freeze([[118, 136, 96], [132, 148, 106], [146, 158, 118], [158, 168, 126]].map((c) => Object.freeze(c))),
   }),
   cyberpunk: Object.freeze({
-    water: Object.freeze([96, 160, 160]),
+    water: Object.freeze(iso3dSemanticRgb("cyberpunk", "water")),
     ink: Object.freeze([24, 33, 43]),
     roofs: Object.freeze([[70, 84, 104], [58, 70, 96], [110, 76, 104], [96, 104, 120]].map((c) => Object.freeze(c))),
     walls: Object.freeze([[168, 180, 194], [148, 162, 178], [186, 194, 204], [136, 152, 170]].map((c) => Object.freeze(c))),
@@ -128,7 +143,7 @@ export const DET_STYLE_PALETTES = Object.freeze({
     ground: Object.freeze([[148, 157, 168], [158, 166, 176], [168, 175, 184], [178, 184, 192]].map((c) => Object.freeze(c))),
   }),
   sinosphere: Object.freeze({
-    water: Object.freeze([128, 160, 176]),
+    water: Object.freeze(iso3dSemanticRgb("sinosphere", "water")),
     ink: Object.freeze([47, 58, 68]),
     roofs: Object.freeze([[74, 88, 104], [96, 104, 112], [112, 92, 82], [60, 74, 90]].map((c) => Object.freeze(c))),
     walls: Object.freeze([[232, 220, 196], [214, 200, 172], [224, 214, 198], [206, 194, 172]].map((c) => Object.freeze(c))),
@@ -136,7 +151,7 @@ export const DET_STYLE_PALETTES = Object.freeze({
     ground: Object.freeze([[126, 134, 114], [142, 146, 124], [160, 158, 132], [176, 166, 140]].map((c) => Object.freeze(c))),
   }),
   isometric: Object.freeze({
-    water: Object.freeze([107, 165, 165]),
+    water: Object.freeze(iso3dSemanticRgb("isometric", "water")),
     ink: Object.freeze([43, 58, 63]),
     roofs: Object.freeze([[186, 166, 138], [150, 152, 150], [172, 150, 124], [136, 142, 144]].map((c) => Object.freeze(c))),
     walls: Object.freeze([[238, 228, 204], [226, 214, 188], [232, 220, 196], [216, 204, 180]].map((c) => Object.freeze(c))),
@@ -144,13 +159,24 @@ export const DET_STYLE_PALETTES = Object.freeze({
     ground: Object.freeze([[142, 136, 118], [158, 150, 128], [174, 164, 138], [190, 178, 150]].map((c) => Object.freeze(c))),
   }),
   rainforest: Object.freeze({
-    water: Object.freeze([102, 176, 155]),
+    water: Object.freeze(iso3dSemanticRgb("rainforest", "water")),
     ink: Object.freeze([30, 42, 34]),
     roofs: Object.freeze([[188, 100, 72], [206, 128, 86], [166, 86, 60], [214, 158, 110]].map((c) => Object.freeze(c))),
     walls: Object.freeze([[236, 220, 190], [224, 202, 168], [238, 226, 200], [220, 198, 166]].map((c) => Object.freeze(c))),
     canopies: Object.freeze([[72, 146, 80], [44, 112, 64], [88, 150, 84], [54, 130, 72]].map((c) => Object.freeze(c))),
     ground: Object.freeze([[72, 114, 70], [86, 128, 78], [100, 140, 86], [116, 152, 96]].map((c) => Object.freeze(c))),
   }),
+});
+
+// v25 barren terrain palettes: every colour keeps the warm earth hue family
+// (r >= g + 4, g >= b + 6) so the QA structure detector recognises natural
+// barren terrain while invented neutral/ink structures still fail.
+export const DET_BARREN_PALETTES = Object.freeze({
+  isometric: Object.freeze({ sand: Object.freeze([212, 184, 146]), rock: Object.freeze([182, 164, 138]), scrub: Object.freeze([168, 150, 112]), snow: Object.freeze([240, 236, 228]) }),
+  studioghibli: Object.freeze({ sand: Object.freeze([222, 198, 160]), rock: Object.freeze([190, 172, 144]), scrub: Object.freeze([178, 160, 122]), snow: Object.freeze([244, 240, 232]) }),
+  cyberpunk: Object.freeze({ sand: Object.freeze([190, 172, 148]), rock: Object.freeze([160, 148, 128]), scrub: Object.freeze([150, 136, 110]), snow: Object.freeze([224, 228, 236]) }),
+  sinosphere: Object.freeze({ sand: Object.freeze([214, 190, 152]), rock: Object.freeze([182, 164, 138]), scrub: Object.freeze([170, 152, 116]), snow: Object.freeze([240, 236, 226]) }),
+  rainforest: Object.freeze({ sand: Object.freeze([204, 176, 136]), rock: Object.freeze([174, 156, 128]), scrub: Object.freeze([158, 140, 104]), snow: Object.freeze([236, 234, 224]) }),
 });
 
 /**
@@ -413,13 +439,13 @@ export function renderIso3dDeterministicRgb({
   const canopyDensity = new Float32Array(G * G);
   for (let i = 0; i < G * G; i++) {
     const water = !!(waterMask && waterMask.data && waterMask.data[i] !== 0);
-    const built = !!(builtMask && builtMask.data && builtMask.data[i] !== 0);
-    const tree = !!(treeMask && treeMask.data && treeMask.data[i] !== 0);
+    const built = !O.zeroStructures && !O.zeroBuilt && !!(builtMask && builtMask.data && builtMask.data[i] !== 0);
+    const tree = !O.zeroStructures && !!(treeMask && treeMask.data && treeMask.data[i] !== 0);
     const forestShare = bTot[i] ? bForest[i] / bTot[i] : 0;
     if (water) { kinds[i] = "water"; waterBlocks++; }
     else if (built) { kinds[i] = "built"; builtBlocks++; }
     else if (tree) { kinds[i] = "tree"; treeBlocks++; canopyDensity[i] = Math.max(forestShare, O.treeDensity); }
-    else if (forestShare >= O.minBlockForestShare) { kinds[i] = "canopy"; canopyBlocks++; canopyDensity[i] = forestShare; }
+    else if (!O.zeroStructures && forestShare >= O.minBlockForestShare) { kinds[i] = "canopy"; canopyBlocks++; canopyDensity[i] = forestShare; }
     else { kinds[i] = "ground"; groundBlocks++; }
   }
 
@@ -471,6 +497,16 @@ export function renderIso3dDeterministicRgb({
         const o = (y * G + x) * 3;
         field[o] = sr / n; field[o + 1] = sg / n; field[o + 2] = sb / n;
       }
+    }
+  }
+  if (O.barrenMode) {
+    const bp = DET_BARREN_PALETTES[style] || DET_BARREN_PALETTES.isometric;
+    for (let i = 0; i < G * G; i++) {
+      const o = i * 3;
+      const l = 0.299 * field[o] + 0.587 * field[o + 1] + 0.114 * field[o + 2];
+      const t = Math.max(0, Math.min(1, (l - 85) / 120));
+      const c = rampColor([bp.scrub, bp.sand], t);
+      field[o] = c[0]; field[o + 1] = c[1]; field[o + 2] = c[2];
     }
   }
 
@@ -895,7 +931,9 @@ export function renderIso3dDeterministicRgb({
   }
 
   // Pass 3: real building footprint blocks (house clusters + yard trees).
-  for (let by = 0; by < G; by++) {
+  // zeroStructures suppresses every built block (pure open terrain plates);
+  // zeroBuilt suppresses buildings only so forest canopy plates keep trees.
+  if (!O.zeroStructures && !O.zeroBuilt) for (let by = 0; by < G; by++) {
     for (let bx = 0; bx < G; bx++) {
       if (kinds[by * G + bx] !== "built") continue;
       const x0 = Math.round((bx * size) / G), x1 = Math.round(((bx + 1) * size) / G);
@@ -938,12 +976,152 @@ export function renderIso3dDeterministicRgb({
     }
   }
 
+  // v24 pure terrain texture pass: palette-matched terrain grain, field
+  // patches, grass flecks and water ripples over open ground/water blocks (no
+  // buildings). Deterministic and zero-structure; applied before the collar.
+  if (O.zeroStructures) {
+    const amp = Math.max(0, Number(O.pureTextureAmp) || 0);
+    const seedT = (O.seed | 0) ^ 0x7e3c;
+    const can = pal.canopies;
+    for (let y = 0; y < size; y++) {
+      const by = Math.min(G - 1, Math.floor((y * G) / size));
+      for (let x = 0; x < size; x++) {
+        const p = y * size + x;
+        const o = p * 3;
+        const kind = kinds[by * G + Math.min(G - 1, Math.floor((x * G) / size))];
+        if (kind !== "ground" && kind !== "water") continue;
+        const grain = (detHash2(x, y, seedT ^ 0x61) - 0.5) * 2;
+        const fine = (detHash2(x + 7, y + 3, seedT ^ 0x72) - 0.5) * 2;
+        if (waterOut[p]) {
+          const waveN = smoothNoise2(x + 3, y + 1, Math.max(2, 5 * pxScale), seedT ^ 0x11);
+          const w2 = smoothNoise2(x, y + 9, Math.max(4, 13 * pxScale), seedT ^ 0x22);
+          const wave = (waveN - 0.5) * 2;
+          const d = (wave * 0.55 + (w2 - 0.5) * 0.9 + grain * 0.55 + fine * 0.35) * amp;
+          let rr = out[o] + d * 15;
+          let gg = out[o + 1] + d * 14;
+          let bb = out[o + 2] + d * 13;
+          if (waveN > 0.64) {
+            const a = Math.min(0.4, (waveN - 0.64) * 1.5) * amp;
+            rr = rr * (1 - a) + Math.min(255, pal.water[0] * 1.15 + 12) * a;
+            gg = gg * (1 - a) + Math.min(255, pal.water[1] * 1.15 + 12) * a;
+            bb = bb * (1 - a) + Math.min(255, pal.water[2] * 1.15 + 12) * a;
+          }
+          out[o] = clampByte(rr); out[o + 1] = clampByte(gg); out[o + 2] = clampByte(bb);
+          continue;
+        }
+        if (O.barrenMode) {
+          const bp = DET_BARREN_PALETTES[style] || DET_BARREN_PALETTES.isometric;
+          const bna = smoothNoise2(x, y, Math.max(6, 14 * pxScale), seedT ^ 0x33);
+          const bnb = smoothNoise2(x + 11, y + 7, Math.max(11, 31 * pxScale), seedT ^ 0x44);
+          const bnc = smoothNoise2(x + 5, y + 13, Math.max(20, 64 * pxScale), seedT ^ 0x55);
+          const bnf = smoothNoise2(x + 3, y + 2, Math.max(2.5, 5 * pxScale), seedT ^ 0x66);
+          const tNoise = (bna - 0.5) * 1.0 + (bnb - 0.5) * 0.8 + (bnc - 0.5) * 0.5 + (bnf - 0.5) * 0.5;
+          const relMap = { isometric: 0.22, studioghibli: 0.24, cyberpunk: 0.18, sinosphere: 0.26, rainforest: 0.32 };
+          const rel = (relMap[style] || 0.22) * amp;
+          const k = Math.max(0.6, Math.min(1.38, 1 + tNoise * rel));
+          let rr = out[o] * k, gg = out[o + 1] * k, bb = out[o + 2] * k;
+          if (bnb > 0.62) {
+            const al = Math.min(0.34, (bnb - 0.62) * 1.4) * Math.min(1, amp);
+            rr = rr * (1 - al) + bp.rock[0] * al;
+            gg = gg * (1 - al) + bp.rock[1] * al;
+            bb = bb * (1 - al) + bp.rock[2] * al;
+          }
+          if (bnc > 0.58) {
+            const al = Math.min(0.28, (bnc - 0.58) * 1.2) * Math.min(1, amp);
+            rr = rr * (1 - al) + bp.scrub[0] * al;
+            gg = gg * (1 - al) + bp.scrub[1] * al;
+            bb = bb * (1 - al) + bp.scrub[2] * al;
+          }
+          const gd = (grain * 0.5 + fine * 0.4) * amp * 7;
+          out[o] = clampByte(rr + gd); out[o + 1] = clampByte(gg + gd); out[o + 2] = clampByte(bb + gd);
+          continue;
+        }
+        const na = smoothNoise2(x, y, Math.max(6, 12 * pxScale), seedT ^ 0x33);
+        const nb = smoothNoise2(x + 11, y + 7, Math.max(10, 27 * pxScale), seedT ^ 0x44);
+        const nc = smoothNoise2(x + 5, y + 13, Math.max(18, 58 * pxScale), seedT ^ 0x55);
+        const nf = smoothNoise2(x + 3, y + 2, Math.max(2.5, 5 * pxScale), seedT ^ 0x66);
+        const tNoise = (na - 0.5) * 1.05 + (nb - 0.5) * 0.85 + (nc - 0.5) * 0.55 + (nf - 0.5) * 0.55;
+        const relMap = { isometric: 0.19, studioghibli: 0.21, cyberpunk: 0.15, sinosphere: 0.24, rainforest: 0.35 };
+        const rel = (relMap[style] || 0.20) * amp;
+        const greenBlendMap = { isometric: 0.38, studioghibli: 0.10, cyberpunk: 0.62, sinosphere: 0.38, rainforest: 0.06 };
+        const gb = greenBlendMap[style] || 0.25;
+        const gc = can[(x + y) & 3] || can[0];
+        const baseR = out[o] * (1 - gb) + gc[0] * gb;
+        const baseG = out[o + 1] * (1 - gb) + gc[1] * gb;
+        const baseB = out[o + 2] * (1 - gb) + gc[2] * gb;
+        const k = Math.max(0.55, Math.min(1.45, 1 + tNoise * rel));
+        let rr = baseR * k, gg = baseG * k, bb = baseB * k;
+        const patch = nb, big = nc;
+        const grassMask = Math.max(0, (patch - 0.5) * 2 * 0.55 + (big - 0.5) * 2 * 0.45);
+        if (grassMask > 0.12) {
+          const c = can[(x + y) & 3] || can[0];
+          const al = Math.min(0.34, (grassMask - 0.12) * 0.55) * Math.min(1, amp);
+          rr = rr * (1 - al) + c[0] * al;
+          gg = gg * (1 - al) + c[1] * al;
+          bb = bb * (1 - al) + c[2] * al;
+        }
+        if (patch > 0.62) {
+          const c = can[(x * 3 + y) & 3] || can[0];
+          const al = Math.min(0.30, (patch - 0.62) * 1.3) * Math.min(1, amp);
+          rr = rr * (1 - al) + c[0] * 0.9 * al;
+          gg = gg * (1 - al) + c[1] * 0.9 * al;
+          bb = bb * (1 - al) + c[2] * 0.9 * al;
+        }
+        if (big > 0.60) {
+          const al = Math.min(0.22, (big - 0.60) * 0.9) * Math.min(1, amp);
+          const dry = can[(x * 5 + y) & 3] || can[0];
+          rr = rr * (1 - al) + Math.min(255, dry[0] * 1.16) * al;
+          gg = gg * (1 - al) + Math.min(255, dry[1] * 1.12) * al;
+          bb = bb * (1 - al) + Math.min(255, dry[2] * 1.08) * al;
+        }
+        out[o] = clampByte(rr); out[o + 1] = clampByte(gg); out[o + 2] = clampByte(bb);
+      }
+    }
+  }
+
+  // v24 pure terrain border-zeroing collar: replicate the interior terrain into
+  // the outer collar band (no trees / structures enter the collar) so tile
+  // seams never show cross-tile bleeding.
+  const collar = Math.max(0, Math.round(Number(O.borderCollarPx) || 0));
+  if (collar > 0) {
+    const cl = Math.max(1, Math.min(Math.floor(size / 2) - 1, collar));
+    const before = Buffer.from(out);
+    const beforeWater = Uint8Array.from(waterOut);
+    const tmp3 = [0, 0, 0];
+    const mirror = (v) => (v < cl ? 2 * cl - 1 - v : (v >= size - cl ? 2 * (size - cl - 1) + 1 - v : v));
+    for (let y = 0; y < size; y++) {
+      const cy = mirror(y);
+      for (let x = 0; x < size; x++) {
+        if (x >= cl && x < size - cl && y >= cl && y < size - cl) continue;
+        const cx = mirror(x);
+        const p = y * size + x;
+        const q = cy * size + cx;
+        const qKind = kinds[Math.min(G - 1, Math.floor((cy * G) / size)) * G + Math.min(G - 1, Math.floor((cx * G) / size))];
+        const o = p * 3;
+        if (qKind === "tree" || qKind === "canopy") {
+          // Mirror the rendered canopy texture into the collar (forest plates
+          // are all canopy; sampling the ground field would paint a non-green
+          // ground tone into the corners and trip the pure QA structure check).
+          out[o] = before[q * 3]; out[o + 1] = before[q * 3 + 1]; out[o + 2] = before[q * 3 + 2];
+          waterOut[p] = 0;
+        } else {
+          out[o] = before[q * 3]; out[o + 1] = before[q * 3 + 1]; out[o + 2] = before[q * 3 + 2];
+          waterOut[p] = beforeWater[q];
+        }
+      }
+    }
+  }
+
   return {
     data: out,
     width: size,
     height: size,
     stats: {
       renderer: "deterministic",
+      zeroStructures: !!O.zeroStructures,
+      zeroBuilt: !!O.zeroBuilt,
+      barrenMode: !!O.barrenMode,
+      borderCollarPx: collar,
       style,
       size,
       grid: G,

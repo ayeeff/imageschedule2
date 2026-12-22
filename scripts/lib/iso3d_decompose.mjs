@@ -56,6 +56,14 @@ export const ISO3D_DECOMPOSE_DEFAULTS = Object.freeze({
   parcelMaxFill: 0.60,
   parcelRefSize: 1024,
   footprintOverlapMinRetain: 0.34,
+  // v29 dense-fabric guard: a tile-spanning connected dark building cluster
+  // has a low bbox fillRatio like a hollow parcel, but covers a large fraction
+  // of the tile and keeps dark pixels inside its inset interior. Reject it from
+  // the parcel layer and rasterize its actual dark pixels into the building
+  // mask / qa_mask.R (never the full giant bounding box).
+  denseFabricMinBBoxFrac: 0.10,
+  denseFabricMinInteriorDarkFrac: 0.12,
+  denseFabricInsetFrac: 0.10,
 });
 
 const clampByte = (v) => (v <= 0 ? 0 : v >= 255 ? 255 : Math.round(v));
@@ -274,6 +282,27 @@ function pixelWaterMask({ sourceRgb, waterMask, grid, O }) {
   return { mask, count };
 }
 
+// Explicit VEG_MASK for the inked proxy / semantic color lock: vegetation is
+// green-dominant and not water, matching the tile analyzer's green rule so
+// parks and forest never collapse into neutral ground.
+function pixelGreenMask({ sourceRgb, waterPx }) {
+  const { data, width: W, height: H } = sourceRgb;
+  const total = W * H;
+  const mask = new Uint8Array(total);
+  let count = 0;
+  for (let p = 0; p < total; p++) {
+    if (waterPx && waterPx[p]) continue;
+    const i = p * 3;
+    const r = data[i], g = data[i + 1], b = data[i + 2];
+    const luma = 0.299 * r + 0.587 * g + 0.114 * b;
+    if (g >= r + 4 && g >= b + 10 && luma > 60) {
+      mask[p] = 1;
+      count++;
+    }
+  }
+  return { mask, count };
+}
+
 function pixelRoadMask({ sourceRgb, buildingMask, waterPx, detection, grid, O }) {
   const { data, width: W, height: H } = sourceRgb;
   const total = W * H;
@@ -391,6 +420,25 @@ export function resolveNonOverlappingFootprints(footprints, width, height, optio
   };
 }
 
+function measureInteriorDarkFrac(darkMask, W, H, f, insetFrac = 0.10) {
+  if (!darkMask) return 0;
+  const x0 = Math.round(f.x), y0 = Math.round(f.y);
+  const w = Math.max(1, Math.round(f.w)), h = Math.max(1, Math.round(f.h));
+  const ix = Math.max(1, Math.round(w * insetFrac));
+  const iy = Math.max(1, Math.round(h * insetFrac));
+  const ax = Math.max(0, x0 + ix), bx = Math.min(W, x0 + w - ix);
+  const ay = Math.max(0, y0 + iy), by = Math.min(H, y0 + h - iy);
+  if (bx <= ax || by <= ay) return 0;
+  let n = 0, d = 0;
+  for (let y = ay; y < by; y++) {
+    for (let x = ax; x < bx; x++) {
+      n++;
+      if (darkMask[y * W + x]) d++;
+    }
+  }
+  return n > 0 ? d / n : 0;
+}
+
 /**
  * Decompose one source tile into the Stage 1 layers.
  * Returns pure RGB buffers + binary masks + stats; no sharp or IO.
@@ -416,28 +464,62 @@ export function decomposeIso3dSourceRgb({
   // v18 footprint vs parcel layers. Large low-fill boxes are courtyard/lot/
   // merged-hull parcels: they stay in the parcel layer only and never enter the
   // building mask or primary geometry. Compact boxes stay individual footprints.
+  // v29 dense-fabric guard: if a parcel candidate spans a large fraction of the
+  // tile AND has substantial dark occupancy inside its inset interior, it is a
+  // connected dense built cluster rather than a hollow lot; keep it out of the
+  // parcel layer and rasterize its actual dark pixels into the building mask.
   const parcelScale = Math.min(W, H) / Math.max(1, O.parcelRefSize || 1024);
   const parcelMinSide = Math.max(8, Math.round((O.parcelMinSidePx || 0) * parcelScale));
   const classified = footprints.map((f, index) => {
     const bboxArea = Math.max(1, Math.round(f.w) * Math.round(f.h));
     const compArea = Math.max(1, Math.round(Number.isFinite(f.area) ? f.area : f.w * f.h));
     const fillRatio = compArea / bboxArea;
+    const bboxFrac = bboxArea / Math.max(1, total);
     const side = Math.max(f.w, f.h);
-    const parcel = side >= parcelMinSide && fillRatio <= O.parcelMaxFill;
-    return { index, footprint: f, layer: parcel ? "parcel" : "footprint", fillRatio, side };
+    const parcelCandidate = side >= parcelMinSide && fillRatio <= O.parcelMaxFill;
+    let interiorDarkFrac = 0;
+    let denseFabric = false;
+    if (parcelCandidate && detection.darkMask) {
+      interiorDarkFrac = measureInteriorDarkFrac(detection.darkMask, W, H, f, O.denseFabricInsetFrac);
+      denseFabric = bboxFrac >= O.denseFabricMinBBoxFrac && interiorDarkFrac >= O.denseFabricMinInteriorDarkFrac;
+    }
+    const layer = parcelCandidate ? (denseFabric ? "dense_fabric" : "parcel") : "footprint";
+    return { index, footprint: f, layer, fillRatio, side, bboxFrac, interiorDarkFrac };
   });
   const layerFootprints = classified.filter((c) => c.layer === "footprint").map((c) => c.footprint);
   const layerParcels = classified.filter((c) => c.layer === "parcel").map((c) => c.footprint);
+  const layerFabric = classified.filter((c) => c.layer === "dense_fabric").map((c) => c.footprint);
   // v19: resolve bbox overlaps so the structural input carries only disjoint
   // individual footprint rectangles (no merged compound hulls).
   const overlapResolved = resolveNonOverlappingFootprints(layerFootprints, W, H, O);
   const individualFootprints = overlapResolved.footprints;
 
-  // Pixel building mask from non-overlapping individual footprint rectangles only.
+  // Pixel building mask from non-overlapping individual footprint rectangles
+  // plus actual dark pixels of any rejected dense-fabric clusters (never the
+  // full giant bounding box).
   const building = new Uint8Array(total);
   for (const f of individualFootprints) {
     const x0 = Math.round(f.x), y0 = Math.round(f.y);
     fillRectMask(building, W, H, x0, y0, x0 + Math.max(1, Math.round(f.w)), y0 + Math.max(1, Math.round(f.h)));
+  }
+  const fabricMask = new Uint8Array(total);
+  let fabricRawPixels = 0;
+  if (layerFabric.length > 0 && detection.darkMask) {
+    const dm = detection.darkMask;
+    for (const f of layerFabric) {
+      const x0 = Math.max(0, Math.round(f.x));
+      const y0 = Math.max(0, Math.round(f.y));
+      const x1 = Math.min(W, x0 + Math.max(1, Math.round(f.w)));
+      const y1 = Math.min(H, y0 + Math.max(1, Math.round(f.h)));
+      for (let y = y0; y < y1; y++) {
+        for (let x = x0; x < x1; x++) {
+          const p = y * W + x;
+          if (!dm[p]) continue;
+          if (!fabricMask[p]) { fabricMask[p] = 1; fabricRawPixels++; }
+          building[p] = 1;
+        }
+      }
+    }
   }
   let buildingRawPixels = 0;
   for (let p = 0; p < total; p++) if (building[p]) buildingRawPixels++;
@@ -495,19 +577,26 @@ export function decomposeIso3dSourceRgb({
   });
   // Erase every footprint pixel outside the active interior mask.
   let buildingPixels = 0;
+  let fabricActivePixels = 0;
   for (let p = 0; p < total; p++) {
+    if (fabricMask[p] && !guard.active[p]) fabricMask[p] = 0;
     if (building[p] && !guard.active[p]) building[p] = 0;
+    if (fabricMask[p]) fabricActivePixels++;
     if (building[p]) buildingPixels++;
   }
   const erasedBuildingPixels = buildingRawPixels - buildingPixels;
   const activeFootprintCount = footprintDrawScale.filter((fs) => fs.active).length;
   const activeParcelCount = footprintScale.filter((fs) => fs.layer === "parcel" && fs.active).length;
+  const activeDenseFabricCount = footprintScale.filter((fs) => fs.layer === "dense_fabric" && fs.active).length;
   let parcelActivePixels = 0;
   for (let p = 0; p < total; p++) if (parcelMask[p] && guard.active[p]) parcelActivePixels++;
 
   const wm = pixelWaterMask({ sourceRgb, waterMask, grid: G, O });
   const waterPx = wm.mask;
   const waterPixels = wm.count;
+  const gm = pixelGreenMask({ sourceRgb, waterPx });
+  const greenPx = gm.mask;
+  const greenPixels = gm.count;
 
   const rm = pixelRoadMask({ sourceRgb, buildingMask: building, waterPx, detection, grid: G, O });
   const roadPx = rm.roadPx;
@@ -543,6 +632,24 @@ export function decomposeIso3dSourceRgb({
       if (!waterPx[p]) continue;
       const i = p * 3;
       sData[i] = O.waterFill[0]; sData[i + 1] = O.waterFill[1]; sData[i + 2] = O.waterFill[2];
+    }
+  }
+  // v29: paint dense-fabric dark pixels with light footprint fill + thin
+  // boundary contour so dense connected clusters appear in the structure map
+  // without introducing giant rectangular slabs.
+  if (fabricActivePixels > 0) {
+    const fabric255 = new Uint8Array(total);
+    for (let p = 0; p < total; p++) {
+      if (!fabricMask[p]) continue;
+      fabric255[p] = 255;
+      const i = p * 3;
+      sData[i] = O.footprintFill[0]; sData[i + 1] = O.footprintFill[1]; sData[i + 2] = O.footprintFill[2];
+    }
+    const fabricContour = computeMaskContour(fabric255, W, H).contour;
+    for (let p = 0; p < total; p++) {
+      if (!fabricContour[p] || !guard.active[p]) continue;
+      const i = p * 3;
+      sData[i] = O.footprintLine[0]; sData[i + 1] = O.footprintLine[1]; sData[i + 2] = O.footprintLine[2];
     }
   }
   // v19: parcels are no longer drawn into the primary structure map. Only the
@@ -647,6 +754,15 @@ export function decomposeIso3dSourceRgb({
     individualCount: individualFootprints.length,
     detectedIndividualCount: layerFootprints.length,
     parcelCount: layerParcels.length,
+    denseFabricCount: layerFabric.length,
+    activeDenseFabricCount,
+    denseFabricRawPixels: fabricRawPixels,
+    denseFabricActivePixels: fabricActivePixels,
+    denseFabricRule: {
+      minBBoxFrac: O.denseFabricMinBBoxFrac,
+      minInteriorDarkFrac: O.denseFabricMinInteriorDarkFrac,
+      insetFrac: O.denseFabricInsetFrac,
+    },
     overlapResolution: overlapResolved.stats,
     primaryGeometryParcels: 0,
     activeIndividualCount: activeFootprintCount,
@@ -667,6 +783,7 @@ export function decomposeIso3dSourceRgb({
     parcelPixels: footprintLayers.parcelRawPixels,
     footprintLayers,
     buildingPixels,
+    greenPixels,
     roadPixels,
     roadCenterlinePixels,
     roadStrokePixels,
@@ -688,20 +805,24 @@ export function decomposeIso3dSourceRgb({
     qaMaskRgb: { data: Buffer.from(qaData.buffer, qaData.byteOffset, qaData.byteLength), width: W, height: H },
     channels: {
       building,
+      green: greenPx,
       road: roadPx,
       roadCenterline,
       roadStroke,
       water: waterPx,
       waterBoundary: waterStroke,
       parcel: parcelMask,
+      denseFabric: fabricMask,
     },
     masks: {
       buildingMask: building,
+      greenMask: greenPx,
       roadMask: roadPx,
       roadCenterlineMask: roadCenterline,
       waterMask: waterPx,
       waterBoundaryMask: waterStroke,
       parcelMask,
+      denseFabricMask: fabricMask,
     },
     density,
     densityClass: density.densityClass,

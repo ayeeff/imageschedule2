@@ -111,7 +111,7 @@ export function styleFringeVegetationClause(style) {
 // empty lower ground.
 export const SPARSE_GROUND_LOCKS = Object.freeze({
   studioghibli: "dry muted olive-sage pasture grass",
-  cyberpunk: "medium cool-gray compacted open ground",
+  cyberpunk: "sunlit green tree-lined parks and warm concrete ground",
   sinosphere: "pale warm beige-olive open ground",
   isometric: "warm sandy-beige open ground",
   rainforest: "lush medium-green tropical grass",
@@ -816,15 +816,15 @@ export function refSceneDetailClause(kind) {
 // ---------------------------------------------------------------------------
 export const ISO3D_FANOUT_STYLE_TOKENS = Object.freeze({
   isometric:
-    "crisp classic isometric pixel-art city illustration: sharp 1px dark outlines, sunlit varied rooftops, clean asphalt avenues, bright green pixel-art trees, clear blue-teal water",
+    "crisp classic isometric 2.5D city: every house has a pitched gable roof, shaded walls with windows, and yard trees; terracotta, slate & ochre roofs, clean asphalt roads, bright green trees, blue-teal water",
   studioghibli:
-    "hand-painted Studio Ghibli watercolor cel-shaded illustration: soft warm sunlight, cream-white plaster walls, mossy meadow greens, rounded deciduous tree canopies, gentle slate-teal ink lines, terracotta clay roofs",
+    "hand-painted Studio Ghibli watercolor cel-shaded illustration: soft warm sunlight, cream-white plaster walls, mossy meadow greens, abundant lush green tree canopies, gentle slate-teal ink lines, terracotta clay roofs",
   cyberpunk:
-    "cyberpunk night-city illustration: dark slate-blue and gunmetal megastructures, glowing cyan, magenta and amber neon signs and window grids, crisp tech linework, deep steel-teal waterways",
+    "even-lit daylight cyberpunk city: uniform light, no corner glow, gunmetal and yellow-ochre towers, elevated yellow monorail, interlocking roads, cyan neon, ink lines, green palm trees",
   sinosphere:
-    "contemporary Chinese architectural illustration: sweeping upturned curved roofs, pearl-white scallop-shell civic halls, champagne-steel and rippled glass towers, jade-teal water, sculpted pine and sakura courtyard gardens",
+    "contemporary Chinese architectural illustration: upturned curved roofs, pearl-white halls, champagne-steel glass towers, elevated red monorail, skybridges, interlocking transit roads, jade water, pine trees",
   rainforest:
-    "lush vertical-forest timber habitat illustration: exposed honey-blonde glulam frames, cantilevered balconies cascading with emerald greenery, timber skybridges, coral-red blossom accents, dense tropical canopy",
+    "lush vertical-forest timber habitat illustration: honey-blonde glulam frames, cantilevered green balconies, elevated steel-and-timber treetop canopy walkways, forest boardwalks, coral blossoms, tropical canopy",
 });
 
 // v19 locked style tokens: palette / material / linework only. Used on
@@ -835,13 +835,129 @@ export const ISO3D_FANOUT_STYLE_TOKENS_LOCKED = Object.freeze({
   isometric:
     "crisp classic isometric pixel-art illustration: sharp 1px dark outlines, sunlit varied roof palette, bright green foliage accents, blue-teal tint",
   studioghibli:
-    "hand-painted Studio Ghibli watercolor cel-shaded illustration: cream-white plaster tones, mossy green palette, gentle slate-teal ink lines, terracotta accents",
+    "hand-painted Studio Ghibli watercolor cel-shaded illustration: cream-white plaster tones, abundant leafy green trees, mossy palette, gentle slate-teal ink lines, terracotta accents",
   cyberpunk:
-    "cyberpunk night-city illustration: dark slate-blue and gunmetal palette, glowing cyan, magenta and amber accents, crisp tech linework, steel-teal shadows",
+    "even-lit daylight cyberpunk: uniform light, no corner glow, gunmetal and yellow-ochre trim, interlocking roads and skywalks, cyan neon, ink lines, green palm trees",
   sinosphere:
-    "contemporary Chinese architectural illustration: sweeping roofline palette, pearl-white and champagne-steel tones, rippled glass accents, jade-teal tint, pine and sakura accents",
+    "contemporary Chinese illustration: upturned roofline palette, pearl-white and champagne-steel tones, elevated red monorail, skywalks, interlocking lanes, jade-teal tint, pine trees",
   rainforest:
-    "lush tropical timber illustration: honey-blonde glulam tones, emerald foliage accents, coral-red blossom palette, dense canopy texture",
+    "lush tropical timber illustration: honey-blonde glulam tones, elevated steel-and-timber treetop walkways, forest boardwalks, emerald foliage, coral-red blossom palette, canopy texture",
+});
+
+// v23 dense high-rise two-tier style clauses: on dense built tiles the priors
+// of studioghibli / rainforest / isometric collapse urban fabric into low
+// villages, forest floors or scattered boxes, so dense tiles get an explicit
+// mid/high-rise continuous-block directive while sparse/coastal tiles keep
+// the locked palette-only tokens.
+export const ISO3D_FANOUT_DENSE_HIGHRISE_CLAUSES = Object.freeze({
+  studioghibli:
+    "Dense high-rise district: keep every tower as a mid- or high-rise with cream plaster facades, terracotta roof accents, rooftop gardens, balconies, abundant green street trees and shaded street canyons; no low cottages or village clusters.",
+  cyberpunk:
+    "Dense high-rise district: even-lit daylight gunmetal and yellow-ochre mega-block towers linked by elevated yellow monorail, skybridges, interlocking transit roads and palm trees; uniform lighting, no corner glow.",
+  sinosphere:
+    "Dense high-rise district: continuous urban blocks with tall glass and steel towers, curved roof crowns, podiums, elevated red monorail, skybridges, interlocking transit roads and street trees; do not dissolve blocks into open plazas.",
+  isometric:
+    "Dense high-rise district: continuous urban blocks with a street grid, tall towers rising from podiums, bright green street trees and crisp shaded street canyons; no isolated scattered boxes.",
+  rainforest:
+    "Dense high-rise district: keep every tower as a mid- or high-rise timber tower with cascading balconies, rooftop gardens, elevated steel-and-timber treetop canopy walkways and forest boardwalks; no low huts or forest-floor villages.",
+});
+
+// v24 six-tier tileset clauses: the batch passes tilesetTier from
+// lib/iso3d_tiers.mjs so suburban, midrise, waterfront and pure tiles cannot
+// inherit dense high-rise or sparse-coastal priors.
+export const ISO3D_FANOUT_TIER_CLAUSES = Object.freeze({
+  DENSE_HIGHRISE: ISO3D_FANOUT_DENSE_HIGHRISE_CLAUSES,
+  SPARSE_COASTAL: Object.freeze({
+    isometric: "",
+    studioghibli: "",
+    cyberpunk: "",
+    sinosphere: "",
+    rainforest: "",
+  }),
+  SUBURBAN_LOWRISE: Object.freeze({
+    isometric: "Suburban low-rise: detached low-rise houses and cottages with pitched or flat modest 1-2 story roofs, dense rounded bright-green trees across yards and parks, no multi-story towers and no merged compounds.",
+    studioghibli: "Suburban low-rise: detached low-rise houses and cottages with pitched or flat modest 1-2 story roofs, abundant lush green trees and gardens between every building, no multi-story towers and no merged compounds.",
+    cyberpunk: "Suburban low-rise: detached low-rise houses with 1-2 story roofs linked by dense interlocking lanes, walkways and elevated monorail transit between communities, emerald-green yard trees, no multi-story towers and no merged compounds.",
+    sinosphere: "Suburban low-rise: detached low-rise houses with 1-2 story pitched or flat roofs linked by dense interlocking lanes, walkways and elevated red monorail between communities, pine courtyards, no multi-story towers and no merged compounds.",
+    rainforest: "Suburban low-rise: detached low-rise houses and timber cottages with 1-2 story roofs linked by elevated steel-and-timber treetop canopy walkways, forest boardwalks and garden trees, no multi-story towers and no merged compounds.",
+  }),
+  URBAN_MIDRISE_GRID: Object.freeze({
+    isometric: "Mid-rise street grid: continuous 2-6 story street blocks, consistent cornice lines, ground-floor retail, abundant bright-green street trees and parks, clean street canyons; no floating cottages, park-village clusters or isolated boxes.",
+    studioghibli: "Mid-rise street grid: continuous 2-6 story street blocks, consistent cornice lines, ground-floor retail, abundant leafy green street trees and park canopies, clean street canyons; no floating cottages or park-village priors, no isolated boxes.",
+    cyberpunk: "Mid-rise street grid: continuous 2-6 story street blocks, consistent cornice lines, ground-floor retail, dense interlocking roads, elevated yellow monorail and skywalks between communities, emerald-green street trees; no floating cottages, park-village clusters or isolated blocks.",
+    sinosphere: "Mid-rise street grid: continuous 2-6 story street blocks, consistent cornice lines, ground-floor retail, dense interlocking roads, elevated red monorail and skybridges between communities; no floating cottages, park-village priors or isolated boxes.",
+    rainforest: "Mid-rise street grid: continuous 2-6 story street blocks, consistent cornice lines, ground-floor retail, elevated steel-and-timber treetop canopy walkways and forest boardwalks linking communities; no floating cottages or park-village priors.",
+  }),
+  MIXED_WATERFRONT_CANAL: Object.freeze({
+    isometric: "Mixed waterfront: distinct seawall and promenade boundary along the water mask, low-to-mid-rise structures flush with land footprints, shoreline foam and ripple cues on the water surface only; preserve water surface, do not convert water into sand or plazas.",
+    studioghibli: "Mixed waterfront: distinct seawall and promenade boundary along the water mask, low-to-mid-rise waterfront buildings flush with land footprints, shoreline foam and ripple cues on the water surface only; preserve water surface, do not convert water into sand or plazas.",
+    cyberpunk: "Mixed waterfront: distinct seawall and promenade boundary along the water mask, low-to-mid-rise waterfront blocks flush with land footprints, neon ripple cues on the water surface only; preserve water surface, do not convert water into sand or plazas.",
+    sinosphere: "Mixed waterfront: distinct seawall and promenade boundary along the water mask, low-to-mid-rise waterfront structures flush with land footprints, canal foam and ripple cues on the water surface only; preserve water surface, do not convert water into sand or plazas.",
+    rainforest: "Mixed waterfront: distinct seawall and promenade boundary along the water mask, low-to-mid-rise waterfront buildings flush with land footprints, shoreline foam and ripple cues on the water surface only; preserve water surface, do not convert water into sand or plazas.",
+  }),
+  PURE_WATER_OPEN_TERRAIN: Object.freeze({
+    isometric: "Empty open terrain and water: zero buildings, towers, domes or timber structures; continuous textured terrain and water to the tile edges.",
+    studioghibli: "Empty open terrain and water: zero buildings, towers, domes or timber structures; continuous painted terrain and water to the tile edges.",
+    cyberpunk: "Empty open terrain and water: zero buildings, towers, domes or timber structures; continuous textured terrain and water to the tile edges.",
+    sinosphere: "Empty open terrain and water: zero buildings, towers, domes or timber structures; continuous terrain and water surface to the tile edges.",
+    rainforest: "Empty open terrain and water: zero buildings, towers, domes or timber structures; continuous tropical terrain and water to the tile edges.",
+  }),
+  FOREST_CANOPY: Object.freeze({
+    isometric: "Forest canopy: uninterrupted multilayer tree cover in the style foliage tones, rounded crowns and shaded understory, zero buildings, zero roads, zero clearings except existing open ground.",
+    studioghibli: "Forest canopy: dense hand-painted woodland canopy in mossy green palettes with layered rounded crowns and soft cast shadows, zero buildings, zero roads, zero clearings except existing open ground.",
+    cyberpunk: "Forest canopy: dense dark-green urban woodland canopy with cool-tinted foliage clusters and shadowed understory, zero buildings, zero roads, zero clearings except existing open ground.",
+    sinosphere: "Forest canopy: continuous layered woodland canopy in muted ink-green palette, rounded pine and broadleaf crowns, zero buildings, zero roads, zero clearings except existing open ground.",
+    rainforest: "Forest canopy: dense tropical rainforest canopy with layered large crowns, blossom accents and deep green understory, zero buildings, zero roads, zero clearings except existing open ground.",
+  }),
+  LOGISTICS_INDUSTRIAL_PORT: Object.freeze({
+    isometric: "Industrial logistics district: low 1-2 story flat-roofed warehouses and sheds, paved loading yards and parking aprons, linear container and rail rows, cranes and docks along any water edge; no towers, no residential roofs, no street canyon or courtyard blocks.",
+    studioghibli: "Industrial logistics district: low 1-2 story flat-roofed warehouses and sheds, paved loading yards, container and rail rows, cranes and docks along any water edge; no towers, no residential roofs, no street canyon or courtyard blocks.",
+    cyberpunk: "Industrial logistics district: low 1-2 story flat-roofed warehouse blocks and sheds with lit loading docks, paved yards, container stacks and rail rows; no towers, no residential roofs, no street canyon or courtyard blocks.",
+    sinosphere: "Industrial logistics district: low 1-2 story flat-roofed warehouses and sheds, paved loading yards, container rows, cranes and docks along any water edge; no towers, no residential roofs, no street canyon or courtyard blocks.",
+    rainforest: "Industrial logistics district: low 1-2 story flat-roofed timber-and-metal warehouses and sheds, paved yards, container rows, docks along any water edge; no towers, no residential roofs, no street canyon or courtyard blocks.",
+  }),
+  BARREN_OPEN_TERRAIN: Object.freeze({
+    isometric: "Open barren terrain: empty desert, rock or scrub ground with continuous dry earth texture and subtle ridgelines; zero buildings, towers, domes or structures.",
+    studioghibli: "Open barren terrain: empty sunlit desert, rock or dry scrub ground with soft painted earth texture; zero buildings, towers, domes or structures.",
+    cyberpunk: "Open barren terrain: empty dusty rock and scrub wasteland with gritty ground texture; zero buildings, towers, domes or structures.",
+    sinosphere: "Open barren terrain: empty desert, rocky plateau or dry scrub with ink-wash earth texture; zero buildings, towers, domes or structures.",
+    rainforest: "Open barren terrain: empty dry scrub, exposed rock or sandy clearing with natural earth texture; zero buildings, towers, domes or structures.",
+  }),
+  INSTITUTIONAL_CAMPUS: Object.freeze({
+    isometric: "Institutional campus: large freestanding pavilions and halls with internal courtyards and plazas, lawns, tree clusters and pale paths; no row houses, no dense street walls, no towers.",
+    studioghibli: "Institutional campus: large freestanding plaster halls and pavilions with internal courtyards, green lawns, rounded trees and winding paths; no row houses, no dense street walls, no towers.",
+    cyberpunk: "Institutional campus: large freestanding civic and campus blocks with internal courts, paved plazas, planted lawns and sparse trees; no row houses, no dense street walls, no towers.",
+    sinosphere: "Institutional campus: large freestanding halls and pavilions with internal courtyards, gardens, tree clusters and stone paths; no row houses, no dense street walls, no towers.",
+    rainforest: "Institutional campus: large freestanding timber pavilions with internal courtyards, garden lawns, tropical trees and paths; no row houses, no dense street walls, no towers.",
+  }),
+  HISTORIC_ROW_LOWRISE: Object.freeze({
+    isometric: "Historic low-rise row fabric: attached 1-3 story townhouses with continuous row roofs, party walls, fine-grain lanes and small courtyards; no high-rise towers, no modern mega-blocks.",
+    studioghibli: "Historic low-rise row fabric: attached 1-3 story plaster townhouses with continuous tiled row roofs, party walls and narrow lanes; no high-rise towers, no modern mega-blocks.",
+    cyberpunk: "Historic low-rise row fabric: attached 1-3 story brick townhouses with continuous row roofs, party walls, narrow lanes and small courtyards; no high-rise towers, no modern mega-blocks.",
+    sinosphere: "Historic low-rise row fabric: attached 1-3 story row houses with continuous dark-tile roofs, party walls, narrow lanes and courtyards; no high-rise towers, no modern mega-blocks.",
+    rainforest: "Historic low-rise row fabric: attached 1-3 story timber shophouses with continuous roofs, party walls and narrow lanes; no high-rise towers, no modern mega-blocks.",
+  }),
+  WATER_DOMINANT_ARCHIPELAGO: Object.freeze({
+    isometric: "Water-dominant archipelago: small islands and piers with low-to-mid-rise structures flush with land, hard seawall edges and shoreline foam cues; preserve open water everywhere, no mainland street grid, no bridges or plazas over water.",
+    studioghibli: "Water-dominant archipelago: small painted islands and piers with low-to-mid-rise houses flush with land, hard seawall edges and soft ripples; preserve open water everywhere, no mainland street grid, no bridges or plazas over water.",
+    cyberpunk: "Water-dominant archipelago: small island blocks and pier structures with low-to-mid-rise buildings flush with land, hard seawall edges and neon ripples; preserve open water everywhere, no mainland street grid, no bridges or plazas over water.",
+    sinosphere: "Water-dominant archipelago: small islands and piers with low-to-mid-rise buildings flush with land, hard seawall edges and canal ripple cues; preserve open water everywhere, no mainland street grid, no bridges or plazas over water.",
+    rainforest: "Water-dominant archipelago: small tropical islands and piers with low-to-mid-rise structures flush with land, hard seawall edges and shoreline ripples; preserve open water everywhere, no mainland street grid, no bridges or plazas over water.",
+  }),
+});
+
+export const ISO3D_FANOUT_TIER_LOCKS = Object.freeze({
+  SPARSE_COASTAL: "Scale lock: micro-scale 1-story footprints matching dot area, no multi-story villas, no towers, contained strictly inside tile edges; input_image_1 palette/texture only.",
+  SUBURBAN_LOWRISE: "Height lock: detached 1-2 story houses only, no towers and no merged compounds; input_image_1 palette/texture only.",
+  URBAN_MIDRISE_GRID: "Height lock: continuous 2-6 story street blocks with cornice lines; input_image_1 palette/texture only.",
+  MIXED_WATERFRONT_CANAL: "Height lock: low-to-mid-rise waterfront buildings flush with land footprints, preserve water surface; input_image_1 palette/texture only.",
+  PURE_WATER_OPEN_TERRAIN: "Scale lock: zero buildings, zero towers, zero domes and no timber structures, terrain and water only; input_image_1 palette/texture only.",
+  FOREST_CANOPY: "Zero-structure lock: forest canopy only, zero buildings, zero towers, zero roads; input_image_1 palette/texture only.",
+  LOGISTICS_INDUSTRIAL_PORT: "Height lock: low 1-2 story flat industrial sheds only, no towers or residential blocks; input_image_1 palette/texture only.",
+  BARREN_OPEN_TERRAIN: "Scale lock: zero buildings, zero towers, terrain only; input_image_1 palette/texture only.",
+  INSTITUTIONAL_CAMPUS: "Height lock: low-to-mid-rise campus pavilions with lawns and paths, no towers or row houses; input_image_1 palette/texture only.",
+  HISTORIC_ROW_LOWRISE: "Height lock: attached 1-3 story row houses with party walls, no towers; input_image_1 palette/texture only.",
+  WATER_DOMINANT_ARCHIPELAGO: "Height lock: low-to-mid-rise island structures flush with land, preserve open water, no mainland grid or bridges; input_image_1 palette/texture only.",
 });
 
 // v19 anti-hallucination negative: no invented pavilions, ponds, plazas or
@@ -934,6 +1050,7 @@ export function buildIso3dFanoutPrompt({
   densityClass = null,
   route = "STANDARD",
   biomeTier = null,
+  tilesetTier = null,
   geometrySource = "structure",
   strict = true,
 } = {}) {
@@ -942,10 +1059,15 @@ export function buildIso3dFanoutPrompt({
   const water = Math.max(0, Number(waterFrac) || 0);
   const built = Math.max(0, Number(builtFrac) || 0);
   const density = densityClass || (built >= SPARSE_BUILT_MAX_FRAC ? "DENSE" : "SPARSE");
-  const coastal = route === "COASTAL_SPARSE";
+  const tier = tilesetTier && ISO3D_FANOUT_TIER_CLAUSES[tilesetTier] ? tilesetTier : null;
+  const tierClause = tier && ISO3D_FANOUT_TIER_CLAUSES[tier] ? (ISO3D_FANOUT_TIER_CLAUSES[tier][style] || "") : "";
+  const tierLock = tier ? (ISO3D_FANOUT_TIER_LOCKS[tier] || "") : "";
+  const coastal = tier ? (tier === "SPARSE_COASTAL" && route === "COASTAL_SPARSE") : route === "COASTAL_SPARSE";
   // v19: sparse / coastal / suburban / empty routes are style-locked to
   // palette, material and linework tokens only, never urban hero complexes.
-  const lockedStyle = coastal || density === "SPARSE" || biomeTier === "SUBURBAN_MIXED" || biomeTier === "EMPTY_PLAINS_COASTAL";
+  const lockedStyle = tier
+    ? (tier === "SPARSE_COASTAL" || tier === "SUBURBAN_LOWRISE" || tier === "FOREST_CANOPY" || tier === "BARREN_OPEN_TERRAIN" || tier === "PURE_WATER_OPEN_TERRAIN" || biomeTier === "EMPTY_PLAINS_COASTAL")
+    : (coastal || density === "SPARSE" || biomeTier === "SUBURBAN_MIXED" || biomeTier === "EMPTY_PLAINS_COASTAL");
   const tokens = lockedStyle ? ISO3D_FANOUT_STYLE_TOKENS_LOCKED[style] : ISO3D_FANOUT_STYLE_TOKENS[style];
   const renderInput = geometrySource === "render";
   const hasWater = cls === "WATER_STYLE" || cls === "WATER_ONLY" || water >= COASTAL_PROMPT_MIN_WATER;
@@ -959,26 +1081,48 @@ export function buildIso3dFanoutPrompt({
   const keepClause = renderInput
     ? `Keep every building, roof, road and water from input_image_0 in place; add no new buildings; ${ISO3D_FANOUT_NO_HALLUCINATION_DIRECTIVE}. ${layoutClause}`
     : `Keep every footprint, road and water in input_image_0 in place and size; ${ISO3D_FANOUT_NO_HALLUCINATION_DIRECTIVE}. ${layoutClause}`;
+  const tileDense = tier
+    ? (tier === "DENSE_HIGHRISE" || tier === "URBAN_MIDRISE_GRID" || tier === "MIXED_WATERFRONT_CANAL" || tier === "LOGISTICS_INDUSTRIAL_PORT" || tier === "INSTITUTIONAL_CAMPUS" || tier === "HISTORIC_ROW_LOWRISE" || tier === "WATER_DOMINANT_ARCHIPELAGO")
+    : density === "DENSE";
   const tileClause = cls === "FOREST"
     ? "Render the green areas as dense unbroken tree canopy with no buildings."
     : renderInput
       ? (coastal
           ? "Sparse coastal: keep only input_image_0 buildings, open land open, no skylines."
-          : density === "DENSE"
+          : tileDense
             ? "dense built tile: keep the input_image_0 urban fabric and refine roofs/facades without changing layout."
             : "sparse tile: keep open land open, do not add new building clusters.")
       : (coastal
           ? "Sparse coastal: draw only outlined footprints, open land open, no skylines."
-          : density === "DENSE"
+          : tileDense
             ? "dense built tile: fill the existing urban fabric with detailed buildings."
             : "sparse tile: keep open land open, do not add new building clusters.");
-  const scaleLock = biomeTier === "EMPTY_PLAINS_COASTAL" || (built < ISO3D_BUILT_MIN_FRAC && biomeTier !== "SUBURBAN_MIXED")
+  const denseHighRise = tier
+    ? tier === "DENSE_HIGHRISE"
+    : (!coastal && cls !== "FOREST" && density === "DENSE" && biomeTier !== "SUBURBAN_MIXED" && biomeTier !== "EMPTY_PLAINS_COASTAL");
+  const scaleLock = tierLock || (biomeTier === "EMPTY_PLAINS_COASTAL" || (built < ISO3D_BUILT_MIN_FRAC && biomeTier !== "SUBURBAN_MIXED")
     ? ISO3D_FANOUT_EMPTY_SCALE_LOCK_DIRECTIVE
-    : (coastal || density === "SPARSE" || biomeTier === "SUBURBAN_MIXED" ? ISO3D_FANOUT_SCALE_LOCK_DIRECTIVE : "");
+    : ((style === "sinosphere" && denseHighRise) ? "" : (coastal || density === "SPARSE" || biomeTier === "SUBURBAN_MIXED" ? ISO3D_FANOUT_SCALE_LOCK_DIRECTIVE : "")));
+  const parkTile = cls !== "FOREST" && Math.max(0, Number(forestFrac) || 0) >= 0.40;
+  const denseClause = denseHighRise ? (ISO3D_FANOUT_DENSE_HIGHRISE_CLAUSES[style] || "") : "";
+  const activeTierClause = denseClause || tierClause;
+  const parkLockClause = parkTile
+    ? (style === "rainforest"
+      ? "Upper contoured roofs are bare terracotta and timber with zero canopy cover; scatter natural trees across open park."
+      : style === "studioghibli"
+        ? "Upper contoured cluster roofs are warm terracotta, timber, and stone, never green foliage; keep the lower green park open."
+        : style === "sinosphere"
+          ? "Keep dense multi-story pearl-white & champagne-steel buildings with upturned curved roofs and window grids in upper cluster; keep lower park open."
+          : "Keep dense multi-story buildings filling the entire upper contoured urban cluster; leave the open green park free of buildings or roads.")
+    : (tier === "MIXED_WATERFRONT_CANAL"
+      ? "3D houses with pitched roofs, walls, windows & yards."
+      : "");
   const parts = [
     baseClause,
     keepClause,
     tileClause,
+    activeTierClause,
+    parkLockClause,
     ...(coastal
       ? [
           hasWater
@@ -992,10 +1136,16 @@ export function buildIso3dFanoutPrompt({
     scaleLock,
     "Full-bleed isometric map art; no text, no borders, no frame.",
   ];
-  const prompt = parts.filter(Boolean).join(" ");
+  let prompt = parts.filter(Boolean).join(" ");
+  if (prompt.length > ISO3D_FANOUT_PROMPT_MAX_CHARS && biomeDirective) {
+    prompt = parts.filter((x) => x && x !== biomeDirective).join(" ");
+  }
+  if (prompt.length > ISO3D_FANOUT_PROMPT_MAX_CHARS && scaleLock) {
+    prompt = parts.filter((x) => x && x !== biomeDirective && x !== scaleLock).join(" ");
+  }
   const audit = auditIso3dFanoutPrompt({ prompt, style, promptClass: cls, maxChars: ISO3D_FANOUT_PROMPT_MAX_CHARS });
   if (strict && !audit.ok) throw new Error(`iso3d fanout prompt audit failed for ${style}/${cls}: ${audit.failures.join(", ")}`);
-  return { style, promptClass: cls, densityClass: density, route: coastal ? "COASTAL_SPARSE" : "STANDARD", biomeTier: biomeTier || null, geometrySource: renderInput ? "render" : "structure", hasBuilt: built >= ISO3D_BUILT_MIN_FRAC, hasWater, lockedStyle, styleTokens: tokens, layoutLock: ISO3D_FANOUT_LAYOUT_LOCK_DIRECTIVE, scaleLock: scaleLock || null, prompt, audit, ok: audit.ok };
+  return { style, promptClass: cls, densityClass: density, route: coastal ? "COASTAL_SPARSE" : "STANDARD", biomeTier: biomeTier || null, tilesetTier: tier, tierClause: activeTierClause || null, geometrySource: renderInput ? "render" : "structure", hasBuilt: built >= ISO3D_BUILT_MIN_FRAC, hasWater, lockedStyle, styleTokens: tokens, denseHighRise: !!denseClause, denseClause: denseClause || null, layoutLock: ISO3D_FANOUT_LAYOUT_LOCK_DIRECTIVE, scaleLock: scaleLock || null, prompt, audit, ok: audit.ok };
 }
 
 export {

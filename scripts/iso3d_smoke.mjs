@@ -4,6 +4,13 @@
 // no paid call.
 // Run: node scripts/iso3d_smoke.mjs
 import {
+  CF_AI_CONCURRENCY_DEFAULTS,
+  parseRetryAfterMs,
+  parseCfAiConcurrencyArgs,
+  createCfAiConcurrencyController,
+  runWithCfAiConcurrency,
+} from "./lib/cf_ai_concurrency.mjs";
+import {
   ISO3D_STYLES,
   ISO3D_CLASSES,
   ISO3D_BUILT_MIN_FRAC,
@@ -81,6 +88,7 @@ import {
   ISO3D_SWATCH_KINDS,
   ISO3D_SWATCH_VARIANTS,
   iso3dSwatchPalette,
+  iso3dSwatchPaint,
   iso3dSwatchName,
   renderIso3dSwatchSvg,
   renderIso3dSwatch,
@@ -149,6 +157,83 @@ import {
   renderIso3dGeometryBaseRgb,
 } from "./lib/iso3d_geometry_base.mjs";
 import {
+  ISO3D_INKED_PROXY_DEFAULTS,
+  ISO3D_INKED_PROXY_MANDATORY,
+  ISO3D_INKED_PROXY_CLASSES,
+  classifyIso3dInkedBox,
+  renderIso3dInkedProxySvg,
+  iso3dInkedProxyName,
+} from "./lib/iso3d_inked_proxy.mjs";
+import {
+  ISO3D_TILE_PROXY_DEFAULTS,
+  analyzeIso3dBaseTileRgb,
+  detectIso3dCompositeTile,
+  assertIso3dSinglePanelTile,
+  ISO3D_COMPOSITE_TILE_DEFAULTS,
+  ISO3D_COMPOSITE_TILE_FAILURE_CODE,
+} from "./lib/iso3d_tile_proxy.mjs";
+import {
+  ISO3D_SEMANTIC_DEFAULT_RGB,
+  ISO3D_SEMANTIC_HUE_BANDS,
+  ISO3D_SEMANTIC_QA_BANDS,
+  ISO3D_SEMANTIC_STYLE_TINTS,
+  iso3dSemanticPaint,
+  iso3dSemanticRgb,
+  assertIso3dProxyShapes,
+  rgbToHsv,
+} from "./lib/iso3d_semantic_color.mjs";
+import { buildIso3dSemanticMap, ISO3D_SEMANTIC_CLASSES } from "./lib/iso3d_semantic_map.mjs";
+import { synthesizeIso3dTexturePatches } from "./lib/iso3d_texture_patch.mjs";
+import {
+  ISO3D_CONTOUR_COMPOSITE_DEFAULTS,
+  buildIso3dContourCompositeRgb,
+  extractIso3dProxyContourMask,
+  extractIso3dQaMaskContours,
+  dilateIso3dMask,
+} from "./lib/iso3d_contour_composite.mjs";
+import {
+  ISO3D_PROXY_QA_FAILURE_CODES,
+  ISO3D_PROXY_QA_LIMITS,
+  evaluateSemanticMaskColor,
+  evaluateBuiltBoxQa,
+  evaluateBorderSeamQa,
+  evaluateStyleProxyQa,
+} from "./lib/iso3d_proxy_qa.mjs";
+import {
+  ISO3D_FANOUT_DENSE_HIGHRISE_CLAUSES,
+  ISO3D_FANOUT_TIER_CLAUSES,
+  ISO3D_FANOUT_TIER_LOCKS,
+} from "./lib/iso3d_prompts.mjs";
+import {
+  ISO3D_TIER_NAMES,
+  ISO3D_TIER_THRESHOLDS,
+  ISO3D_TIER_POST_DEFAULTS,
+  classifyIso3dTier,
+  classifyIso3dTierFromAnalysis,
+  detectIso3dConnectedStructures,
+  evaluateIso3dPureTerrainGate,
+} from "./lib/iso3d_tiers.mjs";
+import {
+  ISO3D_TIER_PROXY_DEFAULTS,
+  buildIso3dSuburbanProxyRgb,
+  buildIso3dMidriseProxyRgb,
+  buildIso3dWaterfrontProxyRgb,
+  buildIso3dPureTerrainRgb,
+  buildIso3dForestProxyRgb,
+  buildIso3dBarrenProxyRgb,
+  buildIso3dLogisticsProxyRgb,
+  buildIso3dCampusProxyRgb,
+  buildIso3dHistoricRowProxyRgb,
+  buildIso3dArchipelagoProxyRgb,
+} from "./lib/iso3d_tier_proxy.mjs";
+import {
+  ISO3D_CANYON_PROXY_DEFAULTS,
+  ISO3D_DENSE_STREET_LOCK_DEFAULTS,
+  routeIso3dProxyMode,
+  buildIso3dCanyonProxyRgb,
+  lockIso3dDenseStructureRgb,
+} from "./lib/iso3d_canyon_proxy.mjs";
+import {
   ISO3D_COASTAL_REF_CROPS,
   coastalRefName,
   resolveCoastalRefRect,
@@ -177,6 +262,7 @@ import {
   ISO3D_ALIGNMENT_LIMITS,
   ISO3D_HALLUCINATION_LIMITS,
   evaluateIso3dStructureHallucinationQa,
+  formatIso3dFanoutQaFailures,
   labHistogramFromRgb,
   labHistogramDistance,
   labStatsFromRgb,
@@ -2265,11 +2351,13 @@ check("v18 component composite: edge-locks the feathered boundary, preserves the
   const spillI = (32 * W + 19) * 3; data[spillI] = 250; data[spillI + 1] = 250; data[spillI + 2] = 250;
   const building = new Uint8Array(W * H);
   for (let y = 20; y < 44; y++) for (let x = 20; x < 44; x++) building[y * W + x] = 255;
-  const out = applyIso3dComponentCompositeRgb({ renderRgb: { data, width: W, height: H }, qaMaskRgb: { width: W, height: H, channels: { building } }, style: "isometric" });
+  const out = applyIso3dComponentCompositeRgb({ renderRgb: { data, width: W, height: H }, qaMaskRgb: { width: W, height: H, channels: { building } }, style: "isometric", options: { edgeOpacity: 0.35 } });
+  const outNoBox = applyIso3dComponentCompositeRgb({ renderRgb: { data, width: W, height: H }, qaMaskRgb: { width: W, height: H, channels: { building } }, style: "isometric" });
   const insideI = (32 * W + 32) * 3, edgeI = (32 * W + 20) * 3;
   return out.applied === true && out.stats.components === 1 && out.stats.buildingPixels === 576 && out.stats.interiorPixels > 0 && out.stats.edgePixels > 0 && out.stats.spillPixels > 0 && out.stats.spillClampedPixels > 0
     && out.data[insideI] === 200 && out.data[insideI + 1] === 50 && out.data[insideI + 2] === 50
     && out.data[edgeI] < 180 && out.data[edgeI + 1] > 50
+    && outNoBox.data[edgeI] === 200 && outNoBox.data[edgeI + 1] === 50 && outNoBox.data[edgeI + 2] === 50
     && out.data[spillI] < 250 && out.data[spillI] >= 120;
 })(), "component composite failed");
 check("v18 component composite: limits default to 2px feather and an empty mask is a no-op", ISO3D_COMPONENT_COMPOSITE_DEFAULTS.featherPx === 2 && ISO3D_COMPONENT_COMPOSITE_DEFAULTS.spillRadiusPx > 0 && (() => {
@@ -2463,6 +2551,1257 @@ for (let y = 100; y < 140; y++) for (let x = 100; x < 140; x++) paintRect(v20Edg
 paintRect(v20EdgeRender, 100, 100, 140, 102, [90, 90, 90]);
 const v20Edge = evaluateIso3dFootprintAlignmentQa({ renderRgb: v20EdgeRender, qaMask: v20EdgeMask, style: "isometric" });
 check("v20 alignment QA erosion: a 2px neutral dark outline band inside a building is ignored by the road-crossing detector", v20Edge.ok === true && v20Edge.road_crossings === 0 && v20Edge.render_road_crossings === 0 && !v20Edge.failures.includes("FAIL_ROAD_CROSSING") && v20Edge.edge_iou_min >= ISO3D_ALIGNMENT_LIMITS.minEdgeIou, JSON.stringify({ road: v20Edge.road_crossings, edge: v20Edge.edge_iou_min, failures: v20Edge.failures }));
+// v22 deterministic inked proxy (mandatory Stage-2 input_image_0 for all 5 iso3d styles)
+const v22Boxes = [...v18Dec.footprintBoxes, { x: 40, y: 40, w: 48, h: 20 }, { x: 100, y: 40, w: 16, h: 16 }];
+const v22Args = (style) => ({
+  width: v18Dec.width, height: v18Dec.height, style,
+  footprintBoxes: v22Boxes, channels: v18Dec.channels,
+  waterMask: v18Dec.channels.water, activeMask: v18Dec.activeMask,
+  options: { ...ISO3D_INKED_PROXY_DEFAULTS },
+});
+const v22Renders = ISO3D_STYLES.map((style) => renderIso3dInkedProxySvg(v22Args(style)));
+check("v22 inked proxy: mandatory constants/defaults and five-class box classifier", ISO3D_INKED_PROXY_MANDATORY === true && ISO3D_INKED_PROXY_DEFAULTS.mandatory === true
+  && ISO3D_INKED_PROXY_DEFAULTS.denseUrban === false
+  && ISO3D_INKED_PROXY_CLASSES.join(",") === "vault,dome,vermilion,slate,tower"
+  && classifyIso3dInkedBox({ x: 0, y: 0, w: 48, h: 20 }) === "vault"
+  && classifyIso3dInkedBox({ x: 0, y: 0, w: 30, h: 30 }) === "dome"
+  && classifyIso3dInkedBox({ x: 0, y: 0, w: 16, h: 16 }) === "vermilion"
+  && classifyIso3dInkedBox({ x: 0, y: 0, w: 8, h: 8 }) === "slate"
+  && classifyIso3dInkedBox({ x: 0, y: 0, w: 8, h: 60 }) === "vault"
+  && classifyIso3dInkedBox({ x: 0, y: 0, w: 8, h: 60 }, { denseUrban: true }) === "tower"
+  && classifyIso3dInkedBox({ x: 0, y: 0, w: 10, h: 10, tower: true }, { denseUrban: true }) === "tower");
+check("v22 inked proxy: deterministic SVG render marks mandatory, draws every footprint box and all 4 base classes in all 5 styles", v22Renders.every((r, i) => {
+  const st = r.stats;
+  return st.deterministic === true && st.mandatory === true && st.style === ISO3D_STYLES[i]
+    && st.width === v18Dec.width && st.height === v18Dec.height
+    && st.footprintBoxes === v22Boxes.length && st.buildingsDrawn === v22Boxes.length
+    && ["vault", "dome", "vermilion", "slate"].every((c) => st.classCounts[c] >= 1)
+    && st.classCounts.tower === 0 && st.towerCount === 0 && st.denseUrban === false
+    && Object.values(st.classCounts).reduce((a, b) => a + b, 0) === st.buildingsDrawn
+    && r.svg.startsWith("<svg ") && r.svg.includes('stroke="') && r.svg.endsWith("</svg>");
+}) && renderIso3dInkedProxySvg(v22Args("sinosphere")).svg === v22Renders[ISO3D_STYLES.indexOf("sinosphere")].svg, JSON.stringify(v22Renders.map((r) => ({ style: r.stats.style, n: r.stats.buildingsDrawn, c: r.stats.classCounts }))));
+check("v22 inked proxy: style-aware palette yields five distinct renders with per-style file names", new Set(v22Renders.map((r) => r.svg)).size === 5
+  && ISO3D_STYLES.every((s) => iso3dInkedProxyName(s) === "iso3d_inked_proxy_" + s + ".png")
+  && (() => { try { iso3dInkedProxyName("watercolor"); return false; } catch (e) { return /Unknown iso3d style/.test(e.message); } })(), "inked proxy renders/styles not distinct");
+const v22DenseRenders = ISO3D_STYLES.map((style) => renderIso3dInkedProxySvg({
+  ...v22Args(style),
+  footprintBoxes: [...v22Boxes, { x: 160, y: 90, w: 8, h: 30, tower: true }, { x: 200, y: 100, w: 10, h: 26 }],
+  options: { ...ISO3D_INKED_PROXY_DEFAULTS, denseUrban: true },
+}));
+check("v22 inked proxy: dense urban skyline mode renders skyscraper towers for all 5 styles", v22DenseRenders.every((r) => {
+  const st = r.stats;
+  return st.denseUrban === true && st.classCounts.tower >= 2 && st.towerCount === st.classCounts.tower
+    && st.buildingsDrawn === v22Boxes.length + 2 && r.svg.includes('stroke="') && r.svg.endsWith("</svg>");
+}), JSON.stringify(v22DenseRenders.map((r) => ({ style: r.stats.style, c: r.stats.classCounts }))));
+check("v22 inked proxy: swatch-derived paint uses exact palette hexes for all 5 styles", ISO3D_STYLES.every((style) => {
+  const paint = iso3dSwatchPaint(style);
+  const allowed = new Set([...iso3dSwatchPalette(style, "land"), ...iso3dSwatchPalette(style, "forest"), ...iso3dSwatchPalette(style, "water"), ...iso3dSwatchPalette(style, "coast"), ...iso3dSwatchPalette(style, "land", "sparse")]);
+  const keys = ["ground", "groundAlt", "vault", "dome", "vermilion", "slate", "wall", "timber", "green", "glass", "water"];
+  return Object.keys(paint).length === 13 && /^#[0-9a-f]{6}$/i.test(paint.ink) && /^#[0-9a-f]{6}$/i.test(paint.accent)
+    && keys.every((k) => /^#[0-9a-f]{6}$/i.test(paint[k]) && allowed.has(paint[k]));
+}), "swatch paint not palette-aligned");
+// v22 R2 base-tile -> inked proxy analyzer (lib/iso3d_tile_proxy.mjs)
+function v22TileRgb(w, h, paint) {
+  const raw = Buffer.alloc(w * h * 3);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const p = (y * w + x) * 3; const c = paint(x, y);
+    raw[p] = c[0]; raw[p + 1] = c[1]; raw[p + 2] = c[2];
+  }
+  return raw;
+}
+const v22SparseRaw = v22TileRgb(64, 64, (x, y) => {
+  if (x >= 48 && y < 16) return [120, 170, 210];
+  if (x >= 6 && x < 18 && y >= 8 && y < 22) return [45, 45, 45];
+  if (x >= 24 && x < 36 && y >= 30 && y < 38) return [45, 45, 45];
+  if (x >= 40 && x < 45 && y >= 40 && y < 47) return [45, 45, 45];
+  return [235, 228, 210];
+});
+const v22DenseRaw = v22TileRgb(64, 64, (x, y) => {
+  if (x >= 6 && x < 12 && y >= 4 && y < 31) return [232, 220, 198];
+  if (x >= 20 && x < 36 && y >= 10 && y < 23) return [232, 220, 198];
+  if (x >= 40 && x < 47 && y >= 34 && y < 40) return [232, 220, 198];
+  return [48, 58, 70];
+});
+const v22TileOpts = { denseMinArea: 20, towerMinHeight: 18, towerMinAspect: 1.25, towerMinArea: 500 };
+const v22SparseAnalysis = analyzeIso3dBaseTileRgb(v22SparseRaw, 64, 64);
+const v22DenseAnalysis = analyzeIso3dBaseTileRgb(v22DenseRaw, 64, 64, v22TileOpts);
+const v22DenseAnalysis2 = analyzeIso3dBaseTileRgb(v22DenseRaw, 64, 64, v22TileOpts);
+check("v22 tile proxy: sparse tile (dark buildings on light ground) selects sparse mode with 3 boxes, no towers and water mask", v22SparseAnalysis.stats.mode === "sparse" && v22SparseAnalysis.stats.denseUrban === false && v22SparseAnalysis.boxes.length === 3 && v22SparseAnalysis.stats.towerFlags === 0 && Math.abs(v22SparseAnalysis.stats.waterFrac - 0.0625) < 0.001 && v22SparseAnalysis.water[0] === 0 && v22SparseAnalysis.water[63] === 1, JSON.stringify(v22SparseAnalysis.stats));
+check("v22 tile proxy: dense tile (cream buildings on dark ground) selects dense mode, flags towers and is deterministic", v22DenseAnalysis.stats.mode === "dense" && v22DenseAnalysis.stats.denseUrban === true && v22DenseAnalysis.boxes.length === 3 && v22DenseAnalysis.stats.towerFlags === 1 && v22DenseAnalysis.stats.waterFrac === 0 && v22DenseAnalysis.stats.darkLandShare > 0.85 && v22DenseAnalysis.stats.boxes === v22DenseAnalysis.boxes.length && JSON.stringify(v22DenseAnalysis.boxes) === JSON.stringify(v22DenseAnalysis2.boxes) && JSON.stringify(v22DenseAnalysis.stats) === JSON.stringify(v22DenseAnalysis2.stats) && ISO3D_TILE_PROXY_DEFAULTS.denseDarkLandMin === 0.45, JSON.stringify(v22DenseAnalysis.stats));
+const v22TileDenseRenders = ISO3D_STYLES.map((style) => renderIso3dInkedProxySvg({
+  width: 64, height: 64, style,
+  footprintBoxes: v22DenseAnalysis.boxes,
+  channels: { water: v22DenseAnalysis.water },
+  activeMask: null,
+  options: { ...ISO3D_INKED_PROXY_DEFAULTS, denseUrban: true },
+}));
+check("v22 tile proxy: dense tile boxes render tower class in 5 distinct swatch-style proxies", v22TileDenseRenders.every((r) => {
+  const st = r.stats;
+  return st.denseUrban === true && st.classCounts.tower === 1 && st.towerCount === 1 && st.buildingsDrawn === 3 && st.paletteSource === "iso3d_swatches" && r.svg.endsWith("</svg>");
+}) && new Set(v22TileDenseRenders.map((r) => r.svg)).size === 5, JSON.stringify(v22TileDenseRenders.map((r) => ({ style: r.stats.style, c: r.stats.classCounts }))));
+// v23 dense high-rise canyon proxy routing, neutral massing, post-pass and prompts
+const v23SparseRoute = routeIso3dProxyMode(v22SparseAnalysis);
+const v23DenseRoute = routeIso3dProxyMode(v22DenseAnalysis);
+check("v23 canyon routing: sparse -> inked_proxy lowrise; dense -> canyon_massing highrise style-neutral", v23SparseRoute.densityClass === "sparse" && v23SparseRoute.heightClass === "lowrise" && v23SparseRoute.proxyMode === "inked_proxy" && v23SparseRoute.styleNeutral === false && v23DenseRoute.densityClass === "dense" && v23DenseRoute.heightClass === "highrise" && v23DenseRoute.proxyMode === "canyon_massing" && v23DenseRoute.styleNeutral === true && v23DenseRoute.towers === 1 && v23DenseRoute.boxes === 3, JSON.stringify({ s: v23SparseRoute, d: v23DenseRoute }));
+const v23CanyonA = buildIso3dCanyonProxyRgb({ raw: v22DenseRaw, width: 64, height: 64, analysis: v22DenseAnalysis });
+const v23CanyonB = buildIso3dCanyonProxyRgb({ raw: v22DenseRaw, width: 64, height: 64, analysis: v22DenseAnalysis });
+let v23NeutralGround = true, v23BoxInk = 0;
+for (let p = 0; p < 64 * 64; p++) {
+  const i = p * 3;
+  if (v23CanyonA.masks.building[p]) {
+    if (v23CanyonA.data[i] === 28 && v23CanyonA.data[i + 1] === 32 && v23CanyonA.data[i + 2] === 36) v23BoxInk++;
+    continue;
+  }
+  if (v23CanyonA.data[i] !== v23CanyonA.data[i + 1] || v23CanyonA.data[i] !== v23CanyonA.data[i + 2]) { v23NeutralGround = false; break; }
+}
+check("v23 canyon proxy: neutral greyscale ground massing, semantic lock, footprint ink boxes drawn last, deterministic", v23NeutralGround && v23BoxInk > 0 && v23CanyonA.data.length === 64 * 64 * 3 && v23CanyonA.data.equals(v23CanyonB.data) && v23CanyonA.stats.proxyMode === "canyon_massing" && v23CanyonA.stats.styleNeutral === true && v23CanyonA.stats.geometryStyleNeutral === true && v23CanyonA.stats.paletteSource === "neutral" && v23CanyonA.stats.width === 64 && v23CanyonA.stats.height === 64 && v23CanyonA.stats.toneLow === ISO3D_CANYON_PROXY_DEFAULTS.toneLow && v23CanyonA.stats.inkPixels > 0 && v23CanyonA.stats.streetPixels > 0 && v23CanyonA.stats.levels === ISO3D_CANYON_PROXY_DEFAULTS.levels && v23CanyonA.stats.semanticColorLocked === true && v23CanyonA.stats.buildingsDrawn === 3 && v23CanyonA.stats.footprintOutlinePx >= 2 && v23CanyonA.stats.footprintBoxInkPixels === v23BoxInk, JSON.stringify(v23CanyonA.stats));
+const v23RenderBuf = Buffer.alloc(64 * 64 * 3, 128);
+const v23ShoreMask = new Uint8Array(64 * 64);
+v23ShoreMask[10] = 1;
+const v23Lock = lockIso3dDenseStructureRgb({ renderRgb: { data: v23RenderBuf, width: 64, height: 64 }, width: 64, height: 64, masks: { width: 64, height: 64, street: v23CanyonA.masks.street, shoreline: v23ShoreMask } });
+const v23RoofIdx = 10 * 64 + 8;
+check("v23 dense street/shoreline lock: re-composites trough + shoreline masks at low opacity and leaves roofs untouched", v23Lock.applied === true && v23Lock.stats.proxyMode === "dense_structure_lock" && v23Lock.stats.streetPixels === v23CanyonA.stats.streetPixels && v23Lock.stats.shorelinePixels === 1 && v23Lock.stats.changedPixels > 0 && v23CanyonA.masks.street[v23RoofIdx] === 0 && v23Lock.data[v23RoofIdx * 3] === 128 && v23Lock.data[10 * 3] !== 128 && v23Lock.stats.streetOpacity === ISO3D_DENSE_STREET_LOCK_DEFAULTS.streetOpacity && v23Lock.stats.shorelineOpacity === ISO3D_DENSE_STREET_LOCK_DEFAULTS.shorelineOpacity, JSON.stringify(v23Lock.stats));
+const v23DensePrompts = ISO3D_STYLES.map((style) => buildIso3dFanoutPrompt({ style, promptClass: "LAND", waterFrac: 0.1372, builtFrac: 0.7513, forestFrac: 0.0064, densityClass: "DENSE", route: "STANDARD", biomeTier: "URBAN_DENSE", geometrySource: "render", strict: true }));
+const v23SparsePrompts = ISO3D_STYLES.map((style) => buildIso3dFanoutPrompt({ style, promptClass: "LAND", waterFrac: 0.01, builtFrac: 0.1, densityClass: "SPARSE", route: "COASTAL_SPARSE", strict: true }));
+check("v23 dense high-rise prompts: two-tier clauses per style, sparse keeps locked tokens", ISO3D_STYLES.every((style, i) => { const d = v23DensePrompts[i], s = v23SparsePrompts[i]; const clause = ISO3D_FANOUT_DENSE_HIGHRISE_CLAUSES[style]; return d.ok === true && d.denseHighRise === true && d.denseClause === clause && d.prompt.includes("Dense high-rise district") && d.prompt.includes("dense built tile") && d.prompt.length <= 1400 && s.ok === true && s.denseHighRise === false && s.denseClause === null && !s.prompt.includes("Dense high-rise district"); }) && v23DensePrompts[ISO3D_STYLES.indexOf("studioghibli")].prompt.includes("no low cottages or village clusters") && v23DensePrompts[ISO3D_STYLES.indexOf("rainforest")].prompt.includes("no low huts or forest-floor villages") && v23DensePrompts[ISO3D_STYLES.indexOf("isometric")].prompt.includes("street grid") && v23DensePrompts[ISO3D_STYLES.indexOf("cyberpunk")].prompt.includes("mega-block") && v23DensePrompts[ISO3D_STYLES.indexOf("sinosphere")].prompt.includes("do not dissolve blocks into open plazas"), JSON.stringify(v23DensePrompts.map((p) => ({ s: p.style, len: p.prompt.length, hi: p.denseHighRise }))));
+
+// v24 six-tier tileset architecture: tier routing, intermediate proxies,
+// pure-terrain bypass gate, prompt clauses and post-composite overlay options.
+const v24TierBoundaries = [
+  [classifyIso3dTier({ builtFrac: 0.03, waterFrac: 0.1, structureCount: 0 }), "PURE_WATER_OPEN_TERRAIN"],
+  [classifyIso3dTier({ builtFrac: 0.03, waterFrac: 0.1, structureCount: 4 }), "SPARSE_COASTAL"],
+  [classifyIso3dTier({ builtFrac: 0.05, waterFrac: 0, structureCount: 2 }), "SUBURBAN_LOWRISE"],
+  [classifyIso3dTier({ builtFrac: 0.249, waterFrac: 0, structureCount: 2 }), "SUBURBAN_LOWRISE"],
+  [classifyIso3dTier({ builtFrac: 0.25, waterFrac: 0, structureCount: 2 }), "URBAN_MIDRISE_GRID"],
+  [classifyIso3dTier({ builtFrac: 0.549, waterFrac: 0, structureCount: 2 }), "URBAN_MIDRISE_GRID"],
+  [classifyIso3dTier({ builtFrac: 0.55, waterFrac: 0, structureCount: 2 }), "DENSE_HIGHRISE"],
+  [classifyIso3dTier({ builtFrac: 0.40, waterFrac: 0.15, structureCount: 2 }), "MIXED_WATERFRONT_CANAL"],
+  [classifyIso3dTier({ builtFrac: 0.40, waterFrac: 0.74, structureCount: 2 }), "MIXED_WATERFRONT_CANAL"],
+  [classifyIso3dTier({ builtFrac: 0.60, waterFrac: 0.60, structureCount: 2 }), "MIXED_WATERFRONT_CANAL"],
+  [classifyIso3dTier({ builtFrac: 0.40, waterFrac: 0.75, structureCount: 2 }), "WATER_DOMINANT_ARCHIPELAGO"],
+  [classifyIso3dTier({ builtFrac: 0.03, waterFrac: 0.40, structureCount: 0 }), "PURE_WATER_OPEN_TERRAIN"],
+  [classifyIso3dTier({ builtFrac: 0.03, waterFrac: 0.40, structureCount: 2 }), "SPARSE_COASTAL"],
+];
+check("v24/v25 tier router: twelve tiers, exact threshold boundaries and waterfront precedence", ISO3D_TIER_NAMES.length === 12 && ISO3D_TIER_NAMES.join(",") === "SPARSE_COASTAL,SUBURBAN_LOWRISE,URBAN_MIDRISE_GRID,MIXED_WATERFRONT_CANAL,DENSE_HIGHRISE,PURE_WATER_OPEN_TERRAIN,FOREST_CANOPY,LOGISTICS_INDUSTRIAL_PORT,BARREN_OPEN_TERRAIN,INSTITUTIONAL_CAMPUS,HISTORIC_ROW_LOWRISE,WATER_DOMINANT_ARCHIPELAGO" && v24TierBoundaries.every(([r, tier]) => r.tier === tier) && ISO3D_TIER_THRESHOLDS.pureBuiltMax === 0.05 && ISO3D_TIER_THRESHOLDS.suburbanBuiltMax === 0.25 && ISO3D_TIER_THRESHOLDS.midriseBuiltMax === 0.55 && ISO3D_TIER_THRESHOLDS.denseBuiltMin === 0.55 && ISO3D_TIER_THRESHOLDS.waterfrontWaterMin === 0.15 && ISO3D_TIER_THRESHOLDS.waterfrontWaterMax === 0.75 && classifyIso3dTier({ builtFrac: 0.01, waterFrac: 0, structureCount: 0 }).fluxBypass === true && classifyIso3dTier({ builtFrac: 0.01, waterFrac: 0, structureCount: 1 }).proxyMode === "inked_proxy" && classifyIso3dTier({ builtFrac: 0.12, waterFrac: 0, structureCount: 1 }).proxyMode === "suburban_lowrise_proxy" && classifyIso3dTier({ builtFrac: 0.4, waterFrac: 0, structureCount: 1 }).proxyMode === "midrise_grid_proxy" && classifyIso3dTier({ builtFrac: 0.4, waterFrac: 0.3, structureCount: 1 }).proxyMode === "waterfront_canal_proxy" && classifyIso3dTier({ builtFrac: 0.6, waterFrac: 0.1, structureCount: 1 }).proxyMode === "canyon_massing", JSON.stringify(v24TierBoundaries.map(([r]) => r.tier)));
+
+// Source analyzer built share drives the same tier decisions as the R2 proxy updater.
+const v24PureRaw = v22TileRgb(64, 64, (x, y) => (x >= 48 && y < 16 ? [120, 170, 210] : [235, 228, 210]));
+const v24SparseRaw = v22TileRgb(64, 64, (x, y) => {
+  const inBox = (x0, y0) => x >= x0 && x < x0 + 5 && y >= y0 && y < y0 + 6;
+  if (inBox(6, 8) || inBox(30, 30) || inBox(50, 48)) return [45, 45, 45];
+  return [235, 228, 210];
+});
+const v24SubRaw = v22TileRgb(64, 64, (x, y) => {
+  const gx = Math.floor(x / 8), gy = Math.floor(y / 8);
+  const lx = x % 8, ly = y % 8;
+  if (gx % 2 === 0 && gy % 2 === 0 && lx >= 1 && lx < 7 && ly >= 1 && ly < 7) return [45, 45, 45];
+  return [235, 228, 210];
+});
+const v24WaterRaw = v22TileRgb(64, 64, (x, y) => {
+  if (x >= 40 && !(x >= 34 && x < 42 && y >= 10 && y < 20)) return [120, 170, 210];
+  if (x >= 6 && x < 18 && y >= 6 && y < 18) return [45, 45, 45];
+  if (x >= 34 && x < 42 && y >= 10 && y < 20) return [45, 45, 45];
+  return [235, 228, 210];
+});
+const v24PureAn = analyzeIso3dBaseTileRgb(v24PureRaw, 64, 64);
+const v24SparseAn = analyzeIso3dBaseTileRgb(v24SparseRaw, 64, 64);
+const v24SubAn = analyzeIso3dBaseTileRgb(v24SubRaw, 64, 64);
+const v24WaterAn = analyzeIso3dBaseTileRgb(v24WaterRaw, 64, 64);
+const v24PureRoute = classifyIso3dTierFromAnalysis(v24PureAn);
+const v24SparseRoute = classifyIso3dTierFromAnalysis(v24SparseAn);
+const v24SubRoute = classifyIso3dTierFromAnalysis(v24SubAn);
+const v24WaterRoute = classifyIso3dTierFromAnalysis(v24WaterAn);
+const v24DenseRoute2 = classifyIso3dTierFromAnalysis(v22DenseAnalysis);
+check("v24 analyzer built share: pure water/plain -> PURE, scattered dots -> SPARSE, 0.14 dots -> SUBURBAN, waterfront -> WATERFRONT, dense -> DENSE", v24PureAn.stats.builtFrac < 0.05 && v24PureAn.stats.structureCount === 0 && v24PureRoute.tier === "PURE_WATER_OPEN_TERRAIN" && v24SparseAn.stats.builtFrac < 0.05 && v24SparseAn.stats.structureCount === 3 && v24SparseRoute.tier === "SPARSE_COASTAL" && v24SubAn.stats.builtFrac >= 0.05 && v24SubAn.stats.builtFrac < 0.25 && v24SubRoute.tier === "SUBURBAN_LOWRISE" && v24WaterAn.stats.waterFrac >= 0.15 && v24WaterAn.stats.waterFrac < 0.75 && v24WaterAn.stats.builtFrac >= 0.05 && v24WaterRoute.tier === "MIXED_WATERFRONT_CANAL" && v22DenseAnalysis.stats.builtFrac >= 0.55 && v24DenseRoute2.tier === "DENSE_HIGHRISE" && v24DenseRoute2.heightClass === "highrise" && v24SubAn.stats.builtMetric === "dark-roof-coverage" && v22DenseAnalysis.stats.builtMetric === "urban-fabric-land-share", JSON.stringify({ pure: v24PureAn.stats.builtFrac, sparse: v24SparseAn.stats.builtFrac, sub: v24SubAn.stats.builtFrac, water: [v24WaterAn.stats.builtFrac, v24WaterAn.stats.waterFrac], dense: v22DenseAnalysis.stats.builtFrac }));
+
+// SUBURBAN_LOWRISE proxy: unmerged footprint polygons, thin ink outlines,
+// 1-2 story sqrt(area) extrusion, neutral ground with anchored olive cues.
+const v24SubW = 128;
+const v24SubRaw2 = v22TileRgb(v24SubW, v24SubW, (x, y) => [235, 228, 210]);
+const v24SubBaseAn = analyzeIso3dBaseTileRgb(v24SubRaw2, v24SubW, v24SubW);
+const v24SubAn2 = {
+  ...v24SubBaseAn,
+  boxes: [
+    { x: 12, y: 12, w: 6, h: 6, area: 36 },
+    { x: 40, y: 20, w: 24, h: 24, area: 576 },
+    { x: 92, y: 74, w: 16, h: 12, area: 192 },
+  ],
+};
+const v24SubProxyA = buildIso3dSuburbanProxyRgb({ raw: v24SubRaw2, width: v24SubW, height: v24SubW, analysis: v24SubAn2 });
+const v24SubProxyB = buildIso3dSuburbanProxyRgb({ raw: v24SubRaw2, width: v24SubW, height: v24SubW, analysis: v24SubAn2 });
+const v24SubPx = (px, py) => { const i = (py * v24SubW + px) * 3; return [v24SubProxyA.data[i], v24SubProxyA.data[i + 1], v24SubProxyA.data[i + 2]]; };
+const v24SubFar = v24SubPx(2, 2);
+const v24SubNearBox = [];
+for (let y = 0; y < v24SubW; y++) for (let x = 0; x < v24SubW; x++) { if (v24SubProxyA.masks.grassCue[y * v24SubW + x]) v24SubNearBox.push([x, y]); }
+const v24SubAnchored = v24SubNearBox.every(([x, y]) => v24SubAn2.boxes.some((b) => x >= b.x - 8 && x < b.x + b.w + 8 && y >= b.y - 8 && y < b.y + b.h + 8));
+const v24SubOlive = v24SubNearBox.length ? v24SubNearBox.map(([x, y]) => v24SubPx(x, y)).find((c) => c[1] > c[0] && c[0] > c[2]) : null;
+const v24SubInk = (() => { let n = 0; for (let i = 0; i < v24SubProxyA.data.length; i += 3) if (v24SubProxyA.data[i] === 38 && v24SubProxyA.data[i + 1] === 42 && v24SubProxyA.data[i + 2] === 46) n++; return n; })();
+check("v24 suburban proxy: unmerged boxes, thin ink outlines, 1-2 story sqrt(area) clamp, neutral ground + anchored olive cues", v24SubProxyA.data.equals(v24SubProxyB.data) && v24SubProxyA.stats.proxyMode === "suburban_lowrise_proxy" && v24SubProxyA.stats.tier === "SUBURBAN_LOWRISE" && v24SubProxyA.stats.styleNeutral === true && v24SubProxyA.stats.buildingsDrawn === 3 && v24SubProxyA.stats.mergedCompounds === 0 && v24SubProxyA.stats.footprintBoxes === 3 && v24SubProxyA.stats.storiesMin === 1 && v24SubProxyA.stats.storiesMax === 2 && v24SubProxyA.stats.storyMaxClamp === 2 && v24SubInk > 20 && v24SubFar[0] === v24SubFar[1] && v24SubFar[1] === v24SubFar[2] && Math.abs(v24SubFar[0] - ISO3D_TIER_PROXY_DEFAULTS.suburbanGroundTone) <= 10 && v24SubProxyA.stats.grassCuePixels > 50 && v24SubProxyA.stats.grassCueAnchored === true && v24SubAnchored && !!v24SubOlive && v24SubProxyA.stats.classCounts.slate === 3 && v24SubProxyA.stats.towerCount === 0, JSON.stringify(v24SubProxyA.stats));
+
+// URBAN_MIDRISE_GRID proxy: neutral greyscale/AO block perimeter massing with
+// 2-6 story stepped luminance bands, flat suppressed courtyards and clean troughs.
+const v24MidW = 256;
+const v24MidRaw = v22TileRgb(v24MidW, v24MidW, (x, y) => {
+  const lx = x % 32, ly = y % 32;
+  if (lx >= 4 && lx < 20 && ly >= 4 && ly < 20) return [232, 220, 198];
+  return [48, 58, 70];
+});
+const v24MidAn = analyzeIso3dBaseTileRgb(v24MidRaw, v24MidW, v24MidW);
+const v24MidProxyA = buildIso3dMidriseProxyRgb({ raw: v24MidRaw, width: v24MidW, height: v24MidW, analysis: v24MidAn });
+const v24MidProxyB = buildIso3dMidriseProxyRgb({ raw: v24MidRaw, width: v24MidW, height: v24MidW, analysis: v24MidAn });
+let v24MidNeutral = true;
+const v24MidTones = new Set();
+let v24MidCourtUniq = new Set();
+for (let p = 0; p < v24MidW * v24MidW; p++) {
+  const i = p * 3;
+  if (v24MidProxyA.data[i] !== v24MidProxyA.data[i + 1] || v24MidProxyA.data[i] !== v24MidProxyA.data[i + 2]) { v24MidNeutral = false; break; }
+  if (v24MidProxyA.masks.building[p]) v24MidTones.add(v24MidProxyA.data[i]);
+  if (v24MidProxyA.masks.courtyard[p]) v24MidCourtUniq.add(v24MidProxyA.data[i]);
+}
+const v24MidSt = v24MidProxyA.stats;
+check("v24 midrise proxy: neutral greyscale/AO, 2-6 story stepped bands, flat courtyards, clean continuous street troughs + intersections", v24MidNeutral && v24MidProxyA.data.equals(v24MidProxyB.data) && v24MidSt.proxyMode === "midrise_grid_proxy" && v24MidSt.tier === "URBAN_MIDRISE_GRID" && v24MidSt.styleNeutral === true && v24MidSt.builtBlocks >= 20 && v24MidSt.storiesMin >= 2 && v24MidSt.storiesMax <= 6 && v24MidSt.courtyardSuppressedBlocks === v24MidSt.builtBlocks && v24MidTones.size >= 3 && v24MidCourtUniq.size === 1 && v24MidSt.streetPixels > 0 && v24MidSt.intersectionPixels > 0 && v24MidSt.buildingPixels > 0 && v24MidSt.bandPixels > 0 && v24MidSt.footprintBoxes > 0, JSON.stringify({ blocks: v24MidSt.builtBlocks, smin: v24MidSt.storiesMin, smax: v24MidSt.storiesMax, tones: v24MidTones.size, street: v24MidSt.streetPixels, inter: v24MidSt.intersectionPixels, court: v24MidSt.courtyardPixels }));
+
+// MIXED_WATERFRONT_CANAL proxy: hard-clipped flat neutral water plane, erased
+// footprints touching water, 2-4 px seawall ink contour, land-only boxes.
+const v24WfProxyA = buildIso3dWaterfrontProxyRgb({ raw: v24WaterRaw, width: 64, height: 64, analysis: v24WaterAn });
+const v24WfProxyB = buildIso3dWaterfrontProxyRgb({ raw: v24WaterRaw, width: 64, height: 64, analysis: v24WaterAn });
+const v24WfWaterRgb = ISO3D_SEMANTIC_DEFAULT_RGB.water;
+let v24WfFlat = true, v24WfWaterOverlap = 0;
+for (let p = 0; p < 64 * 64; p++) {
+  const i = p * 3;
+  if (v24WaterAn.water[p]) {
+    if (v24WfProxyA.data[i] !== v24WfWaterRgb[0] || v24WfProxyA.data[i + 1] !== v24WfWaterRgb[1] || v24WfProxyA.data[i + 2] !== v24WfWaterRgb[2]) v24WfFlat = false;
+    if (v24WfProxyA.masks.building[p]) v24WfWaterOverlap++;
+  }
+}
+const v24WfSt = v24WfProxyA.stats;
+check("v24 waterfront proxy: hard water clip, locked blue flat water plane, coastal footprints kept, 2-4 px seawall contour", v24WfProxyA.data.equals(v24WfProxyB.data) && v24WfSt.proxyMode === "waterfront_canal_proxy" && v24WfSt.tier === "MIXED_WATERFRONT_CANAL" && v24WfSt.styleNeutral === true && v24WfSt.geometryStyleNeutral === true && v24WfFlat && v24WfWaterOverlap === 0 && v24WfSt.waterFlat === true && v24WfSt.semanticColorLocked === true && v24WfSt.waterRgb.join(",") === v24WfWaterRgb.join(",") && v24WfSt.buildingsDrawn === 2 && v24WfSt.erasedTouchingWater === 0 && v24WfSt.erasedFootprints === 0 && v24WfSt.coastalClippedBoxes === 0 && v24WfSt.footprintBoxes === 2 && v24WfSt.seawallPx >= 2 && v24WfSt.seawallPx <= 4 && v24WfSt.seawallPixels > 0 && v24WfSt.waterPixels > 0 && v24WfSt.landPixels > 0 && v24WfSt.towerCount === 0, JSON.stringify(v24WfSt));
+
+// PURE_WATER_OPEN_TERRAIN: deterministic zero-structure plate with border collar;
+// QA gate fails on any connected structure region or low style contrast.
+const v24PureW = 128;
+const v24PureRaw2 = v22TileRgb(v24PureW, v24PureW, (x, y) => {
+  const n = 0.5 + 0.5 * Math.sin(x / 11) * Math.cos(y / 13);
+  if (x >= 96 && y < 32) return [70 + Math.round(n * 8), 132 + Math.round(n * 8), 176 + Math.round(n * 8)];
+  return [196 + Math.round(n * 6), 188 + Math.round(n * 6), 150 + Math.round(n * 5)];
+});
+const v24PureAn2 = analyzeIso3dBaseTileRgb(v24PureRaw2, v24PureW, v24PureW);
+const v24PureA = buildIso3dPureTerrainRgb({ raw: v24PureRaw2, width: v24PureW, height: v24PureW, analysis: v24PureAn2, style: "isometric" });
+const v24PureB = buildIso3dPureTerrainRgb({ raw: v24PureRaw2, width: v24PureW, height: v24PureW, analysis: v24PureAn2, style: "isometric" });
+const v24PureRgb = { data: v24PureA.data, width: v24PureW, height: v24PureW };
+const v24PureStruct = detectIso3dConnectedStructures(v24PureRgb, { waterMask: v24PureAn2.water, maskWidth: v24PureW, maskHeight: v24PureW });
+const v24PureGateClean = evaluateIso3dPureTerrainGate({ renderRgb: v24PureRgb, style: "isometric" });
+const v24FakeStructData = Buffer.from(v24PureA.data);
+for (let y = 40; y < 72; y++) for (let x = 40; x < 72; x++) {
+  const i = (y * v24PureW + x) * 3;
+  const tone = (x + y) % 2 ? 228 : 118;
+  v24FakeStructData[i] = tone; v24FakeStructData[i + 1] = tone; v24FakeStructData[i + 2] = tone;
+}
+const v24FakeGate = evaluateIso3dPureTerrainGate({ renderRgb: { data: v24FakeStructData, width: v24PureW, height: v24PureW }, style: "isometric" });
+check("v24 pure terrain: deterministic zero-structure plate, border collar, clean QA pass and structure-region FAIL_UNRENDERED", v24PureA.data.equals(v24PureB.data) && v24PureA.stats.proxyMode === "deterministic_pure" && v24PureA.stats.tier === "PURE_WATER_OPEN_TERRAIN" && v24PureA.stats.zeroStructures === true && v24PureA.stats.structures === 0 && v24PureA.stats.buildingsDrawn === 0 && v24PureA.stats.builtBlocks === 0 && v24PureA.stats.borderCollarRefPx === 24 && ISO3D_TIER_PROXY_DEFAULTS.pureBorderCollarPx >= 16 && ISO3D_TIER_PROXY_DEFAULTS.pureBorderCollarPx <= 32 && v24PureA.stats.borderCollarPx === Math.max(2, Math.round(24 * v24PureW / 1024)) && v24PureStruct.regions === 0 && v24PureStruct.structureBlocks === 0 && v24PureGateClean.ok === true && v24PureGateClean.structureClean === true && v24PureGateClean.failures.length === 0 && v24FakeGate.ok === false && v24FakeGate.structureClean === false && v24FakeGate.structures.regions > 0 && v24FakeGate.failures.includes("FAIL_UNRENDERED") && v24FakeGate.reasons.includes("structure-region-detected"), JSON.stringify({ clean: v24PureStruct, fake: v24FakeGate.structures, col: v24PureA.stats.borderCollarPx }));
+
+// v24 prompt tier clauses for every style.
+const v24PromptArgs = (tier, style) => ({
+  style,
+  promptClass: tier === "MIXED_WATERFRONT_CANAL" ? "WATER_STYLE" : "LAND",
+  waterFrac: tier === "MIXED_WATERFRONT_CANAL" ? 0.3 : 0,
+  builtFrac: tier === "SUBURBAN_LOWRISE" ? 0.12 : tier === "URBAN_MIDRISE_GRID" ? 0.4 : tier === "MIXED_WATERFRONT_CANAL" ? 0.3 : tier === "DENSE_HIGHRISE" ? 0.7 : 0.02,
+  forestFrac: 0.05,
+  densityClass: tier === "SUBURBAN_LOWRISE" || tier === "SPARSE_COASTAL" ? "SPARSE" : "DENSE",
+  route: "STANDARD",
+  biomeTier: tier === "SUBURBAN_LOWRISE" ? "SUBURBAN_MIXED" : "URBAN_DENSE",
+  tilesetTier: tier,
+  geometrySource: "render",
+  strict: true,
+});
+const v24SubPrompts = ISO3D_STYLES.map((s) => buildIso3dFanoutPrompt(v24PromptArgs("SUBURBAN_LOWRISE", s)));
+const v24MidPrompts = ISO3D_STYLES.map((s) => buildIso3dFanoutPrompt(v24PromptArgs("URBAN_MIDRISE_GRID", s)));
+const v24WfPrompts = ISO3D_STYLES.map((s) => buildIso3dFanoutPrompt(v24PromptArgs("MIXED_WATERFRONT_CANAL", s)));
+const v24DensePrompts2 = ISO3D_STYLES.map((s) => buildIso3dFanoutPrompt(v24PromptArgs("DENSE_HIGHRISE", s)));
+const v24SparsePrompts2 = ISO3D_STYLES.map((s) => buildIso3dFanoutPrompt(v24PromptArgs("SPARSE_COASTAL", s)));
+const v24PurePrompts = ISO3D_STYLES.map((s) => buildIso3dFanoutPrompt(v24PromptArgs("PURE_WATER_OPEN_TERRAIN", s)));
+const v24PromptOk = (arr, tier) => arr.every((p, i) => {
+  const style = ISO3D_STYLES[i];
+  const clause = ISO3D_FANOUT_TIER_CLAUSES[tier][style];
+  return p.ok === true && p.tilesetTier === tier && (p.tierClause || "") === clause && p.prompt.length <= ISO3D_FANOUT_PROMPT_MAX_CHARS && p.prompt.includes(clause) && p.prompt.includes("input_image_0") && p.prompt.includes("input_image_1");
+});
+check("v24 prompts: suburban/midrise/waterfront/dense/sparse/pure tier clauses for all 5 styles within 1400 chars", v24PromptOk(v24SubPrompts, "SUBURBAN_LOWRISE") && v24PromptOk(v24MidPrompts, "URBAN_MIDRISE_GRID") && v24PromptOk(v24WfPrompts, "MIXED_WATERFRONT_CANAL") && v24PromptOk(v24DensePrompts2, "DENSE_HIGHRISE") && v24PromptOk(v24SparsePrompts2, "SPARSE_COASTAL") && v24PromptOk(v24PurePrompts, "PURE_WATER_OPEN_TERRAIN"), JSON.stringify({ sub: v24SubPrompts.map((p) => p.prompt.length), mid: v24MidPrompts.map((p) => p.prompt.length), wf: v24WfPrompts.map((p) => p.prompt.length) }));
+check("v24 prompts: tier constraints — suburban detached 1-2 story no towers/compounds, midrise 2-6 story blocks/cornices/frontage/no park-village, waterfront seawall+preserve water, pure zero buildings", v24SubPrompts.every((p) => p.prompt.includes("detached low-rise houses") && p.prompt.includes("1-2 story") && p.prompt.includes("no multi-story towers and no merged compounds") && p.prompt.includes(ISO3D_FANOUT_STYLE_TOKENS_LOCKED[p.style]) && p.scaleLock === ISO3D_FANOUT_TIER_LOCKS.SUBURBAN_LOWRISE && !p.prompt.includes("micro-scale 1-story footprints"))
+  && v24MidPrompts.every((p) => p.prompt.includes("continuous 2-6 story street blocks") && p.prompt.includes("consistent cornice lines") && p.prompt.includes("ground-floor retail") && p.denseHighRise === false && p.prompt.includes(ISO3D_FANOUT_STYLE_TOKENS[p.style]) && p.scaleLock === ISO3D_FANOUT_TIER_LOCKS.URBAN_MIDRISE_GRID && !p.prompt.includes("micro-scale 1-story footprints"))
+  && v24MidPrompts[ISO3D_STYLES.indexOf("studioghibli")].prompt.includes("no floating cottages or park-village priors") && v24MidPrompts[ISO3D_STYLES.indexOf("rainforest")].prompt.includes("no floating cottages or park-village priors")
+  && v24WfPrompts.every((p) => p.prompt.includes("seawall and promenade boundary") && p.prompt.includes("low-to-mid-rise") && p.prompt.includes("preserve water surface, do not convert water into sand or plazas") && p.hasWater === true && p.prompt.includes(ISO3D_FANOUT_STYLE_TOKENS[p.style]) && p.scaleLock === ISO3D_FANOUT_TIER_LOCKS.MIXED_WATERFRONT_CANAL)
+  && v24DensePrompts2.every((p) => p.denseHighRise === true && p.prompt.includes("Dense high-rise district") && p.scaleLock === null)
+  && v24SparsePrompts2.every((p) => p.lockedStyle === true && p.prompt.includes(ISO3D_FANOUT_STYLE_TOKENS_LOCKED[p.style]) && p.scaleLock === ISO3D_FANOUT_TIER_LOCKS.SPARSE_COASTAL)
+  && v24PurePrompts.every((p) => p.prompt.includes("zero buildings, towers, domes or timber structures") && p.scaleLock === ISO3D_FANOUT_TIER_LOCKS.PURE_WATER_OPEN_TERRAIN), JSON.stringify({ sub: v24SubPrompts[0].prompt.slice(0, 200), mid: v24MidPrompts[0].prompt.slice(0, 200) }));
+
+// Post-composite overlay options: road-only (suburban/midrise/waterfront) and
+// low-opacity avenue + intersection lock.
+const v24OvW = 16;
+const v24OvBase = Buffer.alloc(v24OvW * v24OvW * 3, 128);
+const v24OvRoad = new Uint8Array(v24OvW * v24OvW);
+const v24OvWater = new Uint8Array(v24OvW * v24OvW);
+const v24OvBuilding = new Uint8Array(v24OvW * v24OvW);
+for (let i = 0; i < v24OvW; i++) { v24OvRoad[8 * v24OvW + i] = 255; v24OvRoad[i * v24OvW + 8] = 255; }
+v24OvWater[2 * v24OvW + 2] = 255;
+v24OvBuilding[8 * v24OvW + 0] = 255;
+const v24OvMask = { channels: { building: v24OvBuilding, road: v24OvRoad, waterBoundary: v24OvWater } };
+const v24Ov = compositeIso3dVectorOverlayRgb({
+  renderRgb: { data: v24OvBase, width: v24OvW, height: v24OvW },
+  qaMask: v24OvMask,
+  opacity: ISO3D_TIER_POST_DEFAULTS.midriseRoadOpacity,
+  roadOnly: true,
+  intersectionOpacity: ISO3D_TIER_POST_DEFAULTS.midriseIntersectionOpacity,
+  intersectionRadius: 3,
+});
+const v24OvPx = (x, y) => v24Ov.data[(y * v24OvW + x) * 3];
+const v24OvInterDelta = Math.abs(v24OvPx(8, 8) - 128);
+const v24OvRoadDelta = Math.abs(v24OvPx(4, 8) - 128);
+check("v24 post-composite overlay: roadOnly skips water boundary and building pixels; low-opacity avenue + intersection lock stronger at crossings", v24Ov.applied === true && v24Ov.stats.roadOnly === true && v24Ov.stats.waterPixels === 0 && v24OvPx(2, 2) === 128 && v24OvPx(0, 8) === 128 && v24Ov.stats.roadPixels > 0 && v24Ov.stats.intersectionPixels > 0 && v24Ov.stats.intersectionOpacity === ISO3D_TIER_POST_DEFAULTS.midriseIntersectionOpacity && v24OvRoadDelta > 0 && v24OvInterDelta > v24OvRoadDelta && ISO3D_TIER_POST_DEFAULTS.suburbanRoadOpacity > ISO3D_TIER_POST_DEFAULTS.midriseRoadOpacity && ISO3D_TIER_POST_DEFAULTS.waterfrontWaterLockFeatherPx === 3 && ISO3D_TIER_POST_DEFAULTS.midriseRoadOpacity <= 0.25, JSON.stringify(v24Ov.stats));
+
+// v25 additional six tiers: forest canopy, logistics/industrial port, barren
+// open terrain, institutional campus, historic row lowrise and water-dominant
+// archipelago. Analyzer metrics, exact routing boundaries, deterministic
+// forest/barren plates, neutral proxies, prompts and post defaults.
+const v25ForestRaw = v22TileRgb(128, 128, (x, y) => { const n = (x * 7 + y * 13) % 17; return [58 + n, 118 + n, 62 + (n >> 1)]; });
+const v25BarrenRaw = v22TileRgb(128, 128, (x, y) => { const n = (x * 5 + y * 11) % 13; return [196 + n, 168 + n, 128 + n]; });
+const v25ForestAn = analyzeIso3dBaseTileRgb(v25ForestRaw, 128, 128);
+const v25BarrenAn = analyzeIso3dBaseTileRgb(v25BarrenRaw, 128, 128);
+const v25ForestRoute = classifyIso3dTierFromAnalysis(v25ForestAn);
+const v25BarrenRoute = classifyIso3dTierFromAnalysis(v25BarrenAn);
+const v25TierBoundaries = [
+  [classifyIso3dTier({ builtFrac: 0.03, waterFrac: 0, structureCount: 0, forestFrac: 0.50 }), "FOREST_CANOPY"],
+  [classifyIso3dTier({ builtFrac: 0.03, waterFrac: 0, structureCount: 0, forestFrac: 0.49 }), "PURE_WATER_OPEN_TERRAIN"],
+  [classifyIso3dTier({ builtFrac: 0.03, waterFrac: 0, structureCount: 1, forestFrac: 0.90 }), "SPARSE_COASTAL"],
+  [classifyIso3dTier({ builtFrac: 0.03, waterFrac: 0.05, structureCount: 0, greenFrac: 0.25 }), "BARREN_OPEN_TERRAIN"],
+  [classifyIso3dTier({ builtFrac: 0.03, waterFrac: 0.06, structureCount: 0, greenFrac: 0.10 }), "PURE_WATER_OPEN_TERRAIN"],
+  [classifyIso3dTier({ builtFrac: 0.03, waterFrac: 0, structureCount: 0, greenFrac: 0.26 }), "PURE_WATER_OPEN_TERRAIN"],
+  [classifyIso3dTier({ builtFrac: 0.05, waterFrac: 0.75, structureCount: 2 }), "WATER_DOMINANT_ARCHIPELAGO"],
+  [classifyIso3dTier({ builtFrac: 0.049, waterFrac: 0.75, structureCount: 2 }), "SPARSE_COASTAL"],
+  [classifyIso3dTier({ builtFrac: 0.30, waterFrac: 0.749, structureCount: 2 }), "MIXED_WATERFRONT_CANAL"],
+  [classifyIso3dTier({ builtFrac: 0.15, waterFrac: 0, structureCount: 2, greenFrac: null, largeRoofShare: 0.55, medianRoofAreaFrac: 0.001, towerRatio: 0.04, boxCount: 3 }), "LOGISTICS_INDUSTRIAL_PORT"],
+  [classifyIso3dTier({ builtFrac: 0.15, waterFrac: 0, structureCount: 2, greenFrac: 0.15, largeRoofShare: 0.55, medianRoofAreaFrac: 0.001, towerRatio: 0.04, boxCount: 3 }), "INSTITUTIONAL_CAMPUS"],
+  [classifyIso3dTier({ builtFrac: 0.149, waterFrac: 0, structureCount: 2, greenFrac: 0.05, largeRoofShare: 0.55, medianRoofAreaFrac: 0.001, towerRatio: 0.04, boxCount: 3 }), "SUBURBAN_LOWRISE"],
+  [classifyIso3dTier({ builtFrac: 0.20, waterFrac: 0.15, structureCount: 2, greenFrac: 0.20, largeRoofShare: 0.70, medianRoofAreaFrac: 0.01, towerRatio: 0, boxCount: 3 }), "LOGISTICS_INDUSTRIAL_PORT"],
+  [classifyIso3dTier({ builtFrac: 0.10, waterFrac: 0, structureCount: 2, greenFrac: 0.15, largeRoofShare: 0.55, medianRoofAreaFrac: 0.001, towerRatio: 0.04, boxCount: 3 }), "INSTITUTIONAL_CAMPUS"],
+  [classifyIso3dTier({ builtFrac: 0.399, waterFrac: 0, structureCount: 2, greenFrac: 0.20, largeRoofShare: 0.55, medianRoofAreaFrac: 0.001, towerRatio: 0.04, boxCount: 3 }), "INSTITUTIONAL_CAMPUS"],
+  [classifyIso3dTier({ builtFrac: 0.40, waterFrac: 0, structureCount: 2, greenFrac: 0.20, largeRoofShare: 0.55, medianRoofAreaFrac: 0.001, towerRatio: 0.04, boxCount: 3 }), "URBAN_MIDRISE_GRID"],
+  [classifyIso3dTier({ builtFrac: 0.10, waterFrac: 0, structureCount: 2, greenFrac: 0.05, largeRoofShare: 0.35, medianRoofAreaFrac: 0.0006, towerRatio: 0.05, boxCount: 40 }), "HISTORIC_ROW_LOWRISE"],
+  [classifyIso3dTier({ builtFrac: 0.10, waterFrac: 0, structureCount: 2, greenFrac: 0.05, largeRoofShare: 0.35, medianRoofAreaFrac: 0.0006, towerRatio: 0.05, boxCount: 39 }), "SUBURBAN_LOWRISE"],
+  [classifyIso3dTier({ builtFrac: 0.30, waterFrac: 0, structureCount: 2, greenFrac: 0.05, largeRoofShare: 0.35, medianRoofAreaFrac: 0.00061, towerRatio: 0, boxCount: 60 }), "URBAN_MIDRISE_GRID"],
+  [classifyIso3dTier({ builtFrac: 0.30, waterFrac: 0, structureCount: 2, greenFrac: 0.05, largeRoofShare: 0.36, medianRoofAreaFrac: 0.0005, towerRatio: 0, boxCount: 60 }), "URBAN_MIDRISE_GRID"],
+];
+const v25PortRoute = classifyIso3dTier({ builtFrac: 0.20, waterFrac: 0.15, structureCount: 2, greenFrac: 0.20, largeRoofShare: 0.70, medianRoofAreaFrac: 0.01, towerRatio: 0, boxCount: 3 });
+check("v25 tier router: six new tiers with exact threshold boundaries, precedence and deterministic/neutral modes",
+  v25TierBoundaries.every(([r, tier]) => r.tier === tier) &&
+  v25ForestRoute.tier === "FOREST_CANOPY" && v25ForestRoute.fluxBypass === true && v25ForestRoute.styleNeutral === false && v25ForestRoute.proxyMode === "deterministic_forest" &&
+  v25BarrenRoute.tier === "BARREN_OPEN_TERRAIN" && v25BarrenRoute.fluxBypass === true && v25BarrenRoute.styleNeutral === false && v25BarrenRoute.proxyMode === "deterministic_barren" &&
+  classifyIso3dTier({ builtFrac: 0.2, waterFrac: 0, structureCount: 2, largeRoofShare: 0.7, medianRoofAreaFrac: 0.01, towerRatio: 0, greenFrac: 0.05, boxCount: 3 }).proxyMode === "logistics_industrial_proxy" &&
+  classifyIso3dTier({ builtFrac: 0.2, waterFrac: 0, structureCount: 2, largeRoofShare: 0.7, medianRoofAreaFrac: 0.01, towerRatio: 0, greenFrac: 0.2, boxCount: 3 }).proxyMode === "campus_institutional_proxy" &&
+  classifyIso3dTier({ builtFrac: 0.3, waterFrac: 0, structureCount: 50, largeRoofShare: 0.1, medianRoofAreaFrac: 0.0003, towerRatio: 0, boxCount: 80 }).proxyMode === "historic_row_proxy" &&
+  classifyIso3dTier({ builtFrac: 0.08, waterFrac: 0.8, structureCount: 3 }).proxyMode === "archipelago_proxy" &&
+  classifyIso3dTier({ builtFrac: 0.2, waterFrac: 0.15, structureCount: 2, greenFrac: 0.2, largeRoofShare: 0.7, medianRoofAreaFrac: 0.01, towerRatio: 0, boxCount: 3 }).styleNeutral === true &&
+  v25PortRoute.reasons.includes("port-water") &&
+  ISO3D_TIER_THRESHOLDS.forestCanopyForestMin === 0.50 && ISO3D_TIER_THRESHOLDS.barrenGreenMax === 0.25 && ISO3D_TIER_THRESHOLDS.archipelagoWaterMin === 0.75 &&
+  ISO3D_TIER_THRESHOLDS.logisticsBuiltMin === 0.15 && ISO3D_TIER_THRESHOLDS.campusGreenMin === 0.15 && ISO3D_TIER_THRESHOLDS.historicMinBoxCount === 40,
+  JSON.stringify(v25TierBoundaries.map(([r]) => r.tier)));
+check("v25 analyzer metrics: towerRatio, largeRoofShare, medianRoofAreaFrac and roofBoxes populated for sparse and dense analyses",
+  Number.isFinite(v25ForestAn.stats.towerRatio) && Number.isFinite(v25BarrenAn.stats.largeRoofShare) && Number.isFinite(v25ForestAn.stats.medianRoofAreaFrac) &&
+  typeof v25ForestAn.stats.roofBoxes === "number" && Array.isArray(v25ForestAn.roofBoxes) && Array.isArray(v22DenseAnalysis.roofBoxes) &&
+  v22DenseAnalysis.stats.towerRatio > 0 && v22DenseAnalysis.stats.largeRoofShare > 0 && v22DenseAnalysis.stats.medianRoofAreaFrac > 0 &&
+  v22DenseAnalysis.stats.roofBoxes === v22DenseAnalysis.roofBoxes.length && Number.isFinite(v25ForestAn.stats.roadFrac) && Number.isFinite(v22DenseAnalysis.stats.roadFrac),
+  JSON.stringify({ tower: v22DenseAnalysis.stats.towerRatio, share: v22DenseAnalysis.stats.largeRoofShare, med: v22DenseAnalysis.stats.medianRoofAreaFrac, roofBoxes: v22DenseAnalysis.stats.roofBoxes }));
+
+// FOREST_CANOPY: deterministic per-style canopy plate, zero built, mirror
+// collar, clean QA green-exempt pass for all styles; neutral structure fails.
+const v25ForestP = buildIso3dForestProxyRgb({ raw: v25ForestRaw, width: 128, height: 128, analysis: v25ForestAn, style: "isometric" });
+const v25ForestP2 = buildIso3dForestProxyRgb({ raw: v25ForestRaw, width: 128, height: 128, analysis: v25ForestAn, style: "isometric" });
+const v25ForestRows = ISO3D_STYLES.map((style) => {
+  const p = buildIso3dForestProxyRgb({ raw: v25ForestRaw, width: 128, height: 128, analysis: v25ForestAn, style });
+  const g = evaluateIso3dPureTerrainGate({ renderRgb: { data: p.data, width: 128, height: 128 }, style, terrainKind: "forest" });
+  return { style, p, g };
+});
+const v25ForestFakeData = Buffer.from(v25ForestP.data);
+for (let y = 48; y < 80; y++) for (let x = 48; x < 80; x++) {
+  const i = (y * 128 + x) * 3;
+  const tone = (x + y) % 2 ? 228 : 118;
+  v25ForestFakeData[i] = tone; v25ForestFakeData[i + 1] = tone; v25ForestFakeData[i + 2] = tone;
+}
+const v25ForestFakeGate = evaluateIso3dPureTerrainGate({ renderRgb: { data: v25ForestFakeData, width: 128, height: 128 }, style: "isometric", terrainKind: "forest" });
+check("v25 forest canopy: deterministic per-style zero-built canopy plate, mirror collar, pure QA green-exempt for all 5 styles, fake structure fails",
+  v25ForestP.data.equals(v25ForestP2.data) && v25ForestP.stats.proxyMode === "deterministic_forest" && v25ForestP.stats.tier === "FOREST_CANOPY" &&
+  v25ForestP.stats.zeroBuilt === true && v25ForestP.stats.zeroStructures === true && v25ForestP.stats.buildingsDrawn === 0 && v25ForestP.stats.structures === 0 &&
+  v25ForestP.stats.forestBlocks > 0 && v25ForestP.stats.treeBlocks + v25ForestP.stats.canopyBlocks === v25ForestP.stats.forestBlocks &&
+  v25ForestP.stats.styleNeutral === false && v25ForestP.stats.fluxBypass === true && v25ForestP.stats.borderCollarRefPx === 24 &&
+  v25ForestP.stats.borderCollarPx === Math.max(2, Math.round(24 * 128 / 1024)) &&
+  new Set(v25ForestRows.map((r) => r.p.data.toString("base64"))).size === 5 &&
+  v25ForestRows.every((r) => r.p.stats.style === r.style && r.g.ok === true && r.g.structureClean === true && r.g.terrainKind === "forest" && r.g.structures.regions === 0 && r.g.structures.structureBlocks === 0) &&
+  v25ForestFakeGate.ok === false && v25ForestFakeGate.reasons.includes("structure-region-detected"),
+  JSON.stringify({ s: v25ForestP.stats, gates: v25ForestRows.map((r) => [r.style, r.g.ok, r.g.structures.structureBlocks]) }));
+
+// BARREN_OPEN_TERRAIN: deterministic per-style barren terrain plate, zero
+// structures, collar, natural-terrain QA exemption; neutral structure fails.
+const v25BarrenRows = ISO3D_STYLES.map((style) => {
+  const p = buildIso3dBarrenProxyRgb({ raw: v25BarrenRaw, width: 128, height: 128, analysis: v25BarrenAn, style });
+  const g = evaluateIso3dPureTerrainGate({ renderRgb: { data: p.data, width: 128, height: 128 }, style, terrainKind: "barren" });
+  return { style, p, g };
+});
+const v25BarrenP = v25BarrenRows[ISO3D_STYLES.indexOf("isometric")].p;
+const v25BarrenP2 = buildIso3dBarrenProxyRgb({ raw: v25BarrenRaw, width: 128, height: 128, analysis: v25BarrenAn, style: "isometric" });
+const v25BarrenFakeData = Buffer.from(v25BarrenP.data);
+for (let y = 40; y < 72; y++) for (let x = 40; x < 72; x++) {
+  const i = (y * 128 + x) * 3;
+  const tone = (x + y) % 2 ? 228 : 118;
+  v25BarrenFakeData[i] = tone; v25BarrenFakeData[i + 1] = tone; v25BarrenFakeData[i + 2] = tone;
+}
+const v25BarrenFakeGate = evaluateIso3dPureTerrainGate({ renderRgb: { data: v25BarrenFakeData, width: 128, height: 128 }, style: "isometric", terrainKind: "barren" });
+check("v25 barren terrain: deterministic per-style barren plate, zero structures, collar, natural-terrain QA pass for all 5 styles, fake structure fails",
+  v25BarrenP.data.equals(v25BarrenP2.data) && v25BarrenP.stats.proxyMode === "deterministic_barren" && v25BarrenP.stats.tier === "BARREN_OPEN_TERRAIN" &&
+  v25BarrenP.stats.zeroStructures === true && v25BarrenP.stats.barrenMode === true && v25BarrenP.stats.terrainKind === "barren" &&
+  v25BarrenP.stats.buildingsDrawn === 0 && v25BarrenP.stats.structures === 0 && v25BarrenP.stats.builtBlocks === 0 &&
+  v25BarrenP.stats.styleNeutral === false && v25BarrenP.stats.fluxBypass === true && v25BarrenP.stats.borderCollarPx === 3 &&
+  new Set(v25BarrenRows.map((r) => r.p.data.toString("base64"))).size === 5 &&
+  v25BarrenRows.every((r) => r.p.stats.style === r.style && r.g.ok === true && r.g.structureClean === true && r.g.terrainKind === "barren" && r.g.structures.regions === 0 && r.g.structures.structureBlocks === 0) &&
+  v25BarrenFakeGate.ok === false && v25BarrenFakeGate.reasons.includes("structure-region-detected"),
+  JSON.stringify({ st: v25BarrenP.stats, gates: v25BarrenRows.map((r) => [r.style, r.g.ok, r.g.structures.structureBlocks]) }));
+
+// LOGISTICS_INDUSTRIAL_PORT proxy: low 1-2 story flat sheds, paved aprons,
+// container rows, land-side seawall for ports, no towers/courtyards/grid.
+const v25LogRaw = v22TileRgb(128, 128, (x, y) => {
+  if (x >= 100) return [120, 170, 210];
+  const b1 = x >= 12 && x < 42 && y >= 20 && y < 40;
+  const b2 = x >= 56 && x < 86 && y >= 70 && y < 90;
+  if (b1 || b2) return [230, 218, 194];
+  if (x >= 46 && x < 54 && y >= 20 && y < 60) return [72, 132, 72];
+  if (y >= 104 && y < 112 && x < 100) return [140, 140, 140];
+  return [44, 52, 62];
+});
+const v25LogAn = analyzeIso3dBaseTileRgb(v25LogRaw, 128, 128);
+const v25LogRoute = classifyIso3dTierFromAnalysis(v25LogAn);
+const v25LogA = buildIso3dLogisticsProxyRgb({ raw: v25LogRaw, width: 128, height: 128, analysis: v25LogAn });
+const v25LogB = buildIso3dLogisticsProxyRgb({ raw: v25LogRaw, width: 128, height: 128, analysis: v25LogAn });
+check("v25 logistics industrial port proxy: low flat-shed massing, aprons/containers, port sea wall, no towers or grid",
+  v25LogRoute.tier === "LOGISTICS_INDUSTRIAL_PORT" && v25LogA.data.equals(v25LogB.data) &&
+  v25LogA.stats.proxyMode === "logistics_industrial_proxy" && v25LogA.stats.tier === "LOGISTICS_INDUSTRIAL_PORT" && v25LogA.stats.styleNeutral === true &&
+  v25LogA.stats.buildingsDrawn === 2 && v25LogA.stats.largeRoofBoxes === 2 && v25LogA.stats.storiesMin >= 1 && v25LogA.stats.storiesMax <= 2 &&
+  v25LogA.stats.storyMaxClamp === ISO3D_TIER_PROXY_DEFAULTS.logisticsMaxStories &&
+  v25LogA.stats.containerDashes > 0 && v25LogA.stats.apronPixels > 0 && v25LogA.stats.port === true &&
+  v25LogA.stats.waterFlat === true && v25LogA.stats.waterRgb.join(",") === ISO3D_TIER_PROXY_DEFAULTS.logisticsWaterRgb.join(",") && v25LogA.stats.greenPixels > 0 && v25LogA.stats.roadPixels > 0 && v25LogA.stats.seawallPixels > 0 &&
+  v25LogA.stats.towerCount === 0 && v25LogA.stats.denseUrban === false,
+  JSON.stringify(v25LogA.stats));
+
+// v25 semantic color lock + pre-FLUX proxy QA: VEG_MASK stays in 80..150 and
+// WATER_MASK in 185..235 across all five styles (value/sat only); each style
+// produces a distinct plate; QA fails on hue drift or missing ink boxes.
+const v25SemRows = ISO3D_STYLES.map((style) => {
+  const p = buildIso3dLogisticsProxyRgb({ raw: v25LogRaw, width: 128, height: 128, analysis: v25LogAn, style });
+  const qa = evaluateStyleProxyQa({
+    data: p.data, width: p.width, height: p.height, masks: p.masks, style,
+    sourceBuildingCount: v25LogAn.stats.buildingCount, stats: p.stats,
+  });
+  return { style, p, qa };
+});
+check("v25 semantic lock: VEG/WATER hues stay in lock bands for all 5 styles with distinct tones and pass proxy QA",
+  new Set(v25SemRows.map((r) => r.p.data.toString("base64"))).size === 5 &&
+  v25SemRows.every((r) => {
+    const sem = r.qa.semanticColor;
+    return r.qa.ok === true && r.p.stats.semanticColorLocked === true && r.p.stats.semanticColorStyle === r.style &&
+      sem.green.evaluated === true && sem.green.meanHue >= ISO3D_SEMANTIC_HUE_BANDS.green[0] && sem.green.meanHue <= ISO3D_SEMANTIC_HUE_BANDS.green[1] &&
+      sem.water.evaluated === true && sem.water.meanHue >= ISO3D_SEMANTIC_HUE_BANDS.water[0] && sem.water.meanHue <= ISO3D_SEMANTIC_HUE_BANDS.water[1] &&
+      sem.green.meanSat >= ISO3D_PROXY_QA_LIMITS.minSaturation && sem.water.meanSat >= ISO3D_PROXY_QA_LIMITS.minSaturation &&
+      sem.green.meanHue >= ISO3D_SEMANTIC_QA_BANDS.green[0] && sem.green.meanHue <= ISO3D_SEMANTIC_QA_BANDS.green[1] &&
+      sem.water.meanHue >= ISO3D_SEMANTIC_QA_BANDS.water[0] && sem.water.meanHue <= ISO3D_SEMANTIC_QA_BANDS.water[1];
+  }),
+  JSON.stringify(v25SemRows.map((r) => ({ s: r.style, ok: r.qa.ok, g: r.qa.semanticColor.green.meanHue, w: r.qa.semanticColor.water.meanHue, gs: r.qa.semanticColor.green.meanSat, ws: r.qa.semanticColor.water.meanSat, f: r.qa.failures }))));
+check("v25 semantic palettes: all 5 style tints are unique, inside lock bands, QA bands exact 75..155 / 180..240",
+  new Set(ISO3D_STYLES.map((s) => iso3dSemanticPaint(s).green.hex + ":" + iso3dSemanticPaint(s).water.hex)).size === 5 &&
+  ISO3D_STYLES.every((s) => {
+    const g = rgbToHsv(...iso3dSemanticRgb(s, "green"));
+    const w = rgbToHsv(...iso3dSemanticRgb(s, "water"));
+    return g.hue >= ISO3D_SEMANTIC_HUE_BANDS.green[0] && g.hue <= ISO3D_SEMANTIC_HUE_BANDS.green[1] &&
+      w.hue >= ISO3D_SEMANTIC_HUE_BANDS.water[0] && w.hue <= ISO3D_SEMANTIC_HUE_BANDS.water[1] &&
+      g.sat >= ISO3D_PROXY_QA_LIMITS.minSaturation && w.sat >= ISO3D_PROXY_QA_LIMITS.minSaturation &&
+      g.hue >= 75 && g.hue <= 155 && w.hue >= 180 && w.hue <= 240;
+  }) &&
+  ISO3D_SEMANTIC_QA_BANDS.green[0] === 75 && ISO3D_SEMANTIC_QA_BANDS.green[1] === 155 &&
+  ISO3D_SEMANTIC_QA_BANDS.water[0] === 180 && ISO3D_SEMANTIC_QA_BANDS.water[1] === 240 &&
+  ISO3D_PROXY_QA_LIMITS.greenHueMin === 75 && ISO3D_PROXY_QA_LIMITS.greenHueMax === 155 &&
+  ISO3D_PROXY_QA_LIMITS.waterHueMin === 180 && ISO3D_PROXY_QA_LIMITS.waterHueMax === 240 &&
+  ISO3D_PROXY_QA_LIMITS.minSaturation === 0.08 &&
+  ISO3D_PROXY_QA_FAILURE_CODES.semanticColorDrift === "FAIL_SEMANTIC_COLOR_DRIFT" &&
+  ISO3D_PROXY_QA_FAILURE_CODES.missingBoxes === "FAIL_MISSING_BOXES" &&
+  ISO3D_PROXY_QA_FAILURE_CODES.borderSeam === "FAIL_BORDER_SEAM",
+  JSON.stringify({ bands: { g: ISO3D_SEMANTIC_HUE_BANDS.green, w: ISO3D_SEMANTIC_HUE_BANDS.water }, qa: { g: ISO3D_SEMANTIC_QA_BANDS.green, w: ISO3D_SEMANTIC_QA_BANDS.water } }));
+function v25QaFixture({ drift = false, noInk = false, lb = 0 } = {}) {
+  const W = 48, H = 48 + lb * 2, N = W * H;
+  const data = Buffer.alloc(N * 3);
+  const green = new Uint8Array(N), water = new Uint8Array(N), building = new Uint8Array(N);
+  const put = (x, y, c) => { const i = (y * W + x) * 3; data[i] = c[0]; data[i + 1] = c[1]; data[i + 2] = c[2]; };
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) put(x, y, [150, 150, 150]);
+  if (lb > 0) for (let y = 0; y < lb; y++) for (let x = 0; x < W; x++) { put(x, y, [20, 20, 20]); put(x, H - 1 - y, [20, 20, 20]); }
+  const oy = lb;
+  for (let y = 4; y < 20; y++) for (let x = 4; x < 20; x++) { const p = (y + oy) * W + x; green[p] = 1; put(x, y + oy, drift ? [150, 150, 150] : [95, 168, 81]); }
+  for (let y = 4; y < 24; y++) for (let x = 24; x < 44; x++) { const p = (y + oy) * W + x; water[p] = 1; put(x, y + oy, drift ? [150, 150, 150] : [89, 138, 179]); }
+  for (let y = 26; y < 42; y++) for (let x = 4; x < 20; x++) {
+    const p = (y + oy) * W + x; building[p] = 1;
+    const edge = !noInk && (x < 6 || x >= 18 || y < 28 || y >= 40);
+    put(x, y + oy, noInk ? [150, 150, 150] : (edge ? [28, 32, 36] : [190, 190, 190]));
+  }
+  return { data, width: W, height: H, masks: { green, water, building, width: W, height: H }, stats: { buildingsDrawn: noInk ? 0 : 1 } };
+}
+const v25QaFixtureOk = v25QaFixture();
+const v25QaResOk = evaluateStyleProxyQa({ data: v25QaFixtureOk.data, width: v25QaFixtureOk.width, height: v25QaFixtureOk.height, masks: v25QaFixtureOk.masks, style: "isometric", sourceBuildingCount: 3, stats: v25QaFixtureOk.stats });
+check("v25 proxy QA: locked green/water + inked BUILT_MASK boxes pass with zero letterbox rows",
+  v25QaResOk.ok === true && v25QaResOk.failures.length === 0 && v25QaResOk.boxes.edgeInkDensity >= ISO3D_PROXY_QA_LIMITS.minEdgeInkDensity && v25QaResOk.boxes.letterbox.count === 0 && v25QaResOk.boxes.letterboxOk === true,
+  JSON.stringify({ ok: v25QaResOk.ok, boxes: v25QaResOk.boxes, sem: { g: v25QaResOk.semanticColor.green.meanHue, w: v25QaResOk.semanticColor.water.meanHue } }));
+const v25QaFixtureDrift = v25QaFixture({ drift: true });
+const v25QaResDrift = evaluateStyleProxyQa({ data: v25QaFixtureDrift.data, width: v25QaFixtureDrift.width, height: v25QaFixtureDrift.height, masks: v25QaFixtureDrift.masks, style: "isometric", sourceBuildingCount: 3, stats: v25QaFixtureDrift.stats });
+check("v25 proxy QA: grey overwrite inside VEG_MASK/WATER_MASK fails FAIL_SEMANTIC_COLOR_DRIFT",
+  v25QaResDrift.ok === false && v25QaResDrift.failures.includes("FAIL_SEMANTIC_COLOR_DRIFT") && v25QaResDrift.semanticColor.green.meanSat < ISO3D_PROXY_QA_LIMITS.minSaturation && v25QaResDrift.semanticColor.water.meanSat < ISO3D_PROXY_QA_LIMITS.minSaturation,
+  JSON.stringify({ failures: v25QaResDrift.failures, g: v25QaResDrift.semanticColor.green, w: v25QaResDrift.semanticColor.water }));
+const v25QaFixtureNoInk = v25QaFixture({ noInk: true });
+const v25QaResNoInk = evaluateStyleProxyQa({ data: v25QaFixtureNoInk.data, width: v25QaFixtureNoInk.width, height: v25QaFixtureNoInk.height, masks: v25QaFixtureNoInk.masks, style: "isometric", sourceBuildingCount: 3, stats: v25QaFixtureNoInk.stats });
+check("v25 proxy QA: source_building_count > 0 with blank BUILT_MASK fails FAIL_MISSING_BOXES",
+  v25QaResNoInk.ok === false && v25QaResNoInk.failures.includes("FAIL_MISSING_BOXES") && v25QaResNoInk.boxes.edgeInkDensity === 0 && v25QaResNoInk.boxes.drawnOk === false,
+  JSON.stringify({ failures: v25QaResNoInk.failures, boxes: v25QaResNoInk.boxes }));
+const v25QaFixtureLb = v25QaFixture({ lb: 4 });
+const v25QaResLb = evaluateStyleProxyQa({ data: v25QaFixtureLb.data, width: v25QaFixtureLb.width, height: v25QaFixtureLb.height, masks: v25QaFixtureLb.masks, style: "isometric", sourceBuildingCount: 3, stats: v25QaFixtureLb.stats });
+check("v25 proxy QA: solid letterbox padding rows fail FAIL_MISSING_BOXES",
+  v25QaResLb.ok === false && v25QaResLb.failures.includes("FAIL_MISSING_BOXES") && v25QaResLb.boxes.letterbox.count === 8 && v25QaResLb.boxes.letterboxOk === false,
+  JSON.stringify({ failures: v25QaResLb.failures, lb: v25QaResLb.boxes.letterbox }));
+const v25QaTinyMask = new Uint8Array(48 * 48); v25QaTinyMask.fill(1, 0, 8);
+const v25QaTinyRes = evaluateSemanticMaskColor({ data: v25QaFixtureOk.data, width: 48, height: 48, mask: v25QaTinyMask, kind: "green" });
+check("v25 proxy QA: sub-threshold dust masks are reported but skipped (no false drift)", v25QaTinyRes.ok === true && v25QaTinyRes.skippedTinyMask === true && v25QaTinyRes.evaluated === false && v25QaTinyRes.pixels === 8);
+const v25CoastRaw = v22TileRgb(64, 64, (x, y) => {
+  if (x >= 48) return [120, 170, 210];
+  const inBox = (x0, y0) => x >= x0 && x < x0 + 6 && y >= y0 && y < y0 + 6;
+  if (inBox(6, 8) || inBox(24, 30) || inBox(10, 44)) return [45, 45, 45];
+  return [235, 228, 210];
+});
+const v25CoastAn = analyzeIso3dBaseTileRgb(v25CoastRaw, 64, 64);
+const v25CoastRoute = classifyIso3dTierFromAnalysis(v25CoastAn);
+check("v25 building_count guard: source with buildings stays SPARSE (never PURE/FOREST/BARREN) and keeps buildingBoxes",
+  v25CoastAn.stats.buildingCount >= 3 && v25CoastAn.stats.buildingBoxes >= 3 && v25CoastAn.buildingBoxes.length >= 3 && v25CoastRoute.tier === "SPARSE_COASTAL" &&
+  !["PURE_WATER_OPEN_TERRAIN", "FOREST_CANOPY", "BARREN_OPEN_TERRAIN"].includes(v25CoastRoute.tier),
+  JSON.stringify({ bc: v25CoastAn.stats.buildingCount, bb: v25CoastAn.stats.buildingBoxes, tier: v25CoastRoute.tier, reasons: v25CoastRoute.reasons }));
+
+// v26 proxy-compositing fixes: midrise grid/massing strictly gated by
+// BUILT_MASK (no checkerboard over parks/streets), dark satellite/nodata
+// canopy quadrants flagged and painted as semantic green instead of charcoal,
+// strict shape assertions, and border-seam QA.
+const v26MidW = 128;
+const v26MidRaw = v22TileRgb(v26MidW, v26MidW, (x, y) => {
+  if (x >= 96) return [120, 170, 210];
+  if (y >= 96) return [72, 140, 72];
+  const gx = x % 24, gy = y % 24;
+  if (x < 64 && gx >= 6 && gx < 18 && gy >= 6 && gy < 18) return [46, 46, 46];
+  return [235, 228, 210];
+});
+const v26MidAn = analyzeIso3dBaseTileRgb(v26MidRaw, v26MidW, v26MidW);
+const v26MidP = buildIso3dMidriseProxyRgb({ raw: v26MidRaw, width: v26MidW, height: v26MidW, analysis: v26MidAn, style: "isometric" });
+let v26MidBuiltOutside = 0, v26MidVegOverwritten = 0, v26MidGreenHueOk = true, v26MidRightEmpty = true;
+for (let p = 0; p < v26MidW * v26MidW; p++) {
+  if (v26MidP.masks.building[p] && !v26MidAn.building[p]) v26MidBuiltOutside++;
+  const i = p * 3;
+  if (v26MidAn.green[p] || v26MidAn.water[p]) {
+    if (v26MidP.masks.building[p] || v26MidP.masks.street[p]) v26MidVegOverwritten++;
+    const hsv = rgbToHsv(v26MidP.data[i], v26MidP.data[i + 1], v26MidP.data[i + 2]);
+    if (v26MidAn.green[p] && !(hsv.hue >= 75 && hsv.hue <= 155 && hsv.sat >= 0.08)) v26MidGreenHueOk = false;
+  }
+}
+for (let y = 0; y < 96; y++) for (let x = 64; x < 96; x++) {
+  const p = y * v26MidW + x;
+  if (v26MidP.masks.building[p] || v26MidP.masks.street[p]) v26MidRightEmpty = false;
+}
+check("v26 midrise grid: massing strictly inside BUILT_MASK, non-built blocks stay ground, VEG/WATER contiguous and hue-locked",
+  v26MidP.stats.massingGatedByBuiltMask === true && v26MidP.stats.builtBlocks > 0 &&
+  v26MidBuiltOutside === 0 && v26MidVegOverwritten === 0 && v26MidGreenHueOk === true &&
+  v26MidGreenHueOk && v26MidRightEmpty === true && v26MidAn.green.some((v) => v) && v26MidAn.water.some((v) => v),
+  JSON.stringify({ builtBlocks: v26MidP.stats.builtBlocks, builtOutside: v26MidBuiltOutside, vegOverwritten: v26MidVegOverwritten, rightEmpty: v26MidRightEmpty, streetSource: v26MidP.stats.streetSource }));
+
+const v26NodataW = 128, v26NodataH = 64;
+const v26NodataRaw = v22TileRgb(v26NodataW, v26NodataH, (x, y) => {
+  if (x < 64) return [18, 38, 21];
+  if (x >= 108) return [120, 170, 210];
+  if (y < 12) return [72, 140, 72];
+  const gx = x % 16, gy = y % 16;
+  if (gx >= 5 && gx < 11 && gy >= 5 && gy < 11) return [45, 45, 45];
+  return [232, 220, 198];
+});
+const v26NodataAn = analyzeIso3dBaseTileRgb(v26NodataRaw, v26NodataW, v26NodataH);
+const v26NodataAt = (x, y) => y * v26NodataW + x;
+const v26NodataFlagged = v26NodataAn.nodata[v26NodataAt(10, 10)] === 1 && v26NodataAn.stats.nodataPixels > 3000 && v26NodataAn.stats.greenFrac < 0.25;
+const v26NodataMerged = v26NodataAn.green[v26NodataAt(10, 10)] === 1;
+const v26NodataP = buildIso3dCanyonProxyRgb({ raw: v26NodataRaw, width: v26NodataW, height: v26NodataH, analysis: v26NodataAn, style: "isometric" });
+let v26NodataGreenOk = true;
+for (let y = 0; y < v26NodataH; y++) for (let x = 0; x < 64; x++) {
+  const i = (y * v26NodataW + x) * 3;
+  const hsv = rgbToHsv(v26NodataP.data[i], v26NodataP.data[i + 1], v26NodataP.data[i + 2]);
+  if (!(hsv.hue >= 75 && hsv.hue <= 155 && hsv.sat >= 0.08)) v26NodataGreenOk = false;
+}
+const v26NodataSeam = evaluateBorderSeamQa({ data: v26NodataP.data, width: v26NodataW, height: v26NodataH, masks: v26NodataP.masks });
+check("v26 dark satellite/nodata canopy: flagged, merged into VEG_MASK for painting/QA, painted semantic green (no charcoal) and passes border-seam QA",
+  v26NodataFlagged && v26NodataMerged && v26NodataGreenOk && v26NodataSeam.ok === true && v26NodataP.stats.nodataPixels > 3000,
+  JSON.stringify({ nodata: v26NodataAn.stats.nodataPixels, gf: v26NodataAn.stats.greenFrac, greenOk: v26NodataGreenOk, seam: v26NodataSeam }));
+
+const v26SeamW = 48, v26SeamH = 48;
+const v26SeamDark = Buffer.alloc(v26SeamW * v26SeamH * 3);
+const v26SeamClean = Buffer.alloc(v26SeamW * v26SeamH * 3);
+for (let y = 0; y < v26SeamH; y++) for (let x = 0; x < v26SeamW; x++) {
+  const i = (y * v26SeamW + x) * 3;
+  const band = x < 10;
+  v26SeamDark[i] = band ? 58 : 150; v26SeamDark[i + 1] = band ? 58 : 150; v26SeamDark[i + 2] = band ? 58 : 150;
+  v26SeamClean[i] = band ? 112 : 150; v26SeamClean[i + 1] = band ? 152 : 150; v26SeamClean[i + 2] = band ? 98 : 150;
+}
+const v26SeamFail = evaluateStyleProxyQa({ data: v26SeamDark, width: v26SeamW, height: v26SeamH, masks: {}, style: "isometric", sourceBuildingCount: 0, stats: null });
+const v26SeamPass = evaluateStyleProxyQa({ data: v26SeamClean, width: v26SeamW, height: v26SeamH, masks: {}, style: "isometric", sourceBuildingCount: 0, stats: null });
+check("v26 proxy QA: flat charcoal border quadrant fails FAIL_BORDER_SEAM; semantic green band passes",
+  v26SeamFail.ok === false && v26SeamFail.failures.includes("FAIL_BORDER_SEAM") && v26SeamFail.seam.ok === false && v26SeamFail.seam.darkBorderBands.some((b) => b.side === "left" && b.width >= 10) &&
+  v26SeamPass.ok === true && v26SeamPass.seam.ok === true && v26SeamPass.failures.length === 0,
+  JSON.stringify({ failSeam: v26SeamFail.seam, failCodes: v26SeamFail.failures, passSeam: v26SeamPass.seam }));
+
+let v26ShapeLenThrew = false, v26ShapeAspectThrew = false;
+try { assertIso3dProxyShapes({ rawLength: 16 * 16 * 3, width: 16, height: 16, masks: { green: new Uint8Array(10) }, label: "test" }); } catch { v26ShapeLenThrew = true; }
+try { assertIso3dProxyShapes({ width: 16, height: 16, sourceWidth: 64, sourceHeight: 32, label: "test" }); } catch { v26ShapeAspectThrew = true; }
+const v26ShapeOk = assertIso3dProxyShapes({ width: 16, height: 8, sourceWidth: 64, sourceHeight: 32, masks: { green: new Uint8Array(128), water: new Uint8Array(128), building: new Uint8Array(128), nodata: new Uint8Array(128) }, label: "test" });
+check("v26 proxy shape invariant: mask length mismatch and canvas/source aspect mismatch throw before compositing",
+  v26ShapeLenThrew === true && v26ShapeAspectThrew === true && v26ShapeOk.width === 16 && v26ShapeOk.height === 8 && v26ShapeOk.pixels === 128,
+  JSON.stringify({ len: v26ShapeLenThrew, aspect: v26ShapeAspectThrew, ok: v26ShapeOk }));
+
+// INSTITUTIONAL_CAMPUS proxy: unmerged large pavilions, internal courtyards,
+// anchored lawn cues, neutral ground, no towers.
+const v25CampusRaw = v22TileRgb(128, 128, (x, y) => {
+  const boxes = [[10, 12, 30, 20], [70, 16, 30, 20], [20, 78, 30, 20], [88, 78, 30, 20]];
+  for (const b of boxes) if (x >= b[0] && x < b[0] + b[2] && y >= b[1] && y < b[1] + b[3]) return [46, 46, 46];
+  const lawns = [[46, 14, 22, 34], [10, 50, 50, 22], [72, 42, 30, 26]];
+  for (const l of lawns) if (x >= l[0] && x < l[0] + l[2] && y >= l[1] && y < l[1] + l[3]) return [72, 132, 72];
+  if (x >= 64 && x < 68 && y >= 50 && y < 77) return [128, 128, 128];
+  if (x >= 102 && x < 110 && y >= 50 && y < 62) return [120, 170, 210];
+  return [230, 224, 196];
+});
+const v25CampusAn = analyzeIso3dBaseTileRgb(v25CampusRaw, 128, 128);
+const v25CampusRoute = classifyIso3dTierFromAnalysis(v25CampusAn);
+const v25CampusA = buildIso3dCampusProxyRgb({ raw: v25CampusRaw, width: 128, height: 128, analysis: v25CampusAn });
+const v25CampusB = buildIso3dCampusProxyRgb({ raw: v25CampusRaw, width: 128, height: 128, analysis: v25CampusAn });
+check("v25 institutional campus proxy: unmerged large pavilions, internal courtyards, anchored lawn cues, no towers",
+  v25CampusRoute.tier === "INSTITUTIONAL_CAMPUS" && v25CampusA.data.equals(v25CampusB.data) &&
+  v25CampusA.stats.proxyMode === "campus_institutional_proxy" && v25CampusA.stats.tier === "INSTITUTIONAL_CAMPUS" && v25CampusA.stats.styleNeutral === true &&
+  v25CampusA.stats.pavilionBoxes === 4 && v25CampusA.stats.buildingsDrawn === 4 && v25CampusA.stats.courtyardPavilions > 0 &&
+  v25CampusA.stats.storiesMax <= 4 && v25CampusA.stats.storyMaxClamp === ISO3D_TIER_PROXY_DEFAULTS.campusMaxStories &&
+  v25CampusA.stats.lawnCuePixels > 0 && v25CampusA.stats.lawnCueAnchored === true && v25CampusA.stats.greenPixels > 0 && v25CampusA.stats.roadPixels > 0 && v25CampusA.stats.waterPixels > 0 && v25CampusA.stats.waterRgb.join(",") === ISO3D_TIER_PROXY_DEFAULTS.campusWaterRgb.join(",") && v25CampusA.stats.towerCount === 0,
+  JSON.stringify({ route: v25CampusRoute.tier, st: v25CampusA.stats }));
+
+// HISTORIC_ROW_LOWRISE proxy: attached 1-3 story rows, party-wall pairs, fine
+// grain, no towers. Raw grid analysis routes the tier; explicit adjacent boxes
+// exercise party walls.
+const v25HistRaw = v22TileRgb(256, 256, (x, y) => {
+  const gx = x % 16, gy = y % 16;
+  if (gx >= 4 && gx < 10 && gy >= 4 && gy < 10) return [44, 44, 44];
+  if (y >= 220 && y < 228) return [140, 140, 140];
+  if (x >= 220 && x < 240 && y >= 180 && y < 200) return [72, 132, 72];
+  if (x >= 200 && x < 208 && y >= 180 && y < 192) return [120, 170, 210];
+  return [232, 226, 200];
+});
+const v25HistAn = analyzeIso3dBaseTileRgb(v25HistRaw, 256, 256);
+const v25HistRoute = classifyIso3dTierFromAnalysis(v25HistAn);
+const v25HistBoxes = [];
+for (let i = 0; i < 6; i++) v25HistBoxes.push({ x: 12 + i * 8, y: 20, w: 8, h: 10, area: 80 });
+for (let i = 0; i < 4; i++) v25HistBoxes.push({ x: 120, y: 30 + i * 9, w: 10, h: 8, area: 80 });
+v25HistBoxes.push({ x: 60, y: 100, w: 18, h: 14, area: 252 });
+const v25HistA = buildIso3dHistoricRowProxyRgb({ raw: v25HistRaw, width: 256, height: 256, analysis: { ...v25HistAn, boxes: v25HistBoxes } });
+const v25HistB = buildIso3dHistoricRowProxyRgb({ raw: v25HistRaw, width: 256, height: 256, analysis: { ...v25HistAn, boxes: v25HistBoxes } });
+check("v25 historic row lowrise proxy: attached 1-3 story rows, party-wall pairs, fine grain, no towers",
+  v25HistRoute.tier === "HISTORIC_ROW_LOWRISE" && v25HistA.data.equals(v25HistB.data) &&
+  v25HistA.stats.proxyMode === "historic_row_proxy" && v25HistA.stats.tier === "HISTORIC_ROW_LOWRISE" && v25HistA.stats.styleNeutral === true &&
+  v25HistA.stats.buildingsDrawn === v25HistBoxes.length && v25HistA.stats.partyWallPairs > 0 &&
+  v25HistA.stats.storiesMin >= 1 && v25HistA.stats.storiesMax <= 3 && v25HistA.stats.storyMaxClamp === ISO3D_TIER_PROXY_DEFAULTS.historicMaxStories &&
+  v25HistA.stats.greenPixels > 0 && v25HistA.stats.roadPixels > 0 && v25HistA.stats.waterPixels > 0 && v25HistA.stats.waterRgb.join(",") === ISO3D_TIER_PROXY_DEFAULTS.historicWaterRgb.join(",") &&
+  v25HistA.stats.towerCount === 0,
+  JSON.stringify({ route: v25HistRoute.tier, st: v25HistA.stats }));
+
+// WATER_DOMINANT_ARCHIPELAGO proxy: hard-clipped flat water, island/pier
+// footprints clipped to land (never erased), 3 px land-side seawall, no road grid.
+const v25ArchRaw = v22TileRgb(128, 128, (x, y) => {
+  const landA = x >= 0 && x < 18 && y >= 8 && y < 56;
+  const landB = x >= 24 && x < 44 && y >= 76 && y < 120;
+  const landC = x >= 74 && x < 94 && y >= 20 && y < 60;
+  if (!(landA || landB || landC)) return [120, 170, 210];
+  if ((x >= 3 && x < 15 && y >= 14 && y < 48) || (x >= 28 && x < 44 && y >= 82 && y < 112) || (x >= 78 && x < 90 && y >= 26 && y < 52)) return [44, 52, 62];
+  if (x >= 24 && x < 28) return [140, 140, 140];
+  if (x >= 90 && x < 94) return [72, 132, 72];
+  return [230, 224, 196];
+});
+const v25ArchAn = analyzeIso3dBaseTileRgb(v25ArchRaw, 128, 128);
+const v25ArchRoute = classifyIso3dTierFromAnalysis(v25ArchAn);
+const v25ArchBoxes = v25ArchAn.boxes.concat([{ x: 12, y: 44, w: 12, h: 16, area: 192 }]);
+const v25ArchA = buildIso3dArchipelagoProxyRgb({ raw: v25ArchRaw, width: 128, height: 128, analysis: { ...v25ArchAn, boxes: v25ArchBoxes } });
+const v25ArchB = buildIso3dArchipelagoProxyRgb({ raw: v25ArchRaw, width: 128, height: 128, analysis: { ...v25ArchAn, boxes: v25ArchBoxes } });
+const v25ArchWaterRgb = ISO3D_TIER_PROXY_DEFAULTS.archipelagoWaterRgb;
+let v25ArchFlat = true, v25ArchOverlap = 0;
+for (let p = 0; p < 128 * 128; p++) {
+  if (!v25ArchAn.water[p]) continue;
+  const i = p * 3;
+  if (v25ArchA.data[i] !== v25ArchWaterRgb[0] || v25ArchA.data[i + 1] !== v25ArchWaterRgb[1] || v25ArchA.data[i + 2] !== v25ArchWaterRgb[2]) v25ArchFlat = false;
+  if (v25ArchA.masks.building[p]) v25ArchOverlap++;
+}
+check("v25 archipelago proxy: hard-clipped flat water, footprints clipped to land not erased, 3 px land-side seawall, no road grid overlay",
+  v25ArchRoute.tier === "WATER_DOMINANT_ARCHIPELAGO" && v25ArchA.data.equals(v25ArchB.data) &&
+  v25ArchA.stats.proxyMode === "archipelago_proxy" && v25ArchA.stats.tier === "WATER_DOMINANT_ARCHIPELAGO" && v25ArchA.stats.styleNeutral === true &&
+  v25ArchFlat && v25ArchOverlap === 0 && v25ArchA.stats.waterFlat === true && v25ArchA.stats.roadOverlay === false && v25ArchA.stats.sourceRoads === true &&
+  v25ArchA.stats.waterRgb.join(",") === ISO3D_TIER_PROXY_DEFAULTS.archipelagoWaterRgb.join(",") && v25ArchA.stats.greenPixels > 0 && v25ArchA.stats.roadPixels > 0 && v25ArchA.stats.waterPixels > 12000 && v25ArchA.stats.landPixels > 0 &&
+  v25ArchA.stats.seawallPx === 3 && v25ArchA.stats.seawallPixels > 0 && v25ArchA.stats.islands >= 3 &&
+  v25ArchA.stats.buildingsDrawn >= 4 && v25ArchA.stats.clippedFootprintPixels > 0 && v25ArchA.stats.towerCount === 0,
+  JSON.stringify({ route: v25ArchRoute.tier, st: v25ArchA.stats }));
+
+// v25 prompt tier clauses for all five styles, within the 1400 char budget.
+const v25PromptTiers = ["FOREST_CANOPY", "LOGISTICS_INDUSTRIAL_PORT", "BARREN_OPEN_TERRAIN", "INSTITUTIONAL_CAMPUS", "HISTORIC_ROW_LOWRISE", "WATER_DOMINANT_ARCHIPELAGO"];
+const v25PromptArgs = (tier, style) => ({
+  style,
+  promptClass: tier === "WATER_DOMINANT_ARCHIPELAGO" ? "WATER_STYLE" : "LAND",
+  waterFrac: tier === "WATER_DOMINANT_ARCHIPELAGO" ? 0.85 : 0,
+  builtFrac: tier === "FOREST_CANOPY" || tier === "BARREN_OPEN_TERRAIN" ? 0.02 : tier === "HISTORIC_ROW_LOWRISE" ? 0.3 : 0.2,
+  forestFrac: tier === "FOREST_CANOPY" ? 0.8 : 0.05,
+  densityClass: "DENSE",
+  route: "STANDARD",
+  biomeTier: tier === "INSTITUTIONAL_CAMPUS" || tier === "HISTORIC_ROW_LOWRISE" ? "SUBURBAN_MIXED" : "URBAN_DENSE",
+  tilesetTier: tier,
+  geometrySource: "render",
+  strict: true,
+});
+const v25PromptRows = [];
+for (const tier of v25PromptTiers) for (const style of ISO3D_STYLES) v25PromptRows.push({ tier, style, p: buildIso3dFanoutPrompt(v25PromptArgs(tier, style)) });
+const v25PromptOkAll = v25PromptRows.every(({ tier, style, p }) => {
+  const clause = ISO3D_FANOUT_TIER_CLAUSES[tier][style];
+  return p.ok === true && p.tilesetTier === tier && p.tierClause === clause && p.prompt.includes(clause) &&
+    p.prompt.length <= ISO3D_FANOUT_PROMPT_MAX_CHARS && p.prompt.includes("input_image_0") && p.prompt.includes("input_image_1") &&
+    p.scaleLock === ISO3D_FANOUT_TIER_LOCKS[tier] && p.denseHighRise === false &&
+    (tier !== "FOREST_CANOPY" && tier !== "BARREN_OPEN_TERRAIN" ? true : p.lockedStyle === true);
+});
+check("v25 prompts: six new tier clauses and locks for all 5 styles within 1400 chars; deterministic forest/barren locked style",
+  v25PromptOkAll && ISO3D_STYLES.length === 5 && v25PromptRows.length === 30 &&
+  v25PromptRows.filter((r) => r.tier === "FOREST_CANOPY").every((r) => r.p.prompt.includes("zero buildings, zero roads") && r.p.prompt.includes(ISO3D_FANOUT_STYLE_TOKENS_LOCKED[r.style])) &&
+  v25PromptRows.filter((r) => r.tier === "LOGISTICS_INDUSTRIAL_PORT").every((r) => r.p.prompt.includes("low 1-2 story flat-roofed") && r.p.prompt.includes("no towers, no residential roofs")) &&
+  v25PromptRows.filter((r) => r.tier === "BARREN_OPEN_TERRAIN").every((r) => r.p.prompt.includes("zero buildings, towers, domes or structures")) &&
+  v25PromptRows.filter((r) => r.tier === "INSTITUTIONAL_CAMPUS").every((r) => r.p.prompt.includes("internal court") && r.p.prompt.includes("no row houses")) &&
+  v25PromptRows.filter((r) => r.tier === "HISTORIC_ROW_LOWRISE").every((r) => r.p.prompt.includes("attached 1-3 story") && r.p.prompt.includes("party walls")) &&
+  v25PromptRows.filter((r) => r.tier === "WATER_DOMINANT_ARCHIPELAGO").every((r) => r.p.prompt.includes("preserve open water everywhere") && r.p.prompt.includes("no mainland street grid")),
+  JSON.stringify(v25PromptRows.filter((r) => !r.p.ok || r.p.prompt.length > ISO3D_FANOUT_PROMPT_MAX_CHARS).map((r) => [r.tier, r.style, r.p.ok, r.p.prompt.length])));
+check("v25 post defaults: low-opacity industrial/campus/historic road overlay and archipelago water lock/feather",
+  ISO3D_TIER_POST_DEFAULTS.logisticsRoadOpacity <= 0.20 && ISO3D_TIER_POST_DEFAULTS.campusRoadOpacity <= 0.15 &&
+  ISO3D_TIER_POST_DEFAULTS.campusRoadOpacity <= ISO3D_TIER_POST_DEFAULTS.logisticsRoadOpacity &&
+  ISO3D_TIER_POST_DEFAULTS.historicRoadOpacity > 0.4 && ISO3D_TIER_POST_DEFAULTS.historicRoadOpacity <= ISO3D_TIER_POST_DEFAULTS.suburbanRoadOpacity &&
+  ISO3D_TIER_POST_DEFAULTS.historicIntersectionOpacity > 0 && ISO3D_TIER_POST_DEFAULTS.archipelagoWaterLockOpacity > 0.6 &&
+  ISO3D_TIER_POST_DEFAULTS.archipelagoWaterLockFeatherPx === 3 && ISO3D_TIER_POST_DEFAULTS.archipelagoPostFeatherPx === 2,
+  JSON.stringify({ log: ISO3D_TIER_POST_DEFAULTS.logisticsRoadOpacity, camp: ISO3D_TIER_POST_DEFAULTS.campusRoadOpacity, hist: ISO3D_TIER_POST_DEFAULTS.historicRoadOpacity, arch: ISO3D_TIER_POST_DEFAULTS.archipelagoWaterLockOpacity }));
+
+// v27 composite-tile guard: a source file that stitches a raw satellite panel
+// and a rendered proxy panel into one raster must be rejected before any
+// analysis, proxy, paid FLUX call or R2 write.
+const v27W = 128, v27H = 64;
+const v27CompositeRaw = Buffer.alloc(v27W * v27H * 3);
+for (let y = 0; y < v27H; y++) {
+  for (let x = 0; x < v27W; x++) {
+    const i = (y * v27W + x) * 3;
+    // Left panel: dark, textured "raw satellite". Right panel: flat proxy paint.
+    const left = x < v27W / 2;
+    let r = left ? 24 : 150, g = left ? 52 : 200, b = left ? 30 : 120;
+    if (left && ((x * 7 + y * 13) % 11) < 3) { r += 22; g += 18; b += 10; }
+    v27CompositeRaw[i] = r; v27CompositeRaw[i + 1] = g; v27CompositeRaw[i + 2] = b;
+  }
+}
+const v27Detected = detectIso3dCompositeTile({ data: v27CompositeRaw, width: v27W, height: v27H });
+let v27Threw = false, v27Err = null;
+try { assertIso3dSinglePanelTile({ data: v27CompositeRaw, width: v27W, height: v27H }); } catch (e) { v27Threw = true; v27Err = e; }
+check("v27 composite tile guard: stitched raw-satellite + proxy panel is detected and rejected",
+  v27Detected !== null && v27Detected.composite === true && v27Detected.axis === "vertical" &&
+  Math.abs(v27Detected.seamFraction - 0.5) <= 0.12 && v27Detected.seamScore >= ISO3D_COMPOSITE_TILE_DEFAULTS.minSeamScore &&
+  v27Detected.seamCover >= ISO3D_COMPOSITE_TILE_DEFAULTS.minSeamCover && v27Detected.seamRatio >= ISO3D_COMPOSITE_TILE_DEFAULTS.minSeamRatio &&
+  v27Threw === true && v27Err && v27Err.code === "ISO3D_COMPOSITE_TILE" &&
+  Array.isArray(v27Err.failureCodes) && v27Err.failureCodes.includes(ISO3D_COMPOSITE_TILE_FAILURE_CODE),
+  JSON.stringify({ det: v27Detected, err: v27Err ? v27Err.message : null }));
+// A square tile with a dark band is NOT a composite: no wide aspect, no seam.
+const v27SquareRaw = Buffer.alloc(64 * 64 * 3);
+for (let y = 0; y < 64; y++) for (let x = 0; x < 64; x++) {
+  const i = (y * 64 + x) * 3;
+  const dark = x < 8;
+  v27SquareRaw[i] = dark ? 58 : 150; v27SquareRaw[i + 1] = dark ? 58 : 150; v27SquareRaw[i + 2] = dark ? 58 : 150;
+}
+const v27SquareDet = detectIso3dCompositeTile({ data: v27SquareRaw, width: 64, height: 64 });
+check("v27 composite tile guard: square tiles and ordinary wide tiles are not flagged",
+  v27SquareDet === null,
+  JSON.stringify({ square: v27SquareDet }));
+// A wide tile WITHOUT a hard mid seam (one continuous scene) must stay valid.
+const v27WideOkRaw = Buffer.alloc(v27W * v27H * 3);
+for (let y = 0; y < v27H; y++) for (let x = 0; x < v27W; x++) {
+  const i = (y * v27W + x) * 3;
+  v27WideOkRaw[i] = 150 + Math.round(40 * Math.sin(x / 20));
+  v27WideOkRaw[i + 1] = 170 + Math.round(30 * Math.cos(y / 15));
+  v27WideOkRaw[i + 2] = 120;
+}
+const v27WideDet = detectIso3dCompositeTile({ data: v27WideOkRaw, width: v27W, height: v27H });
+check("v27 composite tile guard: a continuous wide tile is accepted (aspect alone is not enough)",
+  v27WideDet === null,
+  JSON.stringify({ wide: v27WideDet }));
+
+// ---------------------------------------------------------------------------
+// v28 contour-only layered input (raw satellite + proxy ink + qa_mask geometry)
+// ---------------------------------------------------------------------------
+const v28W = 64, v28H = 48;
+const v28Base = new Uint8Array(v28W * v28H * 3);
+for (let p = 0; p < v28W * v28H; p++) { v28Base[p * 3] = 120; v28Base[p * 3 + 1] = 130; v28Base[p * 3 + 2] = 110; }
+// proxy plate: bright ground with one dark 2px ink line at x = 20 and one flat
+// dark fill block (must NOT be lifted as contour line work).
+const v28Proxy = new Uint8Array(v28W * v28H * 3);
+for (let p = 0; p < v28W * v28H; p++) { v28Proxy[p * 3] = 235; v28Proxy[p * 3 + 1] = 235; v28Proxy[p * 3 + 2] = 235; }
+for (let y = 0; y < v28H; y++) { for (const x of [20, 21]) { const i = (y * v28W + x) * 3; v28Proxy[i] = 30; v28Proxy[i + 1] = 30; v28Proxy[i + 2] = 34; } }
+for (let y = 30; y < 44; y++) { for (let x = 40; x < 60; x++) { const i = (y * v28W + x) * 3; v28Proxy[i] = 20; v28Proxy[i + 1] = 20; v28Proxy[i + 2] = 24; } }
+const v28Ink = extractIso3dProxyContourMask({ proxyRgb: { data: v28Proxy, width: v28W, height: v28H } });
+const v28InkOnLine = v28Ink.mask[10 * v28W + 20] === 1 && v28Ink.mask[10 * v28W + 21] === 1;
+const v28InkNoFill = v28Ink.mask[35 * v28W + 50] === 0;
+const v28InkNotGround = v28Ink.mask[5 * v28W + 5] === 0;
+check("v28 contour: proxy ink extraction keeps dark line work, drops flat fills and bright ground",
+  v28InkOnLine && v28InkNoFill && v28InkNotGround && v28Ink.stats.strokePixels > 0 &&
+  v28Ink.stats.strokeFrac < 0.2,
+  JSON.stringify({ strokePixels: v28Ink.stats.strokePixels, frac: +v28Ink.stats.strokeFrac.toFixed(4) }));
+// qa_mask: R = building fill (block 10..30 x 5..25), G = road centerline (y = 40), B = water boundary (x = 50)
+const v28Qa = new Uint8Array(v28W * v28H * 3);
+for (let y = 5; y < 25; y++) { for (let x = 10; x < 30; x++) { const i = (y * v28W + x) * 3; v28Qa[i] = 255; } }
+for (let x = 0; x < v28W; x++) { const i = (40 * v28W + x) * 3; v28Qa[i + 1] = 255; }
+for (let y = 0; y < v28H; y++) { const i = (y * v28W + 50) * 3; v28Qa[i + 2] = 255; }
+const v28Geo = extractIso3dQaMaskContours({ qaMask: { data: v28Qa, width: v28W, height: v28H } });
+const v28OutlineAtEdge = v28Geo.building[5 * v28W + 10] === 1 && v28Geo.building[15 * v28W + 20] === 0;
+check("v28 contour: qa_mask building outline is the fill boundary, road/water strokes extracted",
+  v28OutlineAtEdge && v28Geo.stats.outlinePixels > 0 && v28Geo.stats.roadPixels === v28W && v28Geo.stats.waterPixels === v28H,
+  JSON.stringify(v28Geo.stats));
+const v28Comp = buildIso3dContourCompositeRgb({
+  baseRgb: { data: v28Base, width: v28W, height: v28H },
+  proxyRgb: { data: v28Proxy, width: v28W, height: v28H },
+  qaMask: { data: v28Qa, width: v28W, height: v28H },
+  limits: { yardLawnOpacity: 0, yardTreeOpacity: 0 },
+});
+const v28LineIdx = (10 * v28W + 20) * 3;
+const v28GroundIdx = (2 * v28W + 2) * 3;
+const v28Darkened = v28Comp.data[v28LineIdx] < v28Base[v28LineIdx];
+const v28Unchanged = v28Comp.data[v28GroundIdx] === v28Base[v28GroundIdx];
+check("v28 contour: multiply composite darkens contour pixels only and leaves the satellite base untouched elsewhere",
+  v28Darkened && v28Unchanged && v28Comp.stats.applied === true && v28Comp.stats.contourPixels > 0 &&
+  v28Comp.width === v28W && v28Comp.height === v28H,
+  JSON.stringify(v28Comp.stats));
+let v28Misaligned = false;
+try { buildIso3dContourCompositeRgb({ baseRgb: { data: v28Base, width: v28W, height: v28H }, proxyRgb: { data: v28Proxy, width: v28W, height: v28H + 1 } }); } catch { v28Misaligned = true; }
+check("v28 contour: mismatched proxy/base dimensions are rejected", v28Misaligned);
+check("v28 contour: blend opacities stay in the 0.35-0.65 band and the blend is multiply",
+  ISO3D_CONTOUR_COMPOSITE_DEFAULTS.inkOpacity >= 0.35 && ISO3D_CONTOUR_COMPOSITE_DEFAULTS.inkOpacity <= 0.65 &&
+  ISO3D_CONTOUR_COMPOSITE_DEFAULTS.builtOpacity >= 0.35 && ISO3D_CONTOUR_COMPOSITE_DEFAULTS.builtOpacity <= 0.65 &&
+  ISO3D_CONTOUR_COMPOSITE_DEFAULTS.roadOpacity >= 0.35 && ISO3D_CONTOUR_COMPOSITE_DEFAULTS.roadOpacity <= 0.65 &&
+  ISO3D_CONTOUR_COMPOSITE_DEFAULTS.waterOpacity >= 0.35 && ISO3D_CONTOUR_COMPOSITE_DEFAULTS.waterOpacity <= 0.65 &&
+  ISO3D_CONTOUR_COMPOSITE_DEFAULTS.blend === "multiply",
+  JSON.stringify(ISO3D_CONTOUR_COMPOSITE_DEFAULTS));
+const v28Dil = dilateIso3dMask(v28Geo.building, v28W, v28H, 1);
+check("v28 contour: building outline dilates to a stroke of the requested width",
+  v28Dil[5 * v28W + 9] === 1 && v28Dil[4 * v28W + 15] === 1 && v28Dil[15 * v28W + 20] === 0);
+(() => {
+  const W = 16, H = 16;
+  const base = new Uint8Array(W * H * 3);
+  const qa = new Uint8Array(W * H * 3);
+  for (let p = 0; p < W * H; p++) {
+    base[p * 3] = 201; base[p * 3 + 1] = 194; base[p * 3 + 2] = 178; // tan ground (luma ~194)
+  }
+  for (let y = 4; y < 12; y++) for (let x = 4; x < 12; x++) qa[(y * W + x) * 3] = 255;
+  for (let y = 6; y < 10; y++) for (let x = 6; x < 10; x++) {
+    const i = (y * W + x) * 3;
+    base[i] = 242; base[i + 1] = 236; base[i + 2] = 218; // bright cream roof (luma ~236)
+  }
+  const res = buildIso3dContourCompositeRgb({
+    baseRgb: { data: base, width: W, height: H },
+    qaMask: { data: qa, width: W, height: H },
+    limits: { builtOpacity: 0, inkOpacity: 0, smallHouse3dOpacity: 0 },
+  });
+  const roofI = (7 * W + 7) * 3;
+  const groundInsideBoxI = (5 * W + 5) * 3;
+  check("v34 contour: bright cream roofs inside qa_mask.R get warm under-tint while tan ground stays untouched",
+    res.stats.roofTintPixels === 16 && res.data[roofI] > res.data[roofI + 2] + 25 &&
+    res.data[groundInsideBoxI] === 201 && res.data[groundInsideBoxI + 1] === 194 && res.data[groundInsideBoxI + 2] === 178,
+    JSON.stringify(res.stats));
+})();
+(() => {
+  const W = 32, H = 32;
+  const base = new Uint8Array(W * H * 3);
+  const qa = new Uint8Array(W * H * 3);
+  for (let p = 0; p < W * H; p++) { base[p * 3] = 201; base[p * 3 + 1] = 194; base[p * 3 + 2] = 178; }
+  for (let y = 4; y < 28; y++) for (let x = 4; x < 28; x++) qa[(y * W + x) * 3] = 255;
+  for (let y = 8; y < 24; y++) for (let x = 8; x < 24; x++) {
+    const i = (y * W + x) * 3;
+    base[i] = 240; base[i + 1] = 232; base[i + 2] = 212;
+  }
+  const res = buildIso3dContourCompositeRgb({
+    baseRgb: { data: base, width: W, height: H },
+    qaMask: { data: qa, width: W, height: H },
+    limits: { builtOpacity: 0, inkOpacity: 0, yardTreeOpacity: 0 },
+  });
+  const leftSlopeI = (11 * W + 11) * 3;
+  const rightSlopeI = (11 * W + 20) * 3;
+  const groundInsideBoxI = (5 * W + 5) * 3;
+  check("v34 contour: smallHouse3d paints 2-slope pitched roof on small houses while preserving tan ground",
+    res.data[leftSlopeI] > res.data[rightSlopeI] &&
+    res.data[groundInsideBoxI] === 201 && res.data[groundInsideBoxI + 1] === 194 && res.data[groundInsideBoxI + 2] === 178);
+})();
+
+// ---------------------------------------------------------------------------
+// v29 targeted fixes: smooth harmonic off-footprint water fill (no 64px mosaic
+// blocks), dense-fabric parcel guard in decompose, and per-cell QA failure tags
+// ---------------------------------------------------------------------------
+{
+  // 1. Water composite smooth ground field over a gradient + large invented lake
+  const W29 = 256, H29 = 256;
+  const src29 = { data: Buffer.alloc(W29 * H29 * 3), width: W29, height: H29 };
+  const ren29 = { data: Buffer.alloc(W29 * H29 * 3), width: W29, height: H29 };
+  for (let y = 0; y < H29; y++) {
+    for (let x = 0; x < W29; x++) {
+      const i = (y * W29 + x) * 3;
+      src29.data[i] = 205; src29.data[i + 1] = 198; src29.data[i + 2] = 182;
+      // Smooth warm-to-olive ground gradient across the render
+      const gr = Math.round(170 + (x / W29) * 40);
+      const gg = Math.round(165 + (y / H29) * 35);
+      const gb = Math.round(125 + (x / W29) * 20);
+      ren29.data[i] = gr; ren29.data[i + 1] = gg; ren29.data[i + 2] = gb;
+      // Paint a large 96x96 off-footprint invented water lake spanning multiple 16px blocks
+      if (x >= 80 && x < 176 && y >= 80 && y < 176) {
+        ren29.data[i] = 40; ren29.data[i + 1] = 150; ren29.data[i + 2] = 195;
+      }
+    }
+  }
+  const comp29 = compositeIso3dWaterRgb({ renderRgb: ren29, sourceRgb: src29, style: "isometric", grid: 16 });
+  // Measure max jump across internal 16px block boundaries inside the filled lake
+  let maxBlockJump = 0, untouchedOk = true;
+  for (let y = 84; y < 172; y++) {
+    for (const bx of [96, 112, 128, 144, 160]) {
+      const ia = (y * W29 + (bx - 1)) * 3;
+      const ib = (y * W29 + bx) * 3;
+      const d = Math.abs(comp29.rgb.data[ia] - comp29.rgb.data[ib])
+        + Math.abs(comp29.rgb.data[ia + 1] - comp29.rgb.data[ib + 1])
+        + Math.abs(comp29.rgb.data[ia + 2] - comp29.rgb.data[ib + 2]);
+      if (d > maxBlockJump) maxBlockJump = d;
+    }
+  }
+  const refIdx = (10 * W29 + 10) * 3;
+  if (comp29.rgb.data[refIdx] !== ren29.data[refIdx] || comp29.rgb.data[refIdx + 1] !== ren29.data[refIdx + 1] || comp29.rgb.data[refIdx + 2] !== ren29.data[refIdx + 2]) untouchedOk = false;
+  const after29 = analyzeIso3dRgb(comp29.rgb, { grid: 16, style: "isometric" });
+  check("v29 water composite: off-footprint invented lake fills smoothly without block mosaic seams",
+    comp29.applied === true && comp29.stats.filledPixels === 96 * 96 && after29.waterFrac === 0 &&
+    maxBlockJump <= 8 && untouchedOk,
+    JSON.stringify({ filled: comp29.stats.filledPixels, wf: after29.waterFrac, maxBlockJump, untouchedOk }));
+
+  // 2. Stage-1 decompose dense-fabric guard: connected tile-spanning dark cluster
+  //    stays in building / qa_mask.R (actual dark pixels, not full bbox) and out of parcels.
+  const fabSrc = makeRgb([205, 198, 182]);
+  // 180x80 bbox (area 14400 / 65536 = 0.22 >= 0.10) with 3px dark grid every 12px (fill ~0.44 <= 0.60, interiorDark ~0.44 >= 0.12)
+  for (let y = 20; y < 100; y++) {
+    for (let x = 20; x < 200; x++) {
+      if (((x - 20) % 12) < 3 || ((y - 20) % 12) < 3) {
+        const i = (y * SIZE + x) * 3;
+        fabSrc.data[i] = 34; fabSrc.data[i + 1] = 32; fabSrc.data[i + 2] = 30;
+      }
+    }
+  }
+  const fabDec = decomposeIso3dSourceRgb({ sourceRgb: fabSrc, builtMask: null, waterMask: null, grid: G, cls: "LAND", builtFrac: 0.45 });
+  const fabFl = fabDec.stats.footprintLayers;
+  let fabQaR = 0;
+  for (let p = 0; p < SIZE * SIZE; p++) if (fabDec.qaMaskRgb.data[p * 3] >= 128) fabQaR++;
+  const onDarkLine = fabDec.qaMaskRgb.data[(21 * SIZE + 21) * 3] >= 128;
+  const inGridGap = fabDec.qaMaskRgb.data[(27 * SIZE + 27) * 3] === 0;
+  check("v29 decompose: dense dark cluster is rejected from parcels and rasterizes actual dark pixels into qa_mask.R",
+    fabFl.parcelCount === 0 && fabFl.denseFabricCount === 1 && fabFl.primaryGeometryParcels === 0 &&
+    fabDec.stats.parcelPixels === 0 && fabDec.stats.buildingPixels > 3000 && fabDec.stats.buildingPixels < 14400 &&
+    fabQaR === fabDec.stats.buildingPixels && onDarkLine && inGridGap,
+    JSON.stringify({ fl: fabFl, bPx: fabDec.stats.buildingPixels, fabQaR, onDarkLine, inGridGap }));
+
+  // 3. Giant hollow parcel (>10% tile area, 0% interior dark) still stays a parcel.
+  const holSrc = makeRgb([205, 198, 182]);
+  for (let y = 20; y < 140; y++) {
+    for (let x = 20; x < 180; x++) {
+      if (x < 22 || x >= 178 || y < 22 || y >= 138) {
+        const i = (y * SIZE + x) * 3;
+        holSrc.data[i] = 34; holSrc.data[i + 1] = 32; holSrc.data[i + 2] = 30;
+      }
+    }
+  }
+  const holDec = decomposeIso3dSourceRgb({ sourceRgb: holSrc, builtMask: null, waterMask: null, grid: G, cls: "LAND", builtFrac: 0.1 });
+  check("v29 decompose: giant hollow parcel with empty interior still classifies as parcel",
+    holDec.stats.footprintLayers.parcelCount === 1 && holDec.stats.footprintLayers.denseFabricCount === 0 &&
+    holDec.stats.buildingPixels === 0 && holDec.stats.parcelPixels > 0,
+    JSON.stringify({ fl: holDec.stats.footprintLayers, bPx: holDec.stats.buildingPixels }));
+
+  // 4. Per-cell fanout QA failure formatter
+  check("v29 fanout QA formatter: empty on pass, deduplicated codes on fail",
+    formatIso3dFanoutQaFailures({ ok: true, failures: [] }) === "" &&
+    formatIso3dFanoutQaFailures({ ok: false, failures: ["FAIL_EDGE_IOU", "FAIL_HERO_BUILDING", "FAIL_EDGE_IOU"] }) === "FAIL_EDGE_IOU,FAIL_HERO_BUILDING" &&
+    formatIso3dFanoutQaFailures({ ok: false, failures: [] }) === "FAIL");
+
+  // ---------------------------------------------------------------------------
+  // v30: water-fill texture synthesis, park swatch/prompt lock, veg stipple & clamp
+  // ---------------------------------------------------------------------------
+  // 1. Water composite texture synthesis over textured ground + invented lake
+  const texRen = { data: Buffer.from(ren29.data), width: W29, height: H29 };
+  for (let y = 0; y < H29; y++) {
+    for (let x = 0; x < W29; x++) {
+      if (x >= 80 && x < 176 && y >= 80 && y < 176) continue;
+      const i = (y * W29 + x) * 3;
+      const jitter = ((x + y) & 1) ? 8 : -8;
+      texRen.data[i] = Math.max(0, Math.min(255, texRen.data[i] + jitter));
+      texRen.data[i + 1] = Math.max(0, Math.min(255, texRen.data[i + 1] + jitter));
+      texRen.data[i + 2] = Math.max(0, Math.min(255, texRen.data[i + 2] + jitter));
+    }
+  }
+  const texComp = compositeIso3dWaterRgb({ renderRgb: texRen, sourceRgb: src29, style: "isometric", grid: 16 });
+  let texVarSum = 0, texVarN = 0;
+  for (let y = 96; y < 160; y++) {
+    for (let x = 96; x < 160; x++) {
+      const ia = (y * W29 + x) * 3, ib = (y * W29 + x + 1) * 3;
+      texVarSum += Math.abs(texComp.rgb.data[ia] - texComp.rgb.data[ib]);
+      texVarN++;
+    }
+  }
+  check("v30 water composite: textured ground transfers micro-grain into large off-footprint fills",
+    texComp.applied === true && texVarN > 0 && (texVarSum / texVarN) > 0.1,
+    JSON.stringify({ meanDiff: +(texVarSum / Math.max(1, texVarN)).toFixed(3) }));
+
+  // 2. Park-dominated land swatch routing + spatial prompt lock
+  const parkSw = chooseIso3dSwatch({ style: "cyberpunk", promptClass: "LAND", waterTruth: 0.008, waterFrac: 0.008, forestFrac: 0.73, densityClass: "SPARSE", route: "STANDARD", builtFrac: 0.26 });
+  const parkPrompts = ISO3D_STYLES.map((s) => buildIso3dFanoutPrompt({
+    style: s, promptClass: "LAND", waterFrac: 0.008, builtFrac: 0.26, forestFrac: 0.73,
+    densityClass: "DENSE", route: "STANDARD", tilesetTier: "DENSE_HIGHRISE", strict: true,
+  }));
+  check("v30 park+dense routing: uses land_sparse swatch and injects park spatial lock within 1400 chars",
+    parkSw.kind === "land" && parkSw.variant === "sparse" &&
+    parkPrompts.every((p) => p.ok && p.prompt.length <= ISO3D_FANOUT_PROMPT_MAX_CHARS) &&
+    parkPrompts.filter((p) => p.style === "cyberpunk" || p.style === "isometric").every((p) => p.prompt.includes("open green park free of buildings or roads")) &&
+    parkPrompts.filter((p) => p.style === "sinosphere").every((p) => p.prompt.includes("keep lower park open")),
+    JSON.stringify({ sw: parkSw, lens: parkPrompts.map((p) => p.prompt.length) }));
+
+  // 3. Stage-2 vegMask stipple + Stage-3 greenMask anti-hallucination clamp
+  const v30VegMask = new Uint8Array(v28W * v28H).fill(1);
+  const v30Stipple = buildIso3dContourCompositeRgb({
+    baseRgb: { data: v28Base, width: v28W, height: v28H },
+    vegMask: v30VegMask,
+  });
+  const v30W = 64, v30H = 64;
+  const v30Ren = Buffer.alloc(v30W * v30H * 3);
+  const v30Gm = new Uint8Array(v30W * v30H).fill(1);
+  for (let p = 0; p < v30W * v30H; p++) {
+    v30Ren[p * 3] = 52; v30Ren[p * 3 + 1] = 110; v30Ren[p * 3 + 2] = 54;
+  }
+  // Paint a hallucinated bright magenta/white cyberpunk tower block inside greenMask
+  for (let y = 24; y < 40; y++) for (let x = 24; x < 40; x++) {
+    const i = (y * v30W + x) * 3;
+    v30Ren[i] = 220; v30Ren[i + 1] = 70; v30Ren[i + 2] = 210;
+  }
+  const v30Iso = applyIso3dMaskIsolationRgb({
+    renderRgb: { data: v30Ren, width: v30W, height: v30H },
+    greenMask: v30Gm,
+    maskWidth: v30W,
+    maskHeight: v30H,
+    style: "cyberpunk",
+  });
+  const towerPx = (32 * v30W + 32) * 3;
+  check("v30 veg protection: contour stipple cues foliage and mask isolation clamps hallucinated towers in greenMask",
+    v30Stipple.stats.vegStipplePixels > 0 && v30Iso.stats.vegHallucClampedPixels >= 200 &&
+    v30Iso.data[towerPx] < 140 && v30Iso.data[towerPx + 1] > 80,
+    JSON.stringify({ stipple: v30Stipple.stats.vegStipplePixels, clamped: v30Iso.stats.vegHallucClampedPixels }));
+
+  // ---------------------------------------------------------------------------
+  // v32 gate retuning: forest-tile built retention floor + square cyan lake
+  // ---------------------------------------------------------------------------
+  const g32 = 16, s32 = 256;
+  const bm32 = { grid: g32, data: new Uint8Array(g32 * g32) };
+  for (let by = 0; by < 4; by++) for (let bx = 0; bx < 16; bx++) bm32.data[by * g32 + bx] = 255; // 64/256 = 0.25
+  const wm32 = { grid: g32, data: new Uint8Array(g32 * g32) };
+  const lakeRen = Buffer.alloc(s32 * s32 * 3);
+  for (let y = 0; y < s32; y++) for (let x = 0; x < s32; x++) {
+    const i = (y * s32 + x) * 3;
+    if (y < 64) {
+      const dark = ((x + y) % 4) < 2;
+      lakeRen[i] = dark ? 40 : 190; lakeRen[i + 1] = dark ? 40 : 170; lakeRen[i + 2] = dark ? 40 : 140;
+    } else {
+      // Bright square cyan lake in lower open park
+      lakeRen[i] = 95; lakeRen[i + 1] = 175; lakeRen[i + 2] = 190;
+    }
+  }
+  const lakeGate = evaluateIso3dGate({
+    renderRgb: { data: lakeRen, width: s32, height: s32 },
+    sourceWaterFrac: 0.005,
+    sourceBuiltFrac: 0.25,
+    forestFrac: 0.70,
+    builtMask: bm32,
+    waterMask: wm32,
+    style: "isometric",
+    grid: g32,
+  });
+  check("v32 gate: catches bright off-footprint cyan lakes on dry/park tiles",
+    lakeGate.ok === false && lakeGate.failures.some((f) => f.startsWith("S3-hallucinated-cyan-lake:")),
+    JSON.stringify(lakeGate.failures));
+
+  // Blurry / safeGround-replaced >= 10% check
+  const blurryRen = Buffer.alloc(s32 * s32 * 3);
+  for (let y = 0; y < s32; y++) for (let x = 0; x < s32; x++) {
+    const i = (y * s32 + x) * 3;
+    if (y < 64) {
+      const dark = ((x + y) % 4) < 2;
+      blurryRen[i] = dark ? 40 : 190; blurryRen[i + 1] = dark ? 40 : 170; blurryRen[i + 2] = dark ? 40 : 140;
+    } else {
+      // Smooth featureless tan blur across lower 75%
+      blurryRen[i] = 175 + Math.round((x / s32) * 10);
+      blurryRen[i + 1] = 165 + Math.round((y / s32) * 10);
+      blurryRen[i + 2] = 145;
+    }
+  }
+  const blurrySrc = Buffer.from(blurryRen);
+  for (let y = 64; y < s32; y++) for (let x = 0; x < s32; x++) {
+    const i = (y * s32 + x) * 3;
+    const v = ((x >> 2) + (y >> 2)) & 1 ? 24 : -24;
+    blurrySrc[i] = 175 + v; blurrySrc[i + 1] = 165 + v; blurrySrc[i + 2] = 145 + v;
+  }
+  const blurryGate = evaluateIso3dGate({
+    renderRgb: { data: blurryRen, width: s32, height: s32 },
+    sourceRgb: { data: blurrySrc, width: s32, height: s32 },
+    sourceWaterFrac: 0.005,
+    sourceBuiltFrac: 0.25,
+    forestFrac: 0.10,
+    builtMask: bm32,
+    waterMask: wm32,
+    waterComposite: { applied: true, width: 1024, height: 1024, filledPixels: 350000, hueShiftedPixels: 0 },
+    style: "sinosphere",
+    grid: g32,
+  });
+  check("v32 gate: fails renders with >=10% blurry region or safeGround water-fill",
+    blurryGate.ok === false &&
+    blurryGate.failures.some((f) => f.startsWith("S3-blurry-water-fill:")) &&
+    blurryGate.failures.some((f) => f.startsWith("S3-blurry-region:")),
+    JSON.stringify(blurryGate.failures));
+
+  // ---------------------------------------------------------------------------
+  // v33: unified semantic map + exemplar texture-patch synthesis
+  // ---------------------------------------------------------------------------
+  const sm33 = buildIso3dSemanticMap({
+    width: 64,
+    height: 64,
+    qaMaskRgb: { data: v28Qa, width: v28W, height: v28H },
+    waterMask: new Uint8Array(64 * 64).map((_, idx) => (idx < 64 * 8 ? 1 : 0)),
+    greenMask: new Uint8Array(64 * 64).map((_, idx) => (idx >= 64 * 32 ? 1 : 0)),
+    maskWidth: 64,
+    maskHeight: 64,
+  });
+  check("v33 semantic map: assigns BUILT_ROOF, WATER, ROAD, VEG_PARK, DRY_EARTH consistently",
+    sm33.counts.builtRoof > 0 && sm33.counts.water > 0 && sm33.counts.road > 0 && sm33.counts.vegPark > 0 &&
+    sm33.labels[0] === ISO3D_SEMANTIC_CLASSES.WATER && sm33.labels[63 * 64 + 63] === ISO3D_SEMANTIC_CLASSES.VEG_PARK,
+    JSON.stringify(sm33.counts));
+
+  // Exemplar texture-patch synthesis transfers real textured patches from validMask into targetMask
+  const tpW = 64, tpH = 64;
+  const tpSrc = Buffer.alloc(tpW * tpH * 3);
+  const tpOut = Buffer.alloc(tpW * tpH * 3);
+  const tpValid = new Uint8Array(tpW * tpH);
+  const tpTarget = new Uint8Array(tpW * tpH);
+  for (let y = 0; y < tpH; y++) for (let x = 0; x < tpW; x++) {
+    const p = y * tpW + x, i = p * 3;
+    if (y < 32) {
+      tpValid[p] = 1;
+      const v = 130 + (((x >> 2) + (y >> 2)) & 1 ? 18 : -18);
+      tpSrc[i] = v; tpSrc[i + 1] = v + 10; tpSrc[i + 2] = v - 10;
+    } else {
+      tpTarget[p] = 1;
+      tpSrc[i] = 130; tpSrc[i + 1] = 140; tpSrc[i + 2] = 120;
+    }
+    tpOut[i] = tpSrc[i]; tpOut[i + 1] = tpSrc[i + 1]; tpOut[i + 2] = tpSrc[i + 2];
+  }
+  const tpRes = synthesizeIso3dTexturePatches({
+    srcData: tpSrc, outData: tpOut, width: tpW, height: tpH,
+    targetMask: tpTarget, validMask: tpValid,
+    baseRgbAt: () => [130, 140, 120], patchSize: 16,
+  });
+  let tpVar = 0;
+  for (let y = 34; y < 60; y++) for (let x = 4; x < 60; x++) {
+    const i = (y * tpW + x) * 3;
+    tpVar += Math.abs(tpOut[i] - 130);
+  }
+  check("v33 texture patch: transfers real exemplar patch detail into flat targetMask",
+    tpRes.exemplarPatches > 0 && tpRes.synthesized === 32 * 64 && tpVar > 1000,
+    JSON.stringify({ tpRes, tpVar }));
+}
+// --- CF Workers AI auto-scaling concurrency tests ---
+{
+  const autoCfg = parseCfAiConcurrencyArgs(["--concurrency", "auto", "--min-concurrency", "3", "--max-concurrency", "40"]);
+  const fixedCfg = parseCfAiConcurrencyArgs(["--concurrency", "12"]);
+  check("cf-ai-concurrency: parses auto and fixed CLI flags",
+    autoCfg.mode === "auto" && autoCfg.minConcurrency === 3 && autoCfg.maxConcurrency === 40 &&
+    fixedCfg.mode === "fixed" && fixedCfg.fixedConcurrency === 12 && fixedCfg.maxConcurrency === 12,
+    JSON.stringify({ autoCfg, fixedCfg }));
+
+  check("cf-ai-concurrency: parses numeric and invalid Retry-After headers",
+    parseRetryAfterMs("3.5") === 3500 && parseRetryAfterMs("120") === CF_AI_CONCURRENCY_DEFAULTS.maxCooldownMs && parseRetryAfterMs("") === 0,
+    JSON.stringify({ a: parseRetryAfterMs("3.5"), b: parseRetryAfterMs("120") }));
+
+  let fakeNow = 1000;
+  const ctrl = createCfAiConcurrencyController({
+    mode: "auto",
+    initialConcurrency: 4,
+    minConcurrency: 2,
+    maxConcurrency: 10,
+    rampSuccesses: 3,
+    backoffFactor: 0.5,
+    cooldownMs: 200,
+    latencySpikeRatio: 2.0,
+    now: () => fakeNow,
+  });
+  // 3 healthy 100ms successes ramp 4 -> 5
+  ctrl.recordSuccess(100);
+  ctrl.recordSuccess(100);
+  ctrl.recordSuccess(100);
+  const afterRamp = ctrl.limit;
+  // Latency spike (500ms > 2.0 * ~100ms) pauses ramp-up
+  for (let k = 0; k < 4; k++) ctrl.recordSuccess(500);
+  const duringSpike = ctrl.limit;
+  // 429 multiplicative decrease 5 -> 2
+  ctrl.recordRateLimit({ retryAfterMs: 300 });
+  const after429 = ctrl.limit;
+  fakeNow += 400; // advance past cooldown
+  const st = ctrl.stats();
+  check("cf-ai-concurrency: AIMD ramps on healthy 200s, pauses on latency spike, backs off on 429",
+    afterRamp === 5 && duringSpike === 5 && after429 === 2 && st.scaleUps === 1 && st.scaleDowns === 1 && st.totalRateLimits === 1,
+    JSON.stringify({ afterRamp, duringSpike, after429, st }));
+
+  const poolCtrl = createCfAiConcurrencyController({
+    mode: "auto",
+    initialConcurrency: 3,
+    minConcurrency: 2,
+    maxConcurrency: 8,
+    rampSuccesses: 2,
+    cooldownMs: 10,
+  });
+  let maxSeenInFlight = 0;
+  const items = Array.from({ length: 16 }, (_, idx) => idx);
+  const out = await runWithCfAiConcurrency({
+    items,
+    controller: poolCtrl,
+    worker: async (item) => {
+      const slot = await poolCtrl.acquire();
+      try {
+        if (poolCtrl.inFlight > maxSeenInFlight) maxSeenInFlight = poolCtrl.inFlight;
+        await new Promise((r) => setTimeout(r, 8));
+        poolCtrl.recordSuccess(8);
+        return item * 2;
+      } finally {
+        slot.release();
+      }
+    },
+  });
+  const poolStats = poolCtrl.stats();
+  check("cf-ai-concurrency: worker pool preserves order, bounds inFlight <= limit, and scales up",
+    out.length === 16 && out.every((v, i) => v === i * 2) &&
+    maxSeenInFlight >= 3 && maxSeenInFlight <= poolStats.peakLimit &&
+    poolStats.peakLimit > 3 && poolStats.inFlight === 0 && poolStats.totalSuccesses === 16,
+    JSON.stringify({ maxSeenInFlight, poolStats, outHead: out.slice(0, 4) }));
+}
+
 console.log(fails.length
   ? `iso3d-smoke: ${pass} passed, ${fails.length} failed\n  ${fails.join("\n  ")}`
   : `iso3d-smoke: ${pass} passed, 0 failed`);

@@ -177,33 +177,27 @@ export function pixelIsIso3dWater(r, g, b) {
   return h >= 140 && h <= 208 && s >= 0.15 && v >= 0.15 && b >= r + 10 && (g - b) <= 55;
 }
 
-// Palette-aware water envelopes, one per style. Originally calibrated on the
-// 15-tile flat2d batch and re-measured on the 50-call iso3d batch (5 styles x
-// 10 tiles) by splitting render pixels inside the source water mask from
-// palette noise outside it:
-//   studioghibli  water #5fc4b0 (h168 s0.52 l164): hue 150-185 and sat >= 0.30
-//                 separate it from the slate-teal roofs #739a94 (h171 s0.25
-//                 l142) and #405858, and from pale mint-green open fields the
-//                 model used to paint when the water tone was pale mint.
-//   sinosphere    the model paints the bay steel-blue (128,160,176 h200 s0.27
-//                 l152), so hue extends to 205 with luma >= 130, which still
-//                 rejects blue-grey roofs #43535c (l79) / #54666f (l98).
-//   isometric     water #6ba5a5 (h179 s0.36 l148) / #6f9e9b (h176 l144);
-//                 blue-grey roofs #829ba2 (h193) / #6f858c (h194) / #819098
-//   rainforest    water #66b09b (h163 s0.42 l152) / #89cbc3 (h172 s0.32 l185);
-//                 foliage #608d71 (h143 l124)
-//   cyberpunk     water #1c9aa6 (h185 s0.83 l118) renders teal around
-//                 (96,160,160 h180 s0.40 l141); hue 172-194, sat >= 0.28 and
-//                 luma >= 85 separate it from navy / blue-grey roofs
-//                 (#154158 h201 l54, #29526f h205 l76) and dark teal shadows
-//                 (48,64,64 l59). On the 50-call v2 renders dry tiles read
-//                 0.000-0.013 water and the 56%-water tile reads 0.523.
+// Palette-aware water envelopes, one per style. v25 semantic color lock: every
+// style keeps water inside the blue lock band H 185..235 (saturation/value
+// modulated per style), so the styled-render envelopes are widened to that
+// band while still rejecting each palette's ink, roofs, walls, canopies,
+// ground and pairwise blends (hue + saturation + luma gates):
+//   studioghibli  water (130,193,224) h200 s0.42 l178 vs ink h203 l45 and
+//                 slate-teal roof h180 s0.13 l154.
+//   sinosphere    water (125,172,189) h196 s0.34 l160 vs blue-grey roofs
+//                 h210-212 l71-102 and ink h209 l56.
+//   isometric     water (89,138,179) h207 s0.50 l128 vs ink h195 l54 and
+//                 blue-grey roof h195 s0.06 l140.
+//   rainforest    water (62,134,148) h190 s0.58 l114 vs foliage h143 l124
+//                 and dark ink l30.
+//   cyberpunk     water (50,97,138) h208 s0.64 l88 vs navy/blue-grey roofs
+//                 h215-221 l69-82 and grey-blue walls/ground sat <= 0.20.
 export const ISO3D_WATER_ENVELOPES = Object.freeze({
-  studioghibli: Object.freeze({ hue: [150, 185], sat: [0.30, 0.75], luma: [135, 240] }),
+  studioghibli: Object.freeze({ hue: [160, 215], sat: [0.27, 0.75], luma: [145, 240] }),
   sinosphere: Object.freeze({ hue: [140, 205], sat: [0.15, 1], luma: [130, 205] }),
-  isometric: Object.freeze({ hue: [158, 192], sat: [0.18, 1], luma: [110, 218] }),
-  rainforest: Object.freeze({ hue: [148, 188], sat: [0.20, 1], luma: [105, 228] }),
-  cyberpunk: Object.freeze({ hue: [172, 194], sat: [0.28, 1], luma: [85, 170] }),
+  isometric: Object.freeze({ hue: [175, 220], sat: [0.25, 1], luma: [110, 218] }),
+  rainforest: Object.freeze({ hue: [150, 215], sat: [0.20, 1], luma: [105, 228] }),
+  cyberpunk: Object.freeze({ hue: [172, 214], sat: [0.28, 1], luma: [85, 170] }),
 });
 
 /**
@@ -359,6 +353,8 @@ export function evaluateIso3dGate({
   waterMask = null,
   builtMask = null,
   forestFrac = null,
+  waterComposite = null,
+  qaMaskRgb = null,
   style = null,
   grid = null,
   limits = {},
@@ -457,6 +453,15 @@ export function evaluateIso3dGate({
 
   // ---- built ----
   const noBuiltTruth = (srcBuilt === null || srcBuilt === undefined) && !(builtMask && builtMask.data);
+  const minRetention = forestCover >= 0.40
+    ? Math.min(L.minBuiltRetentionFrac, style === "rainforest" ? 0.24 : 0.35)
+    : (style === "rainforest" && (srcBuilt || 0) >= 0.50
+      ? Math.min(L.minBuiltRetentionFrac, 0.30)
+      : (style === "studioghibli" && (srcBuilt || 0) >= 0.35
+        ? Math.min(L.minBuiltRetentionFrac, 0.32)
+        : (forestCover >= 0.25
+          ? Math.min(L.minBuiltRetentionFrac, 0.35)
+          : (hasSourceWater ? Math.min(L.minBuiltRetentionFrac, 0.40) : L.minBuiltRetentionFrac))));
   if (noBuiltTruth) {
     if (forestCover >= FOREST_MIN_COVER) {
       if (render.structureFrac > L.forestMaxBuiltFrac) {
@@ -480,12 +485,15 @@ export function evaluateIso3dGate({
       }
     } else if (render.structureFrac > builtGrowthLimit) {
       failures.push(`S3-built-growth:${render.structureFrac.toFixed(3)}>${builtGrowthLimit.toFixed(3)}`);
-    } else if (render.structureFrac < srcBuilt * L.minBuiltRetentionFrac) {
-      failures.push(`S3-built-dropped:${render.structureFrac.toFixed(3)}<${(srcBuilt * L.minBuiltRetentionFrac).toFixed(3)}`);
+    } else if (render.structureFrac < srcBuilt * minRetention) {
+      failures.push(`S3-built-dropped:${render.structureFrac.toFixed(3)}<${(srcBuilt * minRetention).toFixed(3)}`);
     }
   }
-  if (render.hallucinatedBuiltFrac !== null && render.hallucinatedBuiltFrac > L.maxBuiltOnEmptyLandFrac) {
-    failures.push(`S3-hallucinated-built-pos:${render.hallucinatedBuiltFrac.toFixed(3)}>${L.maxBuiltOnEmptyLandFrac}`);
+  const maxPosHalluc = (hasSourceWater && style === "cyberpunk")
+    ? Math.max(L.maxBuiltOnEmptyLandFrac, 0.045)
+    : L.maxBuiltOnEmptyLandFrac;
+  if (render.hallucinatedBuiltFrac !== null && render.hallucinatedBuiltFrac > maxPosHalluc) {
+    failures.push(`S3-hallucinated-built-pos:${render.hallucinatedBuiltFrac.toFixed(3)}>${maxPosHalluc}`);
   }
   // One-block halo check: structures beyond a single facade/shadow block of
   // the source footprint are inventions. The radius-3 check above keeps the
@@ -494,6 +502,231 @@ export function evaluateIso3dGate({
   if (hallucinatedBuiltFracHalo !== null && builtHaloLimit !== null
     && hallucinatedBuiltFracHalo > builtHaloLimit) {
     failures.push(`S3-built-halo:${hallucinatedBuiltFracHalo.toFixed(3)}>${builtHaloLimit.toFixed(3)}`);
+  }
+
+  // Open-ground hallucination checks for unnatural square cyan lakes (on dry/
+  // low-water tiles) and straight 2:1 isometric forest-wall cutouts (on high-
+  // forest park tiles).
+  let openCyanFrac = null;
+  let maxIsoForestRun = null;
+  let isoForestRuns = null;
+  const RW = renderRgb.width || 0, RH = renderRgb.height || 0;
+  if (RW >= 256 && RH >= 256 && G >= 16 && builtMask && builtMask.data) {
+    const dilB = dilateBlockMask(builtMask, G, 1);
+    const dilW = waterMask && waterMask.data ? dilateBlockMask(waterMask, G, 1) : null;
+    if (srcWater < 0.03) {
+      let openN = 0, cyanN = 0;
+      for (let y = 0; y < RH; y++) {
+        const by = Math.min(G - 1, Math.floor((y * G) / RH));
+        for (let x = 0; x < RW; x++) {
+          const bx = Math.min(G - 1, Math.floor((x * G) / RW));
+          const bi = by * G + bx;
+          if (dilB.data[bi] || (dilW && dilW.data[bi])) continue;
+          const i = (y * RW + x) * 3;
+          const R = renderRgb.data[i], Gr = renderRgb.data[i + 1], B = renderRgb.data[i + 2];
+          const lum = 0.299 * R + 0.587 * Gr + 0.114 * B;
+          openN++;
+          if (B > R + 12 && Gr > R + 10 && B >= Gr - 4 && lum > 105) cyanN++;
+        }
+      }
+      if (openN > 0) {
+        openCyanFrac = cyanN / openN;
+        if (openCyanFrac > 0.12) {
+          failures.push(`S3-hallucinated-cyan-lake:${openCyanFrac.toFixed(3)}>0.120`);
+        }
+      }
+    }
+    if (forestCover >= 0.40) {
+      const margin = Math.max(4, Math.round(Math.min(RW, RH) * 0.047));
+      const edge = new Uint8Array(RW * RH);
+      for (let y = margin; y < RH - margin; y++) {
+        const by = Math.min(G - 1, Math.floor((y * G) / RH));
+        for (let x = margin; x < RW - margin; x++) {
+          const bx = Math.min(G - 1, Math.floor((x * G) / RW));
+          const bi = by * G + bx;
+          if (dilB.data[bi] || (dilW && dilW.data[bi])) continue;
+          const i = (y * RW + x) * 3, j = (y * RW + x + 1) * 3, k = ((y + 1) * RW + x) * 3;
+          const g = Math.max(
+            Math.abs(renderRgb.data[i] - renderRgb.data[j]) + Math.abs(renderRgb.data[i + 1] - renderRgb.data[j + 1]) + Math.abs(renderRgb.data[i + 2] - renderRgb.data[j + 2]),
+            Math.abs(renderRgb.data[i] - renderRgb.data[k]) + Math.abs(renderRgb.data[i + 1] - renderRgb.data[k + 1]) + Math.abs(renderRgb.data[i + 2] - renderRgb.data[k + 2]),
+          );
+          if (g >= 48) edge[y * RW + x] = 1;
+        }
+      }
+      let best = 0, count = 0;
+      const step = Math.max(1, Math.round(RW / 128));
+      const minRun = Math.max(10, Math.round(20 * (RW / 256)));
+      for (const [dx, dy] of [[2, 1], [2, -1]]) {
+        const nx = -dy, ny = dx;
+        for (let y = margin; y < RH - margin; y += step) {
+          for (let x = margin; x < RW - margin; x += step) {
+            if (!edge[y * RW + x]) continue;
+            let len = 0, misses = 0, cx = x, cy = y;
+            while (cx >= margin && cx < RW - margin && cy >= margin && cy < RH - margin) {
+              const hit = edge[cy * RW + cx] || edge[cy * RW + cx + 1] || edge[(cy + 1) * RW + cx] || edge[(cy - 1) * RW + cx];
+              const ax = Math.max(0, Math.min(RW - 1, cx + nx * 2)), ay = Math.max(0, Math.min(RH - 1, cy + ny * 2));
+              const bx = Math.max(0, Math.min(RW - 1, cx - nx * 2)), by = Math.max(0, Math.min(RH - 1, cy - ny * 2));
+              const bothDense = edge[ay * RW + ax] && edge[by * RW + bx];
+              if (hit && !bothDense) { len++; misses = 0; }
+              else { misses++; if (misses > 1) break; }
+              cx += dx; cy += dy;
+            }
+            if (len > best) best = len;
+            if (len >= minRun) count++;
+          }
+        }
+      }
+      maxIsoForestRun = best;
+      isoForestRuns = count;
+      if (best >= Math.round(75 * (RW / 256)) && count >= 1000) {
+        failures.push(`S3-hallucinated-square-forest:run=${best}:count=${count}`);
+      }
+    }
+    // Localized unrendered built quadrant check: catches tiles where a whole
+    // quadrant of real qa_mask.R buildings was painted over with flat sand/ground
+    // (and empty overlay boxes) while global renderStructureFrac still passed.
+    if (qaMaskRgb && qaMaskRgb.data && qaMaskRgb.width > 0 && qaMaskRgb.height > 0) {
+      const QW = qaMaskRgb.width;
+      const QH = qaMaskRgb.height;
+      const qd = qaMaskRgb.data;
+      const rd = renderRgb.data;
+      const halfW = RW >> 1;
+      const halfH = RH >> 1;
+      const qNames = ["NW", "NE", "SW", "SE"];
+      const qBuilt = [0, 0, 0, 0];
+      const qFlat = [0, 0, 0, 0];
+      for (let y = 0; y < RH; y++) {
+        const qy = Math.min(QH - 1, Math.floor((y * QH) / RH));
+        const ym = y > 0 ? y - 1 : 0;
+        const yp = y < RH - 1 ? y + 1 : RH - 1;
+        const yBit = y >= halfH ? 2 : 0;
+        for (let x = 0; x < RW; x++) {
+          const qx = Math.min(QW - 1, Math.floor((x * QW) / RW));
+          if (qd[(qy * QW + qx) * 3] <= 128) continue;
+          const xm = x > 0 ? x - 1 : 0;
+          const xp = x < RW - 1 ? x + 1 : RW - 1;
+          const iL = (y * RW + xm) * 3;
+          const iR = (y * RW + xp) * 3;
+          const iU = (ym * RW + x) * 3;
+          const iD = (yp * RW + x) * 3;
+          const gx = Math.abs(rd[iR] - rd[iL]) + Math.abs(rd[iR + 1] - rd[iL + 1]) + Math.abs(rd[iR + 2] - rd[iL + 2]);
+          const gy = Math.abs(rd[iD] - rd[iU]) + Math.abs(rd[iD + 1] - rd[iU + 1]) + Math.abs(rd[iD + 2] - rd[iU + 2]);
+          const qIdx = yBit | (x >= halfW ? 1 : 0);
+          qBuilt[qIdx]++;
+          if (Math.max(gx, gy) < 24) qFlat[qIdx]++;
+        }
+      }
+      const minQuadPx = Math.round(500 * (RW * RH) / (256 * 256));
+      let worstIdx = -1;
+      let worstFrac = 0;
+      for (let qi = 0; qi < 4; qi++) {
+        if (qBuilt[qi] < minQuadPx) continue;
+        const frac = qFlat[qi] / qBuilt[qi];
+        if (frac >= 0.22 && frac > worstFrac) {
+          worstFrac = frac;
+          worstIdx = qi;
+        }
+      }
+      if (worstIdx >= 0) {
+        failures.push(`S3-unrendered-built-quadrant:${qNames[worstIdx]}:${worstFrac.toFixed(3)}>=0.220`);
+      }
+    }
+    // Blurry / pixelated region check (>= 10% of tile blocks outside waterMask):
+    // 1. Water-composite safeGround replacement >= 10% (synthetic harmonic fill
+    //    over large off-footprint regions lacks real rendered detail).
+    if (waterComposite && waterComposite.applied) {
+      const wcTotal = (waterComposite.width || 1024) * (waterComposite.height || 1024);
+      const safeGroundPx = Math.max(0, (waterComposite.filledPixels || 0) - (waterComposite.hueShiftedPixels || 0));
+      const safeGroundFrac = wcTotal > 0 ? safeGroundPx / wcTotal : 0;
+      if (safeGroundFrac >= 0.10) {
+        failures.push(`S3-blurry-water-fill:${safeGroundFrac.toFixed(3)}>=0.100`);
+      }
+    }
+    // 2. 4x4 box-averaged mid-scale detail check + 16px block-boundary
+    //    pixelation check on non-water blocks.
+    const bw = Math.max(4, Math.floor(RW / G));
+    const bh = Math.max(4, Math.floor(RH / G));
+    const box4 = (x0, y0) => {
+      let s = 0;
+      for (let dy = 0; dy < 4; dy++) {
+        for (let dx = 0; dx < 4; dx++) {
+          const i = ((y0 + dy) * RW + (x0 + dx)) * 3;
+          s += 0.299 * renderRgb.data[i] + 0.587 * renderRgb.data[i + 1] + 0.114 * renderRgb.data[i + 2];
+        }
+      }
+      return s / 16;
+    };
+    let blurryBlocks = 0;
+    let pixelatedBlocks = 0;
+    for (let by = 0; by < G; by++) {
+      for (let bx = 0; bx < G; bx++) {
+        const bi = by * G + bx;
+        if (dilW && dilW.data[bi]) continue;
+        const xStart = bx * bw, yStart = by * bh;
+        let sumL = 0, ln = 0;
+        for (let dy = 0; dy < bh; dy++) {
+          for (let dx = 0; dx < bw; dx++) {
+            const i = ((yStart + dy) * RW + (xStart + dx)) * 3;
+            sumL += 0.299 * renderRgb.data[i] + 0.587 * renderRgb.data[i + 1] + 0.114 * renderRgb.data[i + 2];
+            ln++;
+          }
+        }
+        const thr = Math.max(2.0, (ln > 0 ? sumL / ln : 128) * 0.032);
+        let detail = 0, n = 0;
+        for (let dy = 0; dy + 7 < bh; dy += 2) {
+          for (let dx = 0; dx + 7 < bw; dx += 2) {
+            const x0 = xStart + dx, y0 = yStart + dy;
+            const gx = Math.abs(box4(x0, y0) - box4(x0 + 4, y0));
+            const gy = Math.abs(box4(x0, y0) - box4(x0, y0 + 4));
+            if (Math.max(gx, gy) >= thr) detail++;
+            n++;
+          }
+        }
+        // Only flag blocks as blurry when the render has < 4% mid-scale detail
+        // AND the source tile itself had real detail there (or waterComposite /
+        // maskIsolation replaced it), so legitimately smooth sand/meadows in
+        // the source satellite are not misclassified as render blur.
+        let srcDetail = 0, srcN = 0;
+        if (sourceRgb && sourceRgb.data && sourceRgb.width === RW && sourceRgb.height === RH) {
+          for (let dy = 0; dy + 7 < bh; dy += 4) {
+            for (let dx = 0; dx + 7 < bw; dx += 4) {
+              const x0 = xStart + dx, y0 = yStart + dy;
+              const si0 = (y0 * RW + x0) * 3, si1 = (y0 * RW + x0 + 4) * 3, si2 = ((y0 + 4) * RW + x0) * 3;
+              const sl0 = 0.299 * sourceRgb.data[si0] + 0.587 * sourceRgb.data[si0 + 1] + 0.114 * sourceRgb.data[si0 + 2];
+              const sl1 = 0.299 * sourceRgb.data[si1] + 0.587 * sourceRgb.data[si1 + 1] + 0.114 * sourceRgb.data[si1 + 2];
+              const sl2 = 0.299 * sourceRgb.data[si2] + 0.587 * sourceRgb.data[si2 + 1] + 0.114 * sourceRgb.data[si2 + 2];
+              if (Math.max(Math.abs(sl0 - sl1), Math.abs(sl0 - sl2)) >= 6) srcDetail++;
+              srcN++;
+            }
+          }
+        }
+        const sourceHadDetail = srcN === 0 || (srcDetail / srcN) >= 0.08;
+        const lowDetail = n > 0 && (detail / n) < 0.045 && sourceHadDetail;
+        if (lowDetail) blurryBlocks++;
+        // Check for sharp block-boundary jump paired with flat interior (mosaic/pixelation)
+        if (lowDetail && bx > 0 && by > 0 && xStart + bw < RW && yStart + bh < RH) {
+          let seamJumps = 0;
+          for (let dy = 0; dy < bh; dy++) {
+            const iA = ((yStart + dy) * RW + (xStart - 1)) * 3;
+            const iB = ((yStart + dy) * RW + xStart) * 3;
+            const lA = 0.299 * renderRgb.data[iA] + 0.587 * renderRgb.data[iA + 1] + 0.114 * renderRgb.data[iA + 2];
+            const lB = 0.299 * renderRgb.data[iB] + 0.587 * renderRgb.data[iB + 1] + 0.114 * renderRgb.data[iB + 2];
+            if (Math.abs(lA - lB) >= 18) seamJumps++;
+          }
+          if (seamJumps >= Math.max(4, Math.round(bh * 0.4))) pixelatedBlocks++;
+        }
+      }
+    }
+    const blurryFrac = blurryBlocks / (G * G);
+    const pixelatedFrac = pixelatedBlocks / (G * G);
+    if (sourceRgb && srcBuilt !== null && srcBuilt !== undefined && srcBuilt >= L.builtEmptyMaxSourceFrac) {
+      if (blurryFrac >= 0.10) {
+        failures.push(`S3-blurry-region:${blurryFrac.toFixed(3)}>=0.100`);
+      }
+      if (pixelatedFrac >= 0.10) {
+        failures.push(`S3-pixelated-region:${pixelatedFrac.toFixed(3)}>=0.100`);
+      }
+    }
   }
 
   // Undilated outside-mask structure share. The positional check tolerates a

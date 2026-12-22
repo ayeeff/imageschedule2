@@ -1138,3 +1138,14 @@ export function evaluateIso3dStyleDivergence({
     failures: ok ? [] : ["FAIL_STYLE_COLLAPSE"],
   };
 }
+
+/**
+ * Format per-cell Stage-4 fanout QA failure codes for structured console logs
+ * so individual failure reasons (e.g. FAIL_EDGE_IOU, FAIL_HALLUCINATED_WATER)
+ * are always visible alongside the PASS/FAIL badge.
+ */
+export function formatIso3dFanoutQaFailures(qa, sep = ",") {
+  if (!qa || qa.ok) return "";
+  const list = Array.isArray(qa.failures) ? qa.failures.filter(Boolean) : [];
+  return list.length ? [...new Set(list)].join(sep) : "FAIL";
+}

@@ -63,6 +63,9 @@ export function compositeIso3dVectorOverlayRgb({
   waterRgb = ISO3D_VECTOR_OVERLAY_DEFAULTS.waterRgb,
   threshold = ISO3D_VECTOR_OVERLAY_DEFAULTS.channelThreshold,
   preserveBuildings = ISO3D_VECTOR_OVERLAY_DEFAULTS.preserveBuildings,
+  roadOnly = false,
+  intersectionOpacity = null,
+  intersectionRadius = 4,
 } = {}) {
   if (!renderRgb || !renderRgb.data) throw new Error("iso3d-vector-overlay: renderRgb required");
   if (!qaMask) throw new Error("iso3d-vector-overlay: qaMask required");
@@ -77,24 +80,40 @@ export function compositeIso3dVectorOverlayRgb({
     const my = mh === H ? y : Math.min(mh - 1, Math.floor((y * mh) / H));
     return mask && mask[my * mw + mx] >= threshold;
   };
-  let roadPixels = 0, waterPixels = 0, skippedBuilding = 0, changed = 0;
+  let roadPixels = 0, waterPixels = 0, skippedBuilding = 0, changed = 0, intersectionPixels = 0;
+  const crossA = intersectionOpacity == null ? null : Math.max(0, Math.min(1, Number(intersectionOpacity)));
+  const crossR = Math.max(1, Math.round(Number(intersectionRadius) || 4));
+  const isIntersection = (x, y) => {
+    if (!ch.road) return false;
+    let l = false, r = false, u = false, d = false;
+    for (let k = 1; k <= crossR; k++) {
+      if (!l && x - k >= 0 && at(ch.road, x - k, y)) l = true;
+      if (!r && x + k < W && at(ch.road, x + k, y)) r = true;
+      if (!u && y - k >= 0 && at(ch.road, x, y - k)) u = true;
+      if (!d && y + k < H && at(ch.road, x, y + k)) d = true;
+      if ((l || r) && (u || d)) break;
+    }
+    return l && r && u && d;
+  };
   for (let y = 0; y < H; y++) {
     for (let x = 0; x < W; x++) {
       const p = y * W + x;
       const i = p * 3;
       const inBuilding = at(ch.building, x, y);
       if (inBuilding) {
-        if ((ch.road && at(ch.road, x, y)) || (ch.waterBoundary && at(ch.waterBoundary, x, y))) skippedBuilding++;
+        if ((ch.road && at(ch.road, x, y)) || (!roadOnly && ch.waterBoundary && at(ch.waterBoundary, x, y))) skippedBuilding++;
         continue;
       }
       let line = null, kind = 0;
       if (ch.road && at(ch.road, x, y)) { line = roadRgb; kind = 1; }
-      else if (ch.waterBoundary && at(ch.waterBoundary, x, y)) { line = waterRgb; kind = 2; }
+      else if (!roadOnly && ch.waterBoundary && at(ch.waterBoundary, x, y)) { line = waterRgb; kind = 2; }
       if (!line) continue;
       if (kind === 1) roadPixels++; else waterPixels++;
-      const r = clampByte(src[i] * (1 - alpha) + line[0] * alpha);
-      const g = clampByte(src[i + 1] * (1 - alpha) + line[1] * alpha);
-      const b = clampByte(src[i + 2] * (1 - alpha) + line[2] * alpha);
+      let a = alpha;
+      if (kind === 1 && crossA != null && isIntersection(x, y)) { a = crossA; intersectionPixels++; }
+      const r = clampByte(src[i] * (1 - a) + line[0] * a);
+      const g = clampByte(src[i + 1] * (1 - a) + line[1] * a);
+      const b = clampByte(src[i + 2] * (1 - a) + line[2] * a);
       if (r !== src[i] || g !== src[i + 1] || b !== src[i + 2]) changed++;
       out[i] = r; out[i + 1] = g; out[i + 2] = b;
     }
@@ -102,9 +121,12 @@ export function compositeIso3dVectorOverlayRgb({
   const stats = {
     applied: changed > 0,
     opacity: alpha,
+    roadOnly: !!roadOnly,
     roadPixels,
     waterPixels,
     skippedBuilding,
+    intersectionPixels,
+    intersectionOpacity: crossA,
     changedPixels: changed,
     roadRgb: [...roadRgb],
     waterRgb: [...waterRgb],

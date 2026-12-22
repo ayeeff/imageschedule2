@@ -7,6 +7,9 @@
 // 16px zero + 16px feather perimeter guard replaces generated border pixels
 // with the zone base so no roof, wall or shoreline crosses a tile seam.
 import { ISO3D_WATER_LOCK_RGB } from "./iso3d_vector_composite.mjs";
+import { pixelIsStyleWater } from "./iso3d_gate.mjs";
+import { pixelIsForest } from "./post_render.mjs";
+import { synthesizeIso3dTexturePatches } from "./iso3d_texture_patch.mjs";
 
 export const ISO3D_MASK_ISOLATION_DEFAULTS = Object.freeze({
   borderMarginPx: 16,
@@ -19,6 +22,9 @@ export const ISO3D_MASK_ISOLATION_DEFAULTS = Object.freeze({
   openGroundMaxDelta: 180,
   waterMaxDelta: 180,
   borderBaseBlurMix: 0,
+  vegHallucClampMix: 0.78,
+  vegBuildingGuardPx: 8,
+  cyberpunkOpenNeonClampMix: 0.75,
   channelThreshold: 128,
   baseSampleStride: 4,
 });
@@ -30,14 +36,23 @@ function clampByte(v) {
 function maskChannels(qaMask) {
   if (!qaMask) return null;
   if (qaMask.channels && qaMask.channels.building) {
-    return { building: qaMask.channels.building, width: qaMask.width, height: qaMask.height };
+    return {
+      building: qaMask.channels.building,
+      road: qaMask.channels.roadStroke || qaMask.channels.roadCenterline || qaMask.channels.road || null,
+      width: qaMask.width,
+      height: qaMask.height,
+    };
   }
   if (!qaMask.data) return null;
   const mw = qaMask.width, mh = qaMask.height;
   const building = new Uint8Array(mw * mh);
+  const road = new Uint8Array(mw * mh);
   const channels = qaMask.channelsCount || 3;
-  for (let p = 0; p < mw * mh; p++) building[p] = qaMask.data[p * channels] || 0;
-  return { building, width: mw, height: mh };
+  for (let p = 0; p < mw * mh; p++) {
+    building[p] = qaMask.data[p * channels] || 0;
+    road[p] = channels >= 2 ? (qaMask.data[p * channels + 1] || 0) : 0;
+  }
+  return { building, road, width: mw, height: mh };
 }
 
 function separableBlurRgb(src, W, H, radius) {
@@ -75,6 +90,7 @@ export function applyIso3dMaskIsolationRgb({
   renderRgb,
   qaMaskRgb = null,
   waterMask = null,
+  greenMask = null,
   maskWidth = null,
   maskHeight = null,
   style = null,
@@ -93,6 +109,7 @@ export function applyIso3dMaskIsolationRgb({
   // Resolve source masks at render resolution.
   const ch = maskChannels(qaMaskRgb);
   const building = new Uint8Array(total);
+  const road = new Uint8Array(total);
   let buildingPixels = 0;
   if (ch) {
     const mw = ch.width || W, mh = ch.height || H;
@@ -100,7 +117,9 @@ export function applyIso3dMaskIsolationRgb({
       const my = mh === H ? y : Math.min(mh - 1, Math.floor((y * mh) / H));
       for (let x = 0; x < W; x++) {
         const mx = mw === W ? x : Math.min(mw - 1, Math.floor((x * mw) / W));
-        if (ch.building[my * mw + mx] >= O.channelThreshold) { building[y * W + x] = 1; buildingPixels++; }
+        const sp = my * mw + mx;
+        if (ch.building[sp] >= O.channelThreshold) { building[y * W + x] = 1; buildingPixels++; }
+        if (ch.road && ch.road[sp] >= O.channelThreshold) road[y * W + x] = 1;
       }
     }
   }
@@ -137,9 +156,87 @@ export function applyIso3dMaskIsolationRgb({
   const groundBase = gn > 0 ? [gr / gn, gg / gn, gb / gn] : [226, 223, 216];
   const waterBase = wn > 0 ? [wr / wn, wg / wn, wb / wn] : waterTone;
 
+  // Dilate building mask slightly for veg/open-ground anti-hallucination clamps
+  // so roof overhangs and tree-fringed facades inside the built cluster are
+  // never clamped back to green.
+  const bGuardR = Math.max(0, Math.round((O.vegBuildingGuardPx || 0) * scale));
+  const buildingGuard = new Uint8Array(building);
+  if (bGuardR > 0 && buildingPixels > 0) {
+    for (let y = 0; y < H; y++) {
+      for (let x = 0; x < W; x++) {
+        if (!building[y * W + x]) continue;
+        const y0 = Math.max(0, y - bGuardR), y1 = Math.min(H - 1, y + bGuardR);
+        const x0 = Math.max(0, x - bGuardR), x1 = Math.min(W - 1, x + bGuardR);
+        for (let yy = y0; yy <= y1; yy++) for (let xx = x0; xx <= x1; xx++) buildingGuard[yy * W + xx] = 1;
+      }
+    }
+  }
+
+  // Compute non-structure, non-water vegetation base colour inside greenMask so
+  // hallucinated buildings/roads inside VEG_MASK can be clamped back to foliage
+  // without ever shifting into the style's water envelope.
+  const veg = new Uint8Array(total);
+  let vegPixels = 0, vr = 0, vg = 0, vb = 0, vn = 0;
+  const isStrictVegSample = (r, g, b) => {
+    if (!pixelIsForest(r, g, b)) return false;
+    if (style && pixelIsStyleWater(style, r, g, b)) return false;
+    if (style === "cyberpunk" && (g < r + 10 || g < b + 8)) return false;
+    return true;
+  };
+  if (greenMask && maskWidth && maskHeight) {
+    for (let y = 0; y < H; y++) {
+      const my = Math.min(maskHeight - 1, Math.floor((y * maskHeight) / H));
+      for (let x = 0; x < W; x++) {
+        const mx = Math.min(maskWidth - 1, Math.floor((x * maskWidth) / W));
+        const p = y * W + x;
+        if (greenMask[my * maskWidth + mx] > 0 && !buildingGuard[p] && !water[p]) {
+          veg[p] = 1;
+          vegPixels++;
+          const i = p * 3;
+          if (isStrictVegSample(src[i], src[i + 1], src[i + 2])) {
+            vr += src[i]; vg += src[i + 1]; vb += src[i + 2]; vn++;
+          }
+        }
+      }
+    }
+  }
+  let vegBase = vn > 0 ? [vr / vn, vg / vn, vb / vn] : (style === "cyberpunk" ? [46, 128, 56] : [...groundBase]);
+  if (style === "cyberpunk" && (vegBase[1] < Math.max(vegBase[0], vegBase[2]) + 20 || vegBase[2] > vegBase[0] + 10)) {
+    vegBase = [46, 128, 56];
+  }
+  if (style && pixelIsStyleWater(style, Math.round(vegBase[0]), Math.round(vegBase[1]), Math.round(vegBase[2]))) {
+    vegBase = style === "cyberpunk" ? [46, 128, 56] : [88, 132, 74];
+  }
+
   const blurred = separableBlurRgb(src, W, H, blurRadius);
   const out = Uint8Array.from(src);
-  let openGroundLockedPixels = 0, waterLockedPixels = 0, changedPixels = 0, sumAbs = 0;
+  const hashFoliage = (ix, iy) => {
+    let h = Math.imul(ix, 374761393) ^ Math.imul(iy, 668265263);
+    h = Math.imul(h ^ (h >>> 13), 1274126177);
+    return ((h ^ (h >>> 16)) >>> 0) / 4294967295 - 0.5;
+  };
+  const foliageNoise = (x, y, step) => {
+    const fx = x / step, fy = y / step;
+    const x0 = Math.floor(fx), y0 = Math.floor(fy);
+    const tx = fx - x0, ty = fy - y0;
+    const sx = tx * tx * (3 - 2 * tx), sy = ty * ty * (3 - 2 * ty);
+    const n00 = hashFoliage(x0, y0), n10 = hashFoliage(x0 + 1, y0), n01 = hashFoliage(x0, y0 + 1), n11 = hashFoliage(x0 + 1, y0 + 1);
+    return (n00 * (1 - sx) + n10 * sx) * (1 - sy) + (n01 * (1 - sx) + n11 * sx) * sy;
+  };
+  const vegTargetMask = new Uint8Array(total);
+  const vegValidMask = new Uint8Array(total);
+  const cyberOpenMask = new Uint8Array(total);
+  const cyberOpenValid = new Uint8Array(total);
+  if (vegPixels > 0) {
+    for (let p = 0; p < total; p++) {
+      if (!veg[p]) continue;
+      const i = p * 3;
+      if (isStrictVegSample(src[i], src[i + 1], src[i + 2])) {
+        vegValidMask[p] = 1;
+      }
+    }
+  }
+  let openGroundLockedPixels = 0, waterLockedPixels = 0, vegHallucClampedPixels = 0, changedPixels = 0, sumAbs = 0;
   let borderHardPixels = 0, borderFeatherPixels = 0, interiorPixels = 0;
 
   for (let y = 0; y < H; y++) {
@@ -166,6 +263,38 @@ export function applyIso3dMaskIsolationRgb({
         lr = lockChannel(lr, blurred[i]);
         lg = lockChannel(lg, blurred[i + 1]);
         lb = lockChannel(lb, blurred[i + 2]);
+        if (veg[p] && style && O.vegHallucClampMix > 0 && (style === "cyberpunk" || !pixelIsStyleWater(style, lr, lg, lb) || (style === "isometric" && lb > lr + 12 && lg > lr + 10)) && !pixelIsForest(lr, lg, lb)) {
+          const dist = Math.hypot(lr - vegBase[0], lg - vegBase[1], lb - vegBase[2]);
+          const mx = Math.max(lr, lg, lb), mn = Math.min(lr, lg, lb);
+          const isIsoCyan = style === "isometric" && lb > lr + 12 && lg > lr + 10;
+          const nonGreen = Math.max(lr, lb) > lg + 6 || (0.299 * lr + 0.587 * lg + 0.114 * lb) > 195 || (style === "isometric" && (mx - mn) < 22 && dist >= 38) || isIsoCyan;
+          const isCyberDarkPark = style === "cyberpunk" && dist >= 16;
+          if ((dist >= 58 && nonGreen) || isCyberDarkPark || isIsoCyan) {
+            const vm = (isCyberDarkPark || isIsoCyan) ? 1.0 : Math.max(O.vegHallucClampMix, 0.92);
+            const canopyScale = style === "cyberpunk" ? 44 : 28;
+            const canopy = (foliageNoise(x, y, 5) * 0.65 + foliageNoise(x + 23, y + 41, 14) * 0.35) * canopyScale;
+            const tr = vegBase[0] + canopy * 0.65;
+            const tg = vegBase[1] + canopy * 1.15;
+            const tb = vegBase[2] + canopy * 0.55;
+            lr = lr + (tr - lr) * vm;
+            lg = lg + (tg - lg) * vm;
+            lb = lb + (tb - lb) * vm;
+            if (vm >= 0.95) vegTargetMask[p] = 1;
+            vegHallucClampedPixels++;
+          }
+        } else if (style === "cyberpunk" && !buildingGuard[p] && !road[p] && !water[p] && O.cyberpunkOpenNeonClampMix > 0) {
+          const lum = 0.299 * lr + 0.587 * lg + 0.114 * lb;
+          const groundLum = 0.299 * groundBase[0] + 0.587 * groundBase[1] + 0.114 * groundBase[2];
+          const mx = Math.max(lr, lg, lb), mn = Math.min(lr, lg, lb);
+          if (groundLum < 75 && ((lum > 85 && (mx - mn) > 22) || lum < groundLum - 22 || Math.hypot(lr - groundBase[0], lg - groundBase[1], lb - groundBase[2]) > 34)) {
+            lr = groundBase[0];
+            lg = groundBase[1];
+            lb = groundBase[2];
+            cyberOpenMask[p] = 1;
+          } else {
+            cyberOpenValid[p] = 1;
+          }
+        }
       }
 
       let nr = lr, ng = lg, nb = lb;
@@ -193,6 +322,49 @@ export function applyIso3dMaskIsolationRgb({
       out[i] = r; out[i + 1] = g; out[i + 2] = b;
     }
   }
+  if (vegHallucClampedPixels > 0 && W >= 64 && H >= 64) {
+    // Dilate vegTargetMask by 1px inside veg[p] to catch 1px anti-aliased halos
+    const dilTarget = new Uint8Array(vegTargetMask);
+    for (let y = 1; y + 1 < H; y++) {
+      for (let x = 1; x + 1 < W; x++) {
+        const p = y * W + x;
+        if (!veg[p] || vegTargetMask[p]) continue;
+        if (vegTargetMask[p - 1] || vegTargetMask[p + 1] || vegTargetMask[p - W] || vegTargetMask[p + W]) dilTarget[p] = 1;
+      }
+    }
+    synthesizeIso3dTexturePatches({
+      srcData: src,
+      outData: out,
+      width: W,
+      height: H,
+      targetMask: dilTarget,
+      validMask: vegValidMask,
+      baseRgbAt: () => vegBase,
+      isUnsafeColor: (r, g, b) => !!(style && pixelIsStyleWater(style, r, g, b)),
+      patchSize: 16,
+      detailGain: 1.0,
+      fallbackClumpAmp: 22,
+      fallbackMode: style === "cyberpunk" ? "tree_canopy" : "clumps",
+    });
+  }
+  if (style === "cyberpunk" && W >= 64 && H >= 64) {
+    let cyberHasTarget = false;
+    for (let p = 0; p < total; p++) if (cyberOpenMask[p]) { cyberHasTarget = true; break; }
+    if (cyberHasTarget) {
+      synthesizeIso3dTexturePatches({
+        srcData: src,
+        outData: out,
+        width: W,
+        height: H,
+        targetMask: cyberOpenMask,
+        validMask: cyberOpenValid,
+        baseRgbAt: () => groundBase,
+        patchSize: 16,
+        detailGain: 1.0,
+        fallbackClumpAmp: 12,
+      });
+    }
+  }
   const stats = {
     applied: changedPixels > 0,
     borderMarginPx: marginPx,
@@ -202,6 +374,8 @@ export function applyIso3dMaskIsolationRgb({
     interiorPixels,
     openGroundLockedPixels,
     waterLockedPixels,
+    vegPixels,
+    vegHallucClampedPixels,
     buildingPixels,
     waterPixels,
     blurRadius,

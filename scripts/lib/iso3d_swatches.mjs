@@ -58,7 +58,7 @@ const SWATCH_ACCENT = Object.freeze({
 // 12 dry land/fabric colours per style (ground, roads, roofs, vegetation).
 const LAND_PALETTE = Object.freeze({
   studioghibli: ["#f5f2e1", "#e8dcc0", "#d6b68b", "#cc6b47", "#b7c98f", "#8fae6b", "#739a94", "#6a7f86", "#405858", "#e9d5b0", "#a3b98a", "#1e313d"],
-  cyberpunk: ["#e1e6ec", "#c2c9d2", "#9aa3ae", "#75828f", "#3b4c5e", "#54687a", "#6f9c8a", "#4f7f8c", "#734a6a", "#ffaa2b", "#ff3385", "#1b2430"],
+  cyberpunk: ["#e6e8ea", "#c8ced4", "#8a949e", "#5b6772", "#34424d", "#d49b2a", "#2e6b62", "#3d9652", "#52b366", "#ffaa2b", "#ff3385", "#1b2430"],
   sinosphere: ["#f0e6cf", "#d9c7a3", "#b98d5a", "#43535c", "#54666f", "#7c6a55", "#4a775c", "#c9a227", "#8c99a3", "#3a4650", "#e2d3b4", "#2f3a44"],
   isometric: ["#f2e6c8", "#e0cf9f", "#d6b68b", "#cc8a5a", "#b9c7cf", "#829ba2", "#6f858c", "#7fae63", "#4f7a4a", "#c9b892", "#e8ddc0", "#2b3a3f"],
   rainforest: ["#f0dfc4", "#d9b98a", "#b9784a", "#cc6b47", "#8a6a4a", "#7fae63", "#4f8a55", "#e6d7c0", "#a58a68", "#3f7a4a", "#d94f4f", "#1e2a22"],
@@ -67,7 +67,7 @@ const LAND_PALETTE = Object.freeze({
 // 12 canopy / foliage colours per style.
 const FOREST_PALETTE = Object.freeze({
   studioghibli: ["#a7c47f", "#8fae6b", "#6f9a58", "#55804a", "#c9d98a", "#3f6b45", "#bfd38f", "#4c7a44", "#e2e9c4", "#cc6b47", "#6b4f3a", "#1e313d"],
-  cyberpunk: ["#6fa58d", "#5f927c", "#4f8f86", "#7fb59c", "#4a7f72", "#86b8a0", "#5a8a78", "#3f7368", "#9cc7b1", "#356b62", "#8d97a8", "#1b2430"],
+  cyberpunk: ["#3d9652", "#52b366", "#6bc97a", "#7ed98a", "#92e69c", "#4ca35e", "#84cf92", "#a3e0a8", "#2d7a42", "#d49b2a", "#5b6772", "#1b2430"],
   sinosphere: ["#4a775c", "#5d8f6a", "#7aad7a", "#3f6a52", "#8fbf8a", "#5a8a6e", "#9cc79a", "#3a5c48", "#b8d6b2", "#c9a227", "#2f3a44", "#26332c"],
   isometric: ["#4f7a4a", "#5f8f4e", "#7fae63", "#a7c47f", "#3d6b45", "#c9d98a", "#456b3f", "#8fbc74", "#2f5238", "#b9d193", "#6b5a3a", "#2b3a3f"],
   rainforest: ["#2f6b45", "#3f8552", "#4f9a5c", "#67a792", "#8fc27a", "#2a5c3c", "#5aa968", "#a5cf8b", "#3d7548", "#d94f4f", "#b84a4a", "#1e2a22"],
@@ -86,12 +86,64 @@ const WATER_PALETTE = Object.freeze({
 // 8 ground / vegetation / roof chips per style for sparse built tiles: mostly
 // open-ground and vegetation tones plus a few roof and trim chips.
 const SPARSE_PALETTE = Object.freeze({
-  studioghibli: ["#f5f2e1", "#e8dcc0", "#b7c98f", "#8fae6b", "#d6b68b", "#cc6b47", "#739a94", "#1e313d"],
-  cyberpunk: ["#c2c9d2", "#9aa3ae", "#75828f", "#6f9c8a", "#4f7f8c", "#54687a", "#ffaa2b", "#1b2430"],
+  studioghibli: ["#f5f2e1", "#e8dcc0", "#55804a", "#8fae6b", "#d6b68b", "#cc6b47", "#739a94", "#1e313d"],
+  cyberpunk: ["#e6e8ea", "#c8ced4", "#3d9652", "#52b366", "#5b6772", "#d49b2a", "#ffaa2b", "#1b2430"],
   sinosphere: ["#f0e6cf", "#d9c7a3", "#b98d5a", "#4a775c", "#5d8f6a", "#7c6a55", "#43535c", "#2f3a44"],
   isometric: ["#f2e6c8", "#e0cf9f", "#d6b68b", "#7fae63", "#4f7a4a", "#829ba2", "#cc8a5a", "#2b3a3f"],
   rainforest: ["#f0dfc4", "#d9b98a", "#b9784a", "#4f8a55", "#7fae63", "#3a6f45", "#d94f4f", "#1e2a22"],
 });
+
+// Semantic paint for the deterministic inked proxy. Every hex is taken from
+// the same style palette rendered on the swatch cards (land/forest/water plus
+// swatch background, ink and accent), so every style has its own exact palette.
+const PROXY_PAINT = Object.freeze({
+  studioghibli: Object.freeze({
+    ground: LAND_PALETTE.studioghibli[0], groundAlt: LAND_PALETTE.studioghibli[1],
+    vault: LAND_PALETTE.studioghibli[7], dome: LAND_PALETTE.studioghibli[9],
+    vermilion: LAND_PALETTE.studioghibli[3], slate: LAND_PALETTE.studioghibli[8],
+    wall: LAND_PALETTE.studioghibli[0], timber: LAND_PALETTE.studioghibli[2],
+    green: FOREST_PALETTE.studioghibli[1], glass: WATER_PALETTE.studioghibli[1],
+    water: ISO3D_WATER_HEX.studioghibli, ink: SWATCH_INK.studioghibli, accent: SWATCH_ACCENT.studioghibli,
+  }),
+  cyberpunk: Object.freeze({
+    ground: LAND_PALETTE.cyberpunk[0], groundAlt: LAND_PALETTE.cyberpunk[1],
+    vault: LAND_PALETTE.cyberpunk[3], dome: LAND_PALETTE.cyberpunk[0],
+    vermilion: LAND_PALETTE.cyberpunk[10], slate: LAND_PALETTE.cyberpunk[4],
+    wall: LAND_PALETTE.cyberpunk[0], timber: LAND_PALETTE.cyberpunk[1],
+    green: FOREST_PALETTE.cyberpunk[1], glass: WATER_PALETTE.cyberpunk[1],
+    water: ISO3D_WATER_HEX.cyberpunk, ink: SWATCH_INK.cyberpunk, accent: SWATCH_ACCENT.cyberpunk,
+  }),
+  sinosphere: Object.freeze({
+    ground: LAND_PALETTE.sinosphere[0], groundAlt: LAND_PALETTE.sinosphere[1],
+    vault: LAND_PALETTE.sinosphere[8], dome: LAND_PALETTE.sinosphere[10],
+    vermilion: SWATCH_ACCENT.sinosphere, slate: LAND_PALETTE.sinosphere[9],
+    wall: LAND_PALETTE.sinosphere[0], timber: LAND_PALETTE.sinosphere[2],
+    green: FOREST_PALETTE.sinosphere[1], glass: WATER_PALETTE.sinosphere[1],
+    water: ISO3D_WATER_HEX.sinosphere, ink: SWATCH_INK.sinosphere, accent: SWATCH_ACCENT.sinosphere,
+  }),
+  isometric: Object.freeze({
+    ground: LAND_PALETTE.isometric[0], groundAlt: LAND_PALETTE.isometric[1],
+    vault: LAND_PALETTE.isometric[5], dome: LAND_PALETTE.isometric[10],
+    vermilion: LAND_PALETTE.isometric[3], slate: LAND_PALETTE.isometric[6],
+    wall: LAND_PALETTE.isometric[0], timber: LAND_PALETTE.isometric[2],
+    green: FOREST_PALETTE.isometric[1], glass: WATER_PALETTE.isometric[1],
+    water: ISO3D_WATER_HEX.isometric, ink: SWATCH_INK.isometric, accent: SWATCH_ACCENT.isometric,
+  }),
+  rainforest: Object.freeze({
+    ground: LAND_PALETTE.rainforest[0], groundAlt: LAND_PALETTE.rainforest[1],
+    vault: LAND_PALETTE.rainforest[8], dome: LAND_PALETTE.rainforest[7],
+    vermilion: SWATCH_ACCENT.rainforest, slate: FOREST_PALETTE.rainforest[0],
+    wall: LAND_PALETTE.rainforest[0], timber: LAND_PALETTE.rainforest[2],
+    green: FOREST_PALETTE.rainforest[1], glass: WATER_PALETTE.rainforest[1],
+    water: ISO3D_WATER_HEX.rainforest, ink: SWATCH_INK.rainforest, accent: SWATCH_ACCENT.rainforest,
+  }),
+});
+
+/** Semantic style paint for the inked proxy (exact swatch palette hexes). */
+export function iso3dSwatchPaint(style) {
+  if (!ISO3D_STYLES.includes(style)) throw new Error("Unknown iso3d style: " + style);
+  return PROXY_PAINT[style];
+}
 
 const HEX_RE = /^#[0-9a-f]{6}$/i;
 
@@ -224,15 +276,17 @@ export function chooseIso3dSwatch({
   waterTruth = 0,
   waterFrac = 0,
   waterPixels = 0,
+  forestFrac = 0,
   densityClass = null,
   route = "STANDARD",
   builtFrac = 0,
 } = {}) {
   if (!ISO3D_STYLES.includes(style)) throw new Error("Unknown iso3d style: " + style);
   let kind = "land";
+  const parkDominatedLand = promptClass === "LAND" && Number(forestFrac) >= 0.40 && Number(waterFrac) < 0.03 && Number(waterTruth) < 0.03;
   if (promptClass === "FOREST") kind = "forest";
   else if (promptClass === "WATER_ONLY") kind = "water";
-  else if (promptClass === "WATER_STYLE" || Number(waterTruth) > 0 || Number(waterFrac) > 0 || Number(waterPixels) > 0) kind = "coast";
+  else if (!parkDominatedLand && (promptClass === "WATER_STYLE" || Number(waterTruth) > 0 || Number(waterFrac) > 0 || Number(waterPixels) > 0)) kind = "coast";
   const variant = (kind === "land" || kind === "coast") && (densityClass === "SPARSE" || route === "COASTAL_SPARSE" || Number(builtFrac) < 0.3) ? "sparse" : null;
   return { kind, variant, name: iso3dSwatchName(style, kind, variant) };
 }

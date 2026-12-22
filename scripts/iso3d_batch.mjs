@@ -69,8 +69,17 @@ import { classRefSuffix } from "./lib/style_class_refs.mjs";
 import { decomposeIso3dSourceRgb, classifyIso3dDensityClass, classifyIso3dTileRoute, ISO3D_DECOMPOSE_DEFAULTS, ISO3D_TILE_ROUTE_DEFAULTS } from "./lib/iso3d_decompose.mjs";
 import { renderIso3dGeometryBaseRgb, ISO3D_GEOMETRY_BASE_DEFAULTS } from "./lib/iso3d_geometry_base.mjs";
 import { renderIso3dSwatch, iso3dSwatchName, chooseIso3dSwatch, ISO3D_SWATCH_KINDS } from "./lib/iso3d_swatches.mjs";
+import { renderIso3dInkedProxy, iso3dInkedProxyName, ISO3D_INKED_PROXY_MANDATORY, ISO3D_INKED_PROXY_DEFAULTS, ISO3D_INKED_PROXY_CLASSES } from "./lib/iso3d_inked_proxy.mjs";
+import { analyzeIso3dBaseTileRgb, ISO3D_TILE_PROXY_DEFAULTS, detectIso3dCompositeTile, ISO3D_COMPOSITE_TILE_FAILURE_CODE } from "./lib/iso3d_tile_proxy.mjs";
+import { routeIso3dProxyMode, buildIso3dCanyonProxyRgb, lockIso3dDenseStructureRgb, ISO3D_DENSE_STREET_LOCK_DEFAULTS } from "./lib/iso3d_canyon_proxy.mjs";
+import { classifyIso3dTierFromAnalysis, evaluateIso3dPureTerrainGate, ISO3D_TIER_POST_DEFAULTS, ISO3D_TIER_NAMES, ISO3D_TIER_THRESHOLDS } from "./lib/iso3d_tiers.mjs";
+import { buildIso3dSuburbanProxyRgb, buildIso3dMidriseProxyRgb, buildIso3dWaterfrontProxyRgb, buildIso3dPureTerrainRgb, buildIso3dForestProxyRgb, buildIso3dBarrenProxyRgb, buildIso3dLogisticsProxyRgb, buildIso3dCampusProxyRgb, buildIso3dHistoricRowProxyRgb, buildIso3dArchipelagoProxyRgb, ISO3D_TIER_PROXY_DEFAULTS } from "./lib/iso3d_tier_proxy.mjs";
 import { compositeIso3dVectorOverlayRgb, composeIso3dContourOverlayRgb, lockIso3dWaterRgb, ISO3D_VECTOR_OVERLAY_DEFAULTS, ISO3D_WATER_LOCK_DEFAULTS, ISO3D_CONTOUR_OVERLAY_DEFAULTS } from "./lib/iso3d_vector_composite.mjs";
-import { evaluateIso3dFanoutQa, evaluateIso3dStyleDivergence, ISO3D_FANOUT_QA_LIMITS, ISO3D_UNRENDERED_LIMITS, ISO3D_ISOLATION_LIMITS, ISO3D_ALIGNMENT_LIMITS, ISO3D_HALLUCINATION_LIMITS } from "./lib/iso3d_fanout_qa.mjs";
+import { buildIso3dContourCompositeRgb } from "./lib/iso3d_contour_composite.mjs";
+import { buildIso3dSemanticMap } from "./lib/iso3d_semantic_map.mjs";
+import { createCfAiConcurrencyController, parseCfAiConcurrencyArgs, parseRetryAfterMs, runWithCfAiConcurrency } from "./lib/cf_ai_concurrency.mjs";
+import { evaluateIso3dFanoutQa, evaluateIso3dStyleDivergence, formatIso3dFanoutQaFailures, ISO3D_FANOUT_QA_LIMITS, ISO3D_UNRENDERED_LIMITS, ISO3D_ISOLATION_LIMITS, ISO3D_ALIGNMENT_LIMITS, ISO3D_HALLUCINATION_LIMITS } from "./lib/iso3d_fanout_qa.mjs";
+import { evaluateIso3dProxyQa, ISO3D_PROXY_QA_FAILURE_CODES } from "./lib/iso3d_proxy_qa.mjs";
 import { applyIso3dMaskIsolationRgb, ISO3D_MASK_ISOLATION_DEFAULTS } from "./lib/iso3d_mask_isolation.mjs";
 import { applyIso3dComponentCompositeRgb, ISO3D_COMPONENT_COMPOSITE_DEFAULTS } from "./lib/iso3d_component_composite.mjs";
 import { coastalRefName, resolveCoastalRefRect, classifyIso3dBiomeTier, biomeRefName, ISO3D_BIOME_TIERS, ISO3D_BIOME_TIER_DEFAULTS } from "./lib/iso3d_sparse_refs.mjs";
@@ -142,6 +151,8 @@ const arg = (n, d) => {
 const MODEL = arg("model", process.env.ISO3D_MODEL || DEFAULT_MODEL);
 if (!MODEL) { console.error("bad --model"); process.exit(2); }
 const DRY_RUN = argv.includes("--dry-run");
+const RAW_INPUT = argv.includes("--raw-input"); // experiment: Stage-2 input_image_0 = raw satellite tile
+const CONTOUR_INPUT = argv.includes("--contour-input"); // experiment: Stage-2 input_image_0 = raw satellite + proxy/geometry contours
 const TILES = (arg("tiles", "") || "").split(",").map((s) => s.trim()).filter(Boolean);
 const OUT = path.resolve(arg("out", "scratch/iso3d-e2e"));
 const STYLES_ARG = (arg("styles", "all") || "all").toLowerCase();
@@ -151,6 +162,14 @@ const STYLES = STYLES_ARG === "all"
 const INPUT_SIZE = parseInt(arg("input-size", "1024"), 10);
 const OUT_SIZE = parseInt(arg("out-size", "1024"), 10);
 const MAX_CALLS = parseInt(arg("max-calls", "25"), 10);
+let concurrencyCfg;
+try {
+  concurrencyCfg = parseCfAiConcurrencyArgs(argv);
+} catch (e) {
+  console.error(e.message);
+  process.exit(2);
+}
+const cfConcurrency = createCfAiConcurrencyController(concurrencyCfg);
 const GUIDANCE = parseFloat(arg("guidance", "1.0"));
 if (!Number.isFinite(GUIDANCE)) { console.error("bad --guidance: " + arg("guidance", "")); process.exit(2); }
 const WATER_COMPOSITE = argv.includes("--water-composite");
@@ -226,18 +245,20 @@ if (TWO_STAGE) console.warn("iso3d-batch: --two-stage/--base-renders are depreca
 // v15 two-stage fan-out (--two-stage-pass): Stage 1 geometry-only FLUX pass on
 // structure_map.png with no reference (input_image_1 omitted), then Stage 2
 // restyles that geometry-pass render against the style/biome reference.
-const TWO_STAGE_PASS = !argv.includes("--no-two-stage-pass");
-if (TWO_STAGE_PASS) console.log("iso3d-batch: v20 deterministic geometry base + palette-only Stage-2 conditioning enabled by default (disable geometry base with --no-two-stage-pass): Stage 1 deterministic geometry base (local, no paid call; structure_map.png individual footprints) -> Stage 2 palette swatch card restyle (input_image_0 = geometry-base render, input_image_1 = palette swatch card, no scene ref), 1 paid call per cell");
+const TWO_STAGE_PASS = true; // v22: deterministic inked proxy Stage-2 conditioning is mandatory for all 5 iso3d styles; --no-two-stage-pass is ignored
+if (argv.includes("--no-two-stage-pass")) console.log("iso3d-batch: --no-two-stage-pass ignored: deterministic inked proxy Stage-2 conditioning is mandatory for all 5 iso3d styles");
+console.log("iso3d-batch: v22 deterministic inked proxy + palette-only Stage-2 conditioning is MANDATORY for all 5 iso3d styles: Stage 1 deterministic geometry base (local, no paid call) -> Stage 2 input_image_0 = deterministic inked proxy, input_image_1 = palette swatch card, no scene ref, 1 paid call per cell");
 if (argv.includes("--help") || argv.includes("-h")) {
   console.log("usage: node scripts/iso3d_batch.mjs --tiles <z<z>/<x>_<y>.png[::CLASS],...> --out <dir> [--styles all|a,b] [--input-size 1024] [--out-size 1024] [--guidance 1.0] [--seed 42] [--water-composite] [--light-normalize] [--overlay-opacity 0.55] [--no-vector-overlay] [--deterministic-sparse [--deterministic-max-built 0.08]] [--dry-run] [--max-calls 25]");
   console.log("       4-stage decoupled fan-out pipeline:");
   console.log("       Stage 1 (lib/iso3d_decompose.mjs): every tile is decomposed into structure_map.png (soft low-contrast flat ground + thin road centerlines + footprint outlines + pale water/boundary, no dark fills), qa_mask.png (R=building fill, G=road centerline, B=water boundary; QA/composite only, never sent to FLUX) and density.json (SPARSE vs DENSE). Written under <out>/decompose/z<z>/<x>_<y>/. A tile router classifies low-built, high-water and sparse open-land tiles as COASTAL_SPARSE and dense urban tiles as STANDARD.");
-  console.log("       Stage 2: per-style FLUX fan-out: one FLUX.2 Klein 4B call per style, input_image_0 = deterministic geometry-base render (or structure_map.png with --no-two-stage-pass), input_image_1 = deterministic flat palette/linework swatch card (lib/iso3d_swatches.mjs: land/coast/forest/water, sparse variant on sparse land/coast), short style-native fan-out prompt. No full-scene style/biome/coastal reference is sent to FLUX; the style master reference is only used by Stage 4 style QA. Every style logs its own inferenceId.");
+  console.log("       Stage 2: per-style FLUX fan-out: one FLUX.2 Klein 4B call per style, input_image_0 = deterministic inked proxy (lib/iso3d_inked_proxy.mjs, MANDATORY for all 5 iso3d styles, rendered locally from Stage-1 footprint boxes; --no-two-stage-pass ignored), input_image_1 = deterministic flat palette/linework swatch card (lib/iso3d_swatches.mjs: land/coast/forest/water, sparse variant on sparse land/coast), short style-native fan-out prompt. No full-scene style/biome/coastal reference is sent to FLUX; the style master reference is only used by Stage 4 style QA. Every style logs its own inferenceId.");
   console.log("       Stage 3 (lib/iso3d_vector_composite.mjs): water mask lock (the source water interior is re-applied with clean edge feathering in the style water tone, keeping generated ripple/foam texture; --no-water-lock disables) followed by selective post-diffusion vector overlay of only crisp road centerline and water boundary strokes from qa_mask.png at --overlay-opacity (default 0.55); roofs, facades and foliage are left untouched.");
   console.log("       Stage 4 (lib/iso3d_fanout_qa.mjs): per-cell QA - geometry edge/contour overlap vs qa_mask.png, style LAB histogram/mean distance vs the style *_ref.jpg, seam LAB mean/std of overlay strokes vs surrounding render, FAIL_UNRENDERED when LAND/WATER local contrast or LAB chroma drops below style-specific floors derived from the master style reference, v17 box-scale/border isolation diagnostics, v18 edge/corner IoU per region + zero road/asphalt crossings inside enclosed building polygons - plus pairwise inter-style LAB histogram divergence (too-close columns flag FAIL_STYLE_COLLAPSE even when building IoU is 1.0). A STANDARD tile that fails FAIL_UNRENDERED is re-run once with the COASTAL_SPARSE reference when the call cap allows.");
   console.log("       v19: Stage 1 removes courtyard/lot parcels entirely from structure_map.png and qa_mask R, resolves footprint bbox overlaps, and writes only a diagnostic parcel_mask.png (never sent to FLUX); the structure-first geometry pass is on by default; sparse/coastal/suburban prompts use locked style tokens with no hero-complex layout terms; Stage 3 per-component masked compositing runs before water lock/vector overlay; Stage 4 checks edge/corner IoU, footprint merges, hallucinated roads/water and hero buildings; every render writes <out>/overlays/<style>/z<z>/<x>_<y>.png (source contours at 30% opacity).");
   console.log("       v20: Stage 1 builds a deterministic geometry base (lib/iso3d_geometry_base.mjs: source water fill, road lanes, individual footprint roofs/walls/outlines, aligned to qa_mask.png) with zero paid calls; Stage 2 is palette-only (no scene/biome/coastal refs), so each cell is 1 paid call; Stage 4 style QA still compares against the style master reference.");
   console.log("       Legacy flags --two-stage, --base-renders, --geometry-proxy, --infill-houses, --infill-trees, --pre-grain are accepted as deprecated no-ops; --photo-grade/--detail-refine still post-grade the render, --water-composite and --light-normalize still apply post-passes.");
+  console.log("       experiment: --raw-input feeds the raw satellite tile as input_image_0 (no deterministic proxy, no pre-FLUX proxy QA) while keeping Stage 1 masks, Stage 3 post-passes and all QA/gates.");
   console.log("       node scripts/iso3d_batch.mjs --retry-from <report.json> --out <dir> [--seed 43] [--dry-run]");
   console.log("       every produced render also writes a reference pair <out>/pairs/<style>/z<z>/<x>_<y>.png (ORIGINAL SAT | AI RENDER); --light-normalize adds <out>/pairs-light/.");
   process.exit(0);
@@ -345,50 +366,253 @@ async function refRgbForEntry(entry) {
   return rgb;
 }
 
+const inkedProxyCache = new Map();
+async function inkedProxyFor(stage1, style, tile) {
+  const key = (tile ? tile.srcPath : "") + "|" + style;
+  if (inkedProxyCache.has(key)) return inkedProxyCache.get(key);
+  // v22: deterministic inked proxy is MANDATORY for every iso3d style.
+  // Rendered locally from Stage-1 footprint boxes (no paid call): ink-outlined
+  // class-coded silhouettes become Stage-2 input_image_0; the palette swatch
+  // card stays input_image_1 and no scene reference is sent to FLUX.
+  const width = stage1.width;
+  const height = stage1.height;
+  const out = await renderIso3dInkedProxy({
+    width,
+    height,
+    style,
+    footprintBoxes: stage1.footprintBoxes || [],
+    channels: stage1.channels || null,
+    waterMask: stage1.masks ? stage1.masks.waterMask : null,
+    activeMask: stage1.activeMask || null,
+    options: { ...ISO3D_INKED_PROXY_DEFAULTS, mandatory: ISO3D_INKED_PROXY_MANDATORY },
+  });
+  if (!out || !out.buf || !out.stats || out.stats.mandatory !== true) throw new Error("iso3d inked proxy render failed for " + style);
+  const jpegBuf = await sharp(out.buf).jpeg({ quality: 95, chromaSubsampling: "4:4:4" }).toBuffer();
+  const name = iso3dInkedProxyName(style);
+  const dir = path.join(OUT, "decompose", "z" + tile.z, `${tile.x}_${tile.y}`);
+  const outPath = path.join(dir, name);
+  if (!DRY_RUN) {
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(outPath, out.buf);
+  }
+  const entry = { buf: out.buf, jpegBuf, name, path: outPath, kind: "inked_proxy", source: "iso3d_inked_proxy", stats: out.stats, mandatory: true };
+  inkedProxyCache.set(key, entry);
+  return entry;
+}
+
+// v27 contour-input experiment: raw satellite base + contour-only layer
+// (proxy ink strokes + Stage-1 qa_mask geometry) composited with a MULTIPLY
+// blend. Only line work is lifted from the proxy: the flat tier plates are
+// tone maps whose fills would muddy the palette and break the VEG/WATER hue
+// lock. The canvas is the Stage-1 canvas (1024x1024), so the base satellite,
+// the proxy ink strokes and the qa_mask geometry all share one mapping.
+const contourCompositeCache = new Map();
+async function contourCompositeFor(si, stage1, geometryPass, tile) {
+  const tileKey = (tile && tile.srcPath) || si.srcPath || "-";
+  const key = tileKey + "|" + (geometryPass ? geometryPass.name : "-") + "|" + (geometryPass && geometryPass.stats && geometryPass.stats.style ? geometryPass.stats.style : "-");
+  if (contourCompositeCache.has(key)) return contourCompositeCache.get(key);
+  const W = stage1.width, H = stage1.height;
+  const baseRgb = await decodedRgb3Resized(si.srcBuf, W, H);
+  let proxyRgb = null;
+  if (geometryPass && geometryPass.buf) {
+    const { data, info } = await sharp(geometryPass.buf)
+      .removeAlpha()
+      .resize(W, H, { fit: "fill", kernel: sharp.kernel.lanczos3 })
+      .toColourspace("srgb")
+      .raw()
+      .toBuffer({ resolveWithObject: true });
+    proxyRgb = { data, width: info.width, height: info.height };
+  }
+  const composite = buildIso3dContourCompositeRgb({
+    baseRgb: { data: baseRgb.data, width: baseRgb.width, height: baseRgb.height },
+    proxyRgb,
+    qaMask: stage1.qaMaskRgb ? { data: stage1.qaMaskRgb.data, width: stage1.qaMaskRgb.width, height: stage1.qaMaskRgb.height } : null,
+    vegMask: stage1.masks ? stage1.masks.greenMask : null,
+    limits: { builtOpacity: 0, inkOpacity: 0 },
+  });
+  const jpegBuf = await sharp(composite.data, { raw: { width: W, height: H, channels: 3 } }).jpeg({ quality: 95, chromaSubsampling: "4:4:4" }).toBuffer();
+  const dir = path.join(OUT, "contour-input", "z" + tile.z);
+  const pngPath = path.join(dir, `${tile.x}_${tile.y}.png`);
+  if (!DRY_RUN) {
+    fs.mkdirSync(dir, { recursive: true });
+    await sharp(composite.data, { raw: { width: W, height: H, channels: 3 } }).png().toFile(pngPath);
+  }
+  const entry = { buf: jpegBuf, stats: composite.stats, path: pngPath, width: W, height: H };
+  contourCompositeCache.set(key, entry);
+  return entry;
+}
+
+// v23 dense high-rise route: the sparse inked sticker proxy is replaced by a
+// neutral canyon/massing proxy when the base tile is a dense city core, so
+// tower heights, street canyons and figure-ground contrast survive Stage 2.
+const denseProxyRouteCache = new Map();
+async function denseProxyRouteFor(si, tile) {
+  if (denseProxyRouteCache.has(tile.srcPath)) return denseProxyRouteCache.get(tile.srcPath);
+  // Aspect-preserving analysis canvas (long side = INPUT_SIZE) so dual /
+  // non-square source tiles keep their exact aspect and (x, y) origin.
+  const meta = await sharp(si.srcBuf).metadata();
+  const srcW = meta.width || INPUT_SIZE, srcH = meta.height || INPUT_SIZE;
+  const scale = INPUT_SIZE / Math.max(srcW, srcH);
+  const AW = Math.max(64, Math.round(srcW * scale));
+  const AH = Math.max(64, Math.round(srcH * scale));
+  const decoded = await decodedRgb3Sized(si.srcBuf, AW, AH);
+  const raw = decoded.data;
+  const analysis = analyzeIso3dBaseTileRgb(raw, AW, AH, ISO3D_TILE_PROXY_DEFAULTS);
+  const route = routeIso3dProxyMode(analysis);
+  const tier = classifyIso3dTierFromAnalysis(analysis);
+  const entry = { raw, width: decoded.width, height: decoded.height, sourceWidth: srcW, sourceHeight: srcH, analysis, route, tier };
+  denseProxyRouteCache.set(tile.srcPath, entry);
+  return entry;
+}
+
+const canyonProxyCache = new Map();
+async function canyonProxyFor(si, tile, style = null) {
+  const key = tile.srcPath + "|" + (style || "neutral");
+  if (canyonProxyCache.has(key)) return canyonProxyCache.get(key);
+  const routeEntry = await denseProxyRouteFor(si, tile);
+  if (!routeEntry || routeEntry.route.proxyMode !== "canyon_massing") return null;
+  const W = routeEntry.width, H = routeEntry.height;
+  const outputDownscale = Math.max(1, W / Math.max(1, routeEntry.sourceWidth || W));
+  const built = buildIso3dCanyonProxyRgb({ raw: routeEntry.raw, width: W, height: H, analysis: routeEntry.analysis, style, options: { outputDownscale } });
+  const pngBuf = await sharp(built.data, { raw: { width: W, height: H, channels: 3 } }).png().toBuffer();
+  const jpegBuf = await sharp(built.data, { raw: { width: W, height: H, channels: 3 } }).jpeg({ quality: 95, chromaSubsampling: "4:4:4" }).toBuffer();
+  const name = "iso3d_canyon_proxy.png";
+  const dir = path.join(OUT, "decompose", "z" + tile.z, `${tile.x}_${tile.y}`);
+  const outPath = path.join(dir, name);
+  if (!DRY_RUN) {
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(outPath, pngBuf);
+  }
+  const stats = {
+    ...built.stats,
+    ...routeEntry.route,
+    style: style || built.stats.semanticColorStyle || null,
+    semanticColorStyle: built.stats.semanticColorStyle || style || null,
+    footprintBoxes: routeEntry.analysis.stats.boxes,
+    buildingsDrawn: built.stats.buildingsDrawn != null ? built.stats.buildingsDrawn : routeEntry.analysis.stats.boxes,
+    classCounts: { vault: 0, dome: 0, vermilion: 0, slate: 0, tower: routeEntry.route.towers },
+    outlinePx: built.stats.footprintOutlinePx || 0,
+    denseUrban: true,
+    towerCount: routeEntry.route.towers,
+  };
+  const entry = { buf: pngBuf, jpegBuf, name, path: outPath, kind: "canyon_proxy", source: "iso3d_canyon_proxy", stats, mandatory: true, masks: { ...built.masks, width: W, height: H }, route: routeEntry.route };
+  canyonProxyCache.set(key, entry);
+  return entry;
+}
+
+// v24 intermediate tier proxies (suburban low-rise, mid-rise street grid,
+// mixed waterfront/canal): neutral deterministic geometry plates reused for
+// every style; palettes live on the swatch card input_image_1.
+const tierProxyCache = new Map();
+const TIER_PROXY_MODES = {
+  suburban_lowrise_proxy: { build: buildIso3dSuburbanProxyRgb, kind: "suburban_proxy", file: "iso3d_suburban_proxy.png" },
+  midrise_grid_proxy: { build: buildIso3dMidriseProxyRgb, kind: "midrise_proxy", file: "iso3d_midrise_proxy.png" },
+  waterfront_canal_proxy: { build: buildIso3dWaterfrontProxyRgb, kind: "waterfront_proxy", file: "iso3d_waterfront_proxy.png" },
+  logistics_industrial_proxy: { build: buildIso3dLogisticsProxyRgb, kind: "logistics_proxy", file: "iso3d_logistics_proxy.png" },
+  campus_institutional_proxy: { build: buildIso3dCampusProxyRgb, kind: "campus_proxy", file: "iso3d_campus_proxy.png" },
+  historic_row_proxy: { build: buildIso3dHistoricRowProxyRgb, kind: "historic_row_proxy", file: "iso3d_historic_row_proxy.png" },
+  archipelago_proxy: { build: buildIso3dArchipelagoProxyRgb, kind: "archipelago_proxy", file: "iso3d_archipelago_proxy.png" },
+};
+async function tierProxyFor(si, tile, style = null) {
+  const routeEntry = await denseProxyRouteFor(si, tile);
+  const tierInfo = routeEntry && routeEntry.tier ? routeEntry.tier : null;
+  if (!tierInfo) return null;
+  const mode = tierInfo.proxyMode;
+  const def = TIER_PROXY_MODES[mode];
+  if (!def) return null;
+  const key = tile.srcPath + "|" + mode + "|" + (style || "neutral");
+  if (tierProxyCache.has(key)) return tierProxyCache.get(key);
+  const W = routeEntry.width, H = routeEntry.height;
+  const outputDownscale = Math.max(1, W / Math.max(1, routeEntry.sourceWidth || W));
+  const built = def.build({ raw: routeEntry.raw, width: W, height: H, analysis: routeEntry.analysis, style, options: { ...ISO3D_TILE_PROXY_DEFAULTS, outputDownscale } });
+  const pngBuf = await sharp(built.data, { raw: { width: W, height: H, channels: 3 } }).png().toBuffer();
+  const jpegBuf = await sharp(built.data, { raw: { width: W, height: H, channels: 3 } }).jpeg({ quality: 95, chromaSubsampling: "4:4:4" }).toBuffer();
+  const kind = def.kind;
+  const name = def.file;
+  const dir = path.join(OUT, "decompose", "z" + tile.z, `${tile.x}_${tile.y}`);
+  const outPath = path.join(dir, name);
+  if (!DRY_RUN) {
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(outPath, pngBuf);
+  }
+  const stats = {
+    ...built.stats,
+    ...tierInfo,
+    style: style || built.stats.semanticColorStyle || null,
+    semanticColorStyle: built.stats.semanticColorStyle || style || null,
+    width: W,
+    height: H,
+  };
+  const entry = { buf: pngBuf, jpegBuf, name, path: outPath, kind, source: "iso3d_tier_proxy", stats, mandatory: true, masks: { ...built.masks, width: W, height: H }, route: tierInfo };
+  tierProxyCache.set(key, entry);
+  return entry;
+}
+
 async function callFlux({ prompt, inputBuf, inputName, refBuf = null, refName = null, guidance = 1.0, seed = 42 }) {
   let lastErr = "";
   for (let attempt = 1; attempt <= 6; attempt++) {
-    const form = new FormData();
-    form.append("prompt", prompt);
-    form.append("input_image_0", new Blob([inputBuf], { type: "image/jpeg" }), inputName);
-    if (refBuf && refName) {
-      const refMime = /\.png$/i.test(refName) ? "image/png" : "image/jpeg";
-      form.append("input_image_1", new Blob([refBuf], { type: refMime }), refName);
-    }
-    form.append("width", String(OUT_SIZE));
-    form.append("height", String(OUT_SIZE));
-    form.append("guidance", String(guidance));
-    form.append("steps", "4");
-    form.append("seed", String(seed));
-    let res;
+    const slot = await cfConcurrency.acquire();
+    const callStart = Date.now();
     try {
-      res = await fetch(
-        `https://api.cloudflare.com/client/v4/accounts/${ACCOUNT_ID}/ai/run/${MODEL}`,
-        { method: "POST", headers: { Authorization: `Bearer ${API_TOKEN}` }, body: form }
-      );
-    } catch (e) {
-      lastErr = "fetch " + e.message;
-      await new Promise((r) => setTimeout(r, 2500 * attempt));
-      continue;
-    }
-    if (res.ok) {
-      const ct = res.headers.get("content-type") || "";
-      if (ct.includes("application/json")) {
-        const j = await res.json();
-        if (!j?.result?.image) throw new Error("No image in CF AI JSON");
-        const inferenceId = res.headers.get("cf-ray") || j?.result?.id || randomUUID();
-        return { buf: Buffer.from(j.result.image, "base64"), inferenceId, status: res.status };
+      const form = new FormData();
+      form.append("prompt", prompt);
+      form.append("input_image_0", new Blob([inputBuf], { type: "image/jpeg" }), inputName);
+      if (refBuf && refName) {
+        const refMime = /\.png$/i.test(refName) ? "image/png" : "image/jpeg";
+        form.append("input_image_1", new Blob([refBuf], { type: refMime }), refName);
       }
-      return { buf: Buffer.from(await res.arrayBuffer()), inferenceId: res.headers.get("cf-ray") || randomUUID(), status: res.status };
+      form.append("width", String(OUT_SIZE));
+      form.append("height", String(OUT_SIZE));
+      form.append("guidance", String(guidance));
+      form.append("steps", "4");
+      form.append("seed", String(seed));
+      let res;
+      try {
+        res = await fetch(
+          `https://api.cloudflare.com/client/v4/accounts/${ACCOUNT_ID}/ai/run/${MODEL}`,
+          { method: "POST", headers: { Authorization: `Bearer ${API_TOKEN}` }, body: form }
+        );
+      } catch (e) {
+        lastErr = "fetch " + e.message;
+        cfConcurrency.recordRateLimit({ retryAfterMs: 2500 * attempt });
+        await new Promise((r) => setTimeout(r, 2500 * attempt));
+        continue;
+      }
+      const latencyMs = Date.now() - callStart;
+      if (res.ok) {
+        const ct = res.headers.get("content-type") || "";
+        let out;
+        if (ct.includes("application/json")) {
+          const j = await res.json();
+          if (!j?.result?.image) {
+            cfConcurrency.recordFailure();
+            throw new Error("No image in CF AI JSON");
+          }
+          const inferenceId = res.headers.get("cf-ray") || j?.result?.id || randomUUID();
+          out = { buf: Buffer.from(j.result.image, "base64"), inferenceId, status: res.status };
+        } else {
+          out = { buf: Buffer.from(await res.arrayBuffer()), inferenceId: res.headers.get("cf-ray") || randomUUID(), status: res.status };
+        }
+        cfConcurrency.recordSuccess(latencyMs);
+        return out;
+      }
+      const text = await res.text();
+      lastErr = `HTTP ${res.status}: ${text.slice(0, 200)}`;
+      const retryable = res.status === 429 || res.status === 408 || res.status >= 500 || text.includes("3040") || text.includes("3046");
+      if (retryable) {
+        const retryAfterMs = parseRetryAfterMs(res.headers.get("retry-after"));
+        cfConcurrency.recordRateLimit({ retryAfterMs: retryAfterMs || 2500 * attempt });
+        if (attempt < 6) {
+          await new Promise((r) => setTimeout(r, retryAfterMs || 2500 * attempt));
+          continue;
+        }
+      } else {
+        cfConcurrency.recordFailure();
+      }
+      throw new Error(lastErr);
+    } finally {
+      slot.release();
     }
-    const text = await res.text();
-    lastErr = `HTTP ${res.status}: ${text.slice(0, 200)}`;
-    const retryable = res.status === 429 || res.status === 408 || res.status >= 500 || text.includes("3040") || text.includes("3046");
-    if (retryable && attempt < 6) {
-      await new Promise((r) => setTimeout(r, 2500 * attempt));
-      continue;
-    }
-    throw new Error(lastErr);
   }
   throw new Error(lastErr || "exhausted retries");
 }
@@ -428,15 +652,8 @@ if (RETRY_FROM) {
   for (const style of STYLES) tasks.push({ tile, style });
 }
 const paidTaskList = tasks;
-const CALLS_PER_TASK = 1; // v20: deterministic geometry base replaced the paid Stage-1 FLUX call
-if (!DRY_RUN && !REUSE_BASE && !DETERMINISTIC_SPARSE && paidTaskList.length * CALLS_PER_TASK > MAX_CALLS) {
-  console.error(`refusing ${paidTaskList.length * CALLS_PER_TASK} paid calls (cap ${MAX_CALLS}); raise --max-calls to proceed`);
-  process.exit(2);
-}
-if (!DRY_RUN && !REUSE_BASE && !DETERMINISTIC_SPARSE && (!ACCOUNT_ID || !API_TOKEN)) {
-  console.error("missing Cloudflare credentials (workers_ai in .env)");
-  process.exit(2);
-}
+const CALLS_PER_TASK = 1;
+const sourceCache = new Map(); // v20: deterministic geometry base replaced the paid Stage-1 FLUX call
 
 fs.mkdirSync(OUT, { recursive: true });
 const REPORT = path.join(OUT, "report.json");
@@ -452,12 +669,12 @@ let report = {
   fanout: {
     enabled: true,
     stage1: { structureMap: true, geometryBase: { deterministic: true, module: "lib/iso3d_geometry_base.mjs", borderClearFrac: 0.035 }, qaMask: true, densityClass: true, densityThreshold: ISO3D_DECOMPOSE_DEFAULTS.sparseMaxBuilt, tileRoute: true, routeThresholds: ISO3D_TILE_ROUTE_DEFAULTS, perimeterGuardPx: { margin: ISO3D_DECOMPOSE_DEFAULTS.borderMarginPx, feather: ISO3D_DECOMPOSE_DEFAULTS.borderFeatherPx, refSize: ISO3D_DECOMPOSE_DEFAULTS.borderMarginRef }, scaleCap: { extrusionK: ISO3D_DECOMPOSE_DEFAULTS.scaleCapExtrusionK, minExtrusionPx: ISO3D_DECOMPOSE_DEFAULTS.scaleCapMinExtrusionPx, maxExtrusionPx: ISO3D_DECOMPOSE_DEFAULTS.scaleCapMaxExtrusionPx }, footprintParcelSplit: { parcelMinSidePx: ISO3D_DECOMPOSE_DEFAULTS.parcelMinSidePx, parcelMaxFill: ISO3D_DECOMPOSE_DEFAULTS.parcelMaxFill, parcelRefSize: ISO3D_DECOMPOSE_DEFAULTS.parcelRefSize, primaryGeometryParcels: 0, overlapResolved: true, overlapMinRetain: ISO3D_DECOMPOSE_DEFAULTS.footprintOverlapMinRetain } },
-    stage2: { perStyleFlux: true, input0: TWO_STAGE_PASS ? "deterministic_geometry_base.png" : "structure_map.png", input1: "palette_swatch_card", sceneRefsSent: false, styleConditioning: "palette_only_swatch_card", paletteSwatches: { source: "iso3d_swatches", kinds: ISO3D_SWATCH_KINDS, sparseVariant: "sparse", sparseRule: "land/coast when densityClass=SPARSE or route=COASTAL_SPARSE or builtFrac<0.3" }, styleQaRefs: Object.fromEntries(STYLES.map((s) => [s, THEMES[s].styleRef])), layoutLock: ISO3D_FANOUT_LAYOUT_LOCK_DIRECTIVE, styleRefLayoutInfluence: "palette_texture_linework_only" },
-    stage3: { maskIsolation: MASK_ISOLATION, maskIsolationDefaults: ISO3D_MASK_ISOLATION_DEFAULTS, componentComposite: COMPONENT_COMPOSITE, componentCompositeDefaults: ISO3D_COMPONENT_COMPOSITE_DEFAULTS, contourOverlay: { enabled: true, opacity: CONTOUR_OVERLAY_OPACITY }, vectorOverlay: VECTOR_OVERLAY, opacity: OVERLAY_OPACITY, waterLock: WATER_LOCK, waterLockOpacity: ISO3D_WATER_LOCK_DEFAULTS.opacity, waterLockFeatherPx: ISO3D_WATER_LOCK_DEFAULTS.featherPx, road: "qa_mask.G", waterBoundary: "qa_mask.B" },
+    stage2: { perStyleFlux: true, input0: "deterministic_inked_proxy.png", input0Dense: "deterministic_canyon_proxy.png", input0Mandatory: true, inkedProxy: { mandatory: true, module: "lib/iso3d_inked_proxy.mjs", classes: ISO3D_INKED_PROXY_CLASSES, defaults: ISO3D_INKED_PROXY_DEFAULTS }, proxyRouter: { module: "lib/iso3d_canyon_proxy.mjs", sparse: "inked_proxy", denseHighRise: "canyon_massing", denseLowRise: "canyon_massing", neutralDensePalette: true, twelveTier: { module: "lib/iso3d_tiers.mjs", tiers: ISO3D_TIER_NAMES, thresholds: ISO3D_TIER_THRESHOLDS } }, input1: "palette_swatch_card", sceneRefsSent: false, styleConditioning: "inked_proxy_plus_palette_swatch_card", paletteSwatches: { source: "iso3d_swatches", kinds: ISO3D_SWATCH_KINDS, sparseVariant: "sparse", sparseRule: "land/coast when densityClass=SPARSE or route=COASTAL_SPARSE or builtFrac<0.3" }, styleQaRefs: Object.fromEntries(STYLES.map((s) => [s, THEMES[s].styleRef])), layoutLock: ISO3D_FANOUT_LAYOUT_LOCK_DIRECTIVE, styleRefLayoutInfluence: "palette_texture_linework_only" },
+    stage3: { maskIsolation: MASK_ISOLATION, maskIsolationDefaults: ISO3D_MASK_ISOLATION_DEFAULTS, componentComposite: COMPONENT_COMPOSITE, componentCompositeDefaults: ISO3D_COMPONENT_COMPOSITE_DEFAULTS, contourOverlay: { enabled: true, opacity: CONTOUR_OVERLAY_OPACITY }, vectorOverlay: VECTOR_OVERLAY, opacity: OVERLAY_OPACITY, denseStructureLock: { module: "lib/iso3d_canyon_proxy.mjs", enabled: true, streetOpacity: ISO3D_DENSE_STREET_LOCK_DEFAULTS.streetOpacity, shorelineOpacity: ISO3D_DENSE_STREET_LOCK_DEFAULTS.shorelineOpacity }, waterLock: WATER_LOCK, waterLockOpacity: ISO3D_WATER_LOCK_DEFAULTS.opacity, waterLockFeatherPx: ISO3D_WATER_LOCK_DEFAULTS.featherPx, road: "qa_mask.G", waterBoundary: "qa_mask.B" },
     stage4: { geometry: true, styleRef: true, seam: true, unrendered: true, isolation: true, alignment: true, hallucination: true, unrenderedLimits: ISO3D_UNRENDERED_LIMITS, isolationLimits: ISO3D_ISOLATION_LIMITS, alignmentLimits: ISO3D_ALIGNMENT_LIMITS, hallucinationLimits: ISO3D_HALLUCINATION_LIMITS, styleDivergenceThreshold: ISO3D_FANOUT_QA_LIMITS.minStyleDivergence },
   },
   twoStage: TWO_STAGE ? { deprecated: true, ignored: true } : null,
-  twoStagePass: TWO_STAGE_PASS ? { enabled: true, default: true, stage1: "deterministic_geometry_base (local, no paid call)", stage2: "palette_swatch_card restyle over geometry base", callsPerCell: 1, paletteOnly: true, sceneRefsSent: false } : null,
+  twoStagePass: { enabled: true, mandatory: true, default: true, stage1: "deterministic_geometry_base + deterministic_inked_proxy (local, no paid call)", stage2: "palette_swatch_card restyle over deterministic inked proxy", inkedProxy: { mandatory: true, module: "lib/iso3d_inked_proxy.mjs", flagsIgnored: ["--no-two-stage-pass"] }, callsPerCell: 1, paletteOnly: true, sceneRefsSent: false },
   retryFrom: RETRY_FROM ? path.resolve(RETRY_FROM) : null,
   photo: {
     plate: PHOTO_PLATE ? { deprecated: true, ignoredInput: true } : { enabled: false },
@@ -472,13 +689,43 @@ if (fs.existsSync(REPORT)) {
     report = { ...report, ...prev, results: prev.results || [] };
   } catch {}
 }
+let reportDirty = false;
+let reportWriting = false;
 const saveReport = () => {
-  report.updatedAt = new Date().toISOString();
-  fs.writeFileSync(REPORT, JSON.stringify(report, null, 1));
+  reportDirty = true;
+  if (reportWriting) return;
+  reportWriting = true;
+  try {
+    while (reportDirty) {
+      reportDirty = false;
+      report.updatedAt = new Date().toISOString();
+      fs.writeFileSync(REPORT, JSON.stringify(report, null, 1));
+    }
+  } finally {
+    reportWriting = false;
+  }
 };
 
+// v27 composite-tile pre-flight: a source file that stitches a raw
+// satellite panel and a rendered proxy panel into one raster is not a map
+// tile. It must never reach analysis, a proxy, or a paid FLUX call.
+async function compositeTileCheck(srcBuf) {
+  const meta = await sharp(srcBuf).metadata();
+  const W = meta.width || 0;
+  const H = meta.height || 0;
+  if (!W || !H) return null;
+  const aspect = W / H;
+  if (aspect < 1.5 && aspect > 1 / 1.5) return null;
+  const scale = Math.min(1, 1024 / Math.max(W, H));
+  const AW = Math.max(64, Math.round(W * scale));
+  const AH = Math.max(64, Math.round(H * scale));
+  const raw = await sharp(srcBuf)
+    .resize(AW, AH, { fit: "fill", kernel: sharp.kernel.lanczos3 })
+    .removeAlpha().toColourspace("srgb").raw().toBuffer();
+  return detectIso3dCompositeTile({ data: raw, width: AW, height: AH });
+}
+
 // Source measurements are cached per tile, independent of style.
-const sourceCache = new Map();
 async function sourceInfo(t) {
   if (sourceCache.has(t.srcPath)) return sourceCache.get(t.srcPath);
   const srcBuf = fs.readFileSync(t.srcPath);
@@ -507,7 +754,8 @@ async function sourceInfo(t) {
     .resize(INPUT_SIZE, INPUT_SIZE, { fit: "fill", kernel: sharp.kernel.lanczos3 })
     .jpeg({ quality: 95, chromaSubsampling: "4:4:4" })
     .toBuffer();
-  const info = { srcBuf, rgb, a, masks: { ...masks, waterMask }, cls, routedClass, waterTruth, waterVerified, infillEligible, treeInfillEligible, sparseBuilt, sparseAnchor, inputJpeg };
+  const composite = await compositeTileCheck(srcBuf);
+  const info = { srcBuf, rgb, a, masks: { ...masks, waterMask }, cls, routedClass, waterTruth, waterVerified, infillEligible, treeInfillEligible, sparseBuilt, sparseAnchor, inputJpeg, composite };
   sourceCache.set(t.srcPath, info);
   return info;
 }
@@ -517,11 +765,30 @@ async function sourceInfo(t) {
 function detEligibleFor(si) {
   return DETERMINISTIC_SPARSE && isDeterministicEligible({ cls: si.cls, builtFrac: si.a.structureFrac, maxBuilt: DET_MAX_BUILT });
 }
-if (!DRY_RUN && !REUSE_BASE && DETERMINISTIC_SPARSE) {
+const DETERMINISTIC_TIERS = new Set(["PURE_WATER_OPEN_TERRAIN", "FOREST_CANOPY", "BARREN_OPEN_TERRAIN"]);
+function isDeterministicTier(tierName) {
+  return !!tierName && DETERMINISTIC_TIERS.has(tierName);
+}
+function resolveTierName(si, routeEntry) {
+  const raw = routeEntry && routeEntry.tier ? routeEntry.tier.tier : null;
+  if (!raw) return null;
+  const built = routeEntry.analysis && routeEntry.analysis.stats && Number.isFinite(routeEntry.analysis.stats.builtFrac)
+    ? routeEntry.analysis.stats.builtFrac
+    : (si && si.a ? si.a.structureFrac : 1);
+  if (si && si.cls === "FOREST" && built < 0.05) return "FOREST_CANOPY";
+  return raw;
+}
+if (!DRY_RUN && !REUSE_BASE) {
   let paidTasks = 0;
   for (const task of paidTaskList) {
     const si = await sourceInfo(task.tile);
-    if (!detEligibleFor(si)) paidTasks += CALLS_PER_TASK;
+    const detFlag = (RAW_INPUT || CONTOUR_INPUT) ? false : detEligibleFor(si);
+    let pureBypass = detFlag;
+    if (!detFlag && !RAW_INPUT && !CONTOUR_INPUT) {
+      const re = await denseProxyRouteFor(si, task.tile);
+      pureBypass = isDeterministicTier(resolveTierName(si, re));
+    }
+    if (!pureBypass) paidTasks += CALLS_PER_TASK;
   }
   if (paidTasks > MAX_CALLS) {
     console.error(`refusing ${paidTasks} paid calls (cap ${MAX_CALLS}); raise --max-calls to proceed`);
@@ -721,6 +988,17 @@ async function decodedRgb3Resized(buf, size) {
     .toBuffer({ resolveWithObject: true });
   return { data, width: info.width, height: info.height };
 }
+// Aspect-preserving decode for proxy canvases: exact source aspect ratio,
+// long side = size, no letterbox or crop.
+async function decodedRgb3Sized(buf, width, height) {
+  const { data, info } = await sharp(buf)
+    .resize(width, height, { fit: "fill", kernel: sharp.kernel.lanczos3 })
+    .removeAlpha()
+    .toColourspace("srgb")
+    .raw()
+    .toBuffer({ resolveWithObject: true });
+  return { data, width: info.width, height: info.height };
+}
 // Stage 1 (4-stage fan-out): per-tile decomposition cache. Produces the
 // structure_map.png sent to FLUX (input_image_0), the qa_mask.png reserved for
 // Stage 3 overlay / Stage 4 QA, and the SPARSE/DENSE density class.
@@ -761,6 +1039,16 @@ async function fanoutStage1(si, tile) {
     scaleCap: dec.stats.scaleCap,
     options: { ...ISO3D_GEOMETRY_BASE_DEFAULTS, borderClearPx: Math.ceil(Math.min(dec.width, dec.height) * 0.035) },
   });
+  const semanticMap = buildIso3dSemanticMap({
+    width: dec.width,
+    height: dec.height,
+    qaMaskRgb: dec.qaMaskRgb,
+    waterMask: dec.channels.water,
+    greenMask: dec.channels.green,
+    roadMask: dec.channels.roadStroke,
+    maskWidth: dec.width,
+    maskHeight: dec.height,
+  });
   const geometryBasePngBuf = await sharp(geometryBase.data, rawAt).png().toBuffer();
   const geometryBaseJpegBuf = await sharp(geometryBase.data, rawAt).jpeg({ quality: 95, chromaSubsampling: "4:4:4" }).toBuffer();
   const parcelBytes = new Uint8Array(dec.width * dec.height);
@@ -782,6 +1070,7 @@ async function fanoutStage1(si, tile) {
   }
   const entry = {
     ...dec,
+    semanticMap,
     routeInfo,
     structurePngBuf,
     structureJpegBuf,
@@ -995,13 +1284,61 @@ async function proxyQaFor(outBuf, px, style, { attempts = 0 } = {}) {
 }
 
 let calls = 0;
-for (const task of tasks) {
+const reservePaidCall = () => {
+  if (calls >= MAX_CALLS) return false;
+  calls++;
+  return true;
+};
+const inflightTileCache = new Map();
+const dedupTile = (key, fn) => {
+  if (inflightTileCache.has(key)) return inflightTileCache.get(key);
+  const p = Promise.resolve().then(fn).catch((e) => {
+    inflightTileCache.delete(key);
+    throw e;
+  });
+  inflightTileCache.set(key, p);
+  return p;
+};
+const baseResultsCount = report.results.length;
+const resultsByIdx = new Array(tasks.length);
+const pushTaskResult = (taskIndex, rec) => {
+  resultsByIdx[taskIndex] = rec;
+  report.results.length = baseResultsCount;
+  for (let k = 0; k < resultsByIdx.length; k++) {
+    if (resultsByIdx[k]) report.results.push(resultsByIdx[k]);
+  }
+  saveReport();
+};
+
+await runWithCfAiConcurrency({
+  items: tasks,
+  controller: cfConcurrency,
+  worker: async (task, taskIndex) => {
   const { tile, style } = task;
-  const si = await sourceInfo(tile);
-  const detEligible = detEligibleFor(si);
+  const si = await dedupTile("src:" + tile.srcPath, () => sourceInfo(tile));
+  // v27 composite-tile gate: a source file that merges a raw satellite panel
+  // and a rendered proxy panel is rejected before any paid call. Analysis of
+  // such a file would paint one side from raw satellite pixels.
+  if (si.composite) {
+    const compMsg = "composite tile rejected: raw satellite and proxy panels are merged in one file (" + si.composite.axis + " seam at " + si.composite.seamFraction + ", score " + si.composite.seamScore + ", cover " + si.composite.seamCover + ")";
+    pushTaskResult(taskIndex, { tile: tile.label, z: tile.z, x: tile.x, y: tile.y, srcPath: tile.srcPath, style, ok: false, error: compMsg, failureCodes: [ISO3D_COMPOSITE_TILE_FAILURE_CODE], composite: si.composite, ms: 0 });
+    console.log("FAIL " + tile.label + " " + style + ": " + compMsg);
+    return;
+  }
+  const detFlagEligible = (RAW_INPUT || CONTOUR_INPUT) ? false : detEligibleFor(si);
+  // v24 six-tier routing from the same source analyzer the R2 proxy updater
+  // uses. PURE_WATER_OPEN_TERRAIN bypasses FLUX entirely; FOREST stays on the
+  // model path. --raw-input disables deterministic/pure bypass so every cell
+  // calls FLUX with the raw satellite tile as input_image_0.
+  const routeEntry0 = detFlagEligible ? null : await dedupTile("route:" + tile.srcPath, () => denseProxyRouteFor(si, tile));
+  const tierInfo = routeEntry0 && routeEntry0.tier ? routeEntry0.tier : null;
+  const rawTierName = (RAW_INPUT || CONTOUR_INPUT) ? (tierInfo ? tierInfo.tier : null) : resolveTierName(si, routeEntry0);
+  const pureTier = (RAW_INPUT || CONTOUR_INPUT) ? false : isDeterministicTier(rawTierName);
+  const tierName = rawTierName;
+  const detEligible = (RAW_INPUT || CONTOUR_INPUT) ? false : (detFlagEligible || pureTier);
   // Stage 1 runs for every non-deterministic tile; near-empty deterministic
-  // tiles keep the zero-call vector plate bypass.
-  const stage1 = detEligible ? null : await fanoutStage1(si, tile);
+  // and pure-terrain tiles keep the zero-call vector plate bypass.
+  const stage1 = detEligible ? null : await dedupTile("stage1:" + tile.srcPath, () => fanoutStage1(si, tile));
   const infill = { applied: false, fanout: true };
   const treeInfill = { applied: false, fanout: true };
   const preGrain = { applied: false, pixels: 0, fracGrained: 0, meanAbsDelta: 0, fanout: true };
@@ -1009,9 +1346,23 @@ for (const task of tasks) {
   const routeInfo = stage1 ? stage1.routeInfo : { route: "STANDARD", reasons: [], densityClass: null, builtFrac: null, forestFrac: null, waterFrac: null };
   const masterRef = await styleRefBuf(style);
   const masterRefRgb = await refRgbForEntry(masterRef);
-  const biome = detEligible
+  const biomeBase = detEligible
     ? { tier: "URBAN_DENSE", reason: "deterministic", builtFrac: null, waterFrac: null, thresholds: ISO3D_BIOME_TIER_DEFAULTS }
     : classifyIso3dBiomeTier({ builtFrac: si.a.structureFrac, waterFrac: si.waterTruth, promptClass: si.cls });
+  const denseRouteInfo = detEligible ? null : routeEntry0;
+  const canyonTile = tierName === "DENSE_HIGHRISE";
+  const tierStandardRoute = !!tierName && tierName !== "PURE_WATER_OPEN_TERRAIN" && tierName !== "SPARSE_COASTAL";
+  const effectiveRoute = (canyonTile || tierStandardRoute) ? "STANDARD" : routeInfo.route;
+  const effectiveBiome = detEligible
+    ? biomeBase
+    : tierName === "DENSE_HIGHRISE"
+      ? { ...biomeBase, tier: "URBAN_DENSE", reason: "dense-canyon" }
+      : (tierName === "URBAN_MIDRISE_GRID" || tierName === "MIXED_WATERFRONT_CANAL" || tierName === "LOGISTICS_INDUSTRIAL_PORT" || tierName === "WATER_DOMINANT_ARCHIPELAGO")
+        ? { ...biomeBase, tier: "URBAN_DENSE", reason: "tier-" + tierName }
+        : (tierName === "SUBURBAN_LOWRISE" || tierName === "INSTITUTIONAL_CAMPUS" || tierName === "HISTORIC_ROW_LOWRISE")
+          ? { ...biomeBase, tier: "SUBURBAN_MIXED", reason: "tier-" + tierName }
+          : biomeBase;
+  const biome = effectiveBiome;
   const planFor = (route, refEntry) => {
     const fanoutBuilt = detEligible
       ? { style, promptClass: si.cls, densityClass: null, route: "STANDARD", hasBuilt: false, hasWater: false, prompt: "", audit: { ok: true, failures: [] }, ok: true }
@@ -1024,7 +1375,8 @@ for (const task of tasks) {
           densityClass: stage1.density.densityClass,
           route,
           biomeTier: biome.tier,
-          geometrySource: TWO_STAGE_PASS ? "render" : "structure",
+          tilesetTier: tierName,
+          geometrySource: "render",
           strict: true,
         });
     return {
@@ -1042,12 +1394,12 @@ for (const task of tasks) {
       },
     };
   };
-  const swatchChoice = chooseIso3dSwatch({ style, promptClass: si.cls, waterTruth: si.waterTruth, waterFrac: si.a.waterFrac, waterPixels: stage1 ? stage1.stats.waterPixels : 0, densityClass: stage1 ? stage1.density.densityClass : null, route: routeInfo.route, builtFrac: si.a.structureFrac });
+  const swatchChoice = chooseIso3dSwatch({ style, promptClass: si.cls, waterTruth: si.waterTruth, waterFrac: si.a.waterFrac, waterPixels: stage1 ? stage1.stats.waterPixels : 0, forestFrac: si.a.forestFrac, densityClass: stage1 ? stage1.density.densityClass : null, route: effectiveRoute, builtFrac: si.a.structureFrac });
   const swatchKind = swatchChoice.kind;
   const swatchVariant = swatchChoice.variant;
   const paletteRef = detEligible ? null : await swatchRefFor(style, swatchKind, swatchVariant);
   let planRef = detEligible ? masterRef : paletteRef;
-  let plan = planFor(routeInfo.route, planRef);
+  let plan = planFor(effectiveRoute, planRef);
   const makeBaseRec = () => {
     const built = plan.built;
     const refChoice = plan.refChoice;
@@ -1068,10 +1420,16 @@ for (const task of tasks) {
       preGrain,
       photoPlate,
       deterministicEligible: DETERMINISTIC_SPARSE ? detEligible : null,
-      pipeline: "fanout-4stage",
+      pipeline: CONTOUR_INPUT ? "fanout-4stage-contour-input" : (RAW_INPUT ? "fanout-4stage-raw-input" : "fanout-4stage"),
+      rawInput: RAW_INPUT,
+      contourInput: CONTOUR_INPUT,
       styleDispatch: detEligible ? "deterministic" : "flux-fanout",
-      tileRoute: { ...routeInfo, selected: plan.route },
-      twoStagePass: TWO_STAGE_PASS ? { stage1: "deterministic_geometry_base", stage2: "palette_swatch_only_restyle", callsPerCell: 1, sceneRefsSent: false } : null,
+      tilesetTier: tierName,
+      sixTier: tierInfo ? { tier: tierInfo.tier, builtFrac: tierInfo.builtFrac, waterFrac: tierInfo.waterFrac, structureCount: tierInfo.structureCount, reasons: tierInfo.reasons, proxyMode: tierInfo.proxyMode, styleNeutral: tierInfo.styleNeutral, fluxBypass: tierInfo.fluxBypass, postComposite: tierInfo.postComposite, thresholds: tierInfo.thresholds } : null,
+      pureTerrainBypass: pureTier || null,
+      tileRoute: { ...routeInfo, selected: plan.route, proxyRoute: denseRouteInfo ? denseRouteInfo.route : null, tierRoute: tierInfo },
+      twoStagePass: RAW_INPUT ? { rawInput: true, input0: "raw_satellite_tile", input1: "palette_swatch_card", callsPerCell: 1, sceneRefsSent: false } : { mandatory: true, stage1: "deterministic_geometry_base", inkedProxy: "deterministic_inked_proxy", stage2: "palette_swatch_restyle_over_inked_proxy", callsPerCell: 1, sceneRefsSent: false },
+      inkedProxy: { mandatory: !RAW_INPUT, deterministic: true, module: "lib/iso3d_inked_proxy.mjs", style, classes: ISO3D_INKED_PROXY_CLASSES, input0: !RAW_INPUT, proxyRoute: denseRouteInfo ? denseRouteInfo.route : null, tierRoute: tierInfo, proxyMode: tierInfo ? tierInfo.proxyMode : null, tier: tierName, proxyModule: canyonTile ? "lib/iso3d_canyon_proxy.mjs" : (tierInfo && tierInfo.proxyMode !== "inked_proxy" && tierInfo.proxyMode !== "deterministic_pure" ? "lib/iso3d_tier_proxy.mjs" : "lib/iso3d_inked_proxy.mjs") },
       biomeTier: { tier: biome.tier, reason: biome.reason, builtFrac: biome.builtFrac, waterFrac: biome.waterFrac, thresholds: biome.thresholds },
       densityClass: stage1 ? stage1.density.densityClass : null,
       decomposition: stage1 ? stage1.artifacts : null,
@@ -1080,9 +1438,11 @@ for (const task of tasks) {
   };
   if (DRY_RUN) {
     const rc = plan.refChoice;
-    console.log(`[dry] ${tile.label} ${style} class=${si.cls}${tile.forcedClass ? "(forced)" : ""} route=${plan.route} tier=${biome.tier} ref=${rc.refName} refKind=${rc.refKind}${rc.refSwatchKind ? ":" + rc.refSwatchKind : ""} passes=${CALLS_PER_TASK} density=${stage1 ? stage1.density.densityClass : "-"} footprints=${stage1 ? stage1.stats.footprintCount : 0} individual=${stage1 ? stage1.stats.individualFootprintCount : 0} parcels=${stage1 ? stage1.stats.parcelCount : 0} roadCenter=${stage1 ? stage1.stats.roadCenterlinePixels : 0} waterBoundary=${stage1 ? stage1.stats.waterBoundaryPixels : 0} guard=${stage1 ? stage1.stats.perimeterGuard.marginPx + "+" + stage1.stats.perimeterGuard.featherPx : "-"} extrusionCap=${stage1 ? stage1.stats.scaleCap.maxExtrusionPx : "-"} scaleLock=${plan.built && plan.built.scaleLock ? 1 : 0} layoutLock=${stage1 ? 1 : 0} componentComposite=${COMPONENT_COMPOSITE ? 1 : 0} promptLen=${plan.prompt.length} det=${detEligible ? 1 : 0}`);
-    report.results.push({ ...makeBaseRec(), dryRun: true });
-    continue;
+    console.log(`[dry] ${tile.label} ${style} class=${si.cls}${tile.forcedClass ? "(forced)" : ""} route=${plan.route} tier=${tierName || "-"} biome=${biome.tier} ref=${rc.refName} refKind=${rc.refKind}${rc.refSwatchKind ? ":" + rc.refSwatchKind : ""} passes=${CALLS_PER_TASK} density=${stage1 ? stage1.density.densityClass : "-"} footprints=${stage1 ? stage1.stats.footprintCount : 0} individual=${stage1 ? stage1.stats.individualFootprintCount : 0} parcels=${stage1 ? stage1.stats.parcelCount : 0} roadCenter=${stage1 ? stage1.stats.roadCenterlinePixels : 0} waterBoundary=${stage1 ? stage1.stats.waterBoundaryPixels : 0} guard=${stage1 ? stage1.stats.perimeterGuard.marginPx + "+" + stage1.stats.perimeterGuard.featherPx : "-"} extrusionCap=${stage1 ? stage1.stats.scaleCap.maxExtrusionPx : "-"} scaleLock=${plan.built && plan.built.scaleLock ? 1 : 0} layoutLock=${stage1 ? 1 : 0} componentComposite=${COMPONENT_COMPOSITE ? 1 : 0} promptLen=${plan.prompt.length} det=${detEligible ? 1 : 0} inkedProxy=mandatory`);
+    resultsByIdx[taskIndex] = { ...makeBaseRec(), dryRun: true };
+    report.results.length = baseResultsCount;
+    for (let k = 0; k < resultsByIdx.length; k++) if (resultsByIdx[k]) report.results.push(resultsByIdx[k]);
+    return;
   }
   const t0 = Date.now();
   try {
@@ -1100,6 +1460,8 @@ for (const task of tasks) {
         photoGrade: { applied: false },
         detailRefine: { applied: false },
         vectorOverlay: null,
+        denseStructureLock: null,
+        waterfrontLock: null,
         maskIsolation: null,
         componentComposite: null,
         waterLock: null,
@@ -1110,6 +1472,36 @@ for (const task of tasks) {
       };
       if (detEligible) {
         // Near-empty tile: bypass diffusion and render the deterministic 2.5D plate.
+        if (pureTier) {
+          // PURE_WATER_OPEN_TERRAIN / FOREST_CANOPY / BARREN_OPEN_TERRAIN:
+          // zero-structure deterministic palette plate with a border-zeroing
+          // collar; FLUX is never called.
+          const pure = tierName === "FOREST_CANOPY"
+            ? buildIso3dForestProxyRgb({ raw: routeEntry0.raw, width: routeEntry0.width, height: routeEntry0.height, analysis: routeEntry0.analysis, style })
+            : tierName === "BARREN_OPEN_TERRAIN"
+              ? buildIso3dBarrenProxyRgb({ raw: routeEntry0.raw, width: routeEntry0.width, height: routeEntry0.height, analysis: routeEntry0.analysis, style })
+              : buildIso3dPureTerrainRgb({ raw: routeEntry0.raw, width: routeEntry0.width, height: routeEntry0.height, analysis: routeEntry0.analysis, style });
+          const pureQa = await evaluateIso3dProxyQa({
+            proxies: { [style]: { data: pure.data, width: pure.width, height: pure.height, stats: pure.stats || null, masks: pure.masks ? { ...pure.masks, width: pure.width, height: pure.height } : null } },
+            analysis: routeEntry0 ? routeEntry0.analysis : null,
+            route: tierInfo,
+            styles: [style],
+          });
+          console.log("proxy-qa: " + tile.label + " style=" + style + " ok=" + (pureQa.ok ? 1 : 0) + " failures=" + (pureQa.failures.length ? pureQa.failures.join(",") : "none") + " sourceBuildings=" + pureQa.sourceBuildingCount + " pure=1");
+          if (!pureQa.ok) {
+            const qaErr = new Error("proxy QA failed " + (pureQa.failures.join(",") || ISO3D_PROXY_QA_FAILURE_CODES.missingBoxes) + " for " + tile.label + " style=" + style);
+            qaErr.proxyQa = pureQa;
+            qaErr.failureCodes = pureQa.failures;
+            throw qaErr;
+          }
+          a.proxyQa = pureQa;
+          a.gateBuiltMask = { grid: GRID, data: new Uint8Array(GRID * GRID) };
+          a.gateSourceBuiltFrac = 0;
+          a.outBuf = await sharp(pure.data, { raw: { width: pure.width, height: pure.height, channels: 3 } }).png().toBuffer();
+          a.deterministic = pure.stats;
+          a.finalBuf = a.outBuf;
+          return a;
+        }
         const split = classifySourceBuiltBlocks({ rgb: si.rgb, builtMask: si.masks.builtMask, grid: GRID });
         a.gateBuiltMask = split.builtMask;
         a.gateSourceBuiltFrac = split.builtBlocks / (GRID * GRID);
@@ -1127,25 +1519,60 @@ for (const task of tasks) {
         a.finalBuf = a.outBuf;
         return a;
       }
-      // Stage 2: per-style FLUX fan-out. input_image_0 = structure_map.png,
-      // input_image_1 = the style master reference or its coastal crop.
-      // With --two-stage-pass: Stage 1 = geometry-only FLUX pass on
-      // structure_map.png (no reference), Stage 2 = style/biome ref restyle of
-      // that geometry-pass render (input_image_0 = geometry-pass.jpg).
-      let styleInputBuf = stage1.structureJpegBuf;
-      let styleInputName = tile.label.replace(/\//g, "-") + "-structure.jpg";
+      // Stage 2: per-style FLUX fan-out. input_image_0 = deterministic inked proxy (mandatory),
+      // input_image_1 = the per-style palette swatch card (no scene reference).
+      // Stage 1 is the local deterministic footprint geometry base + proxy
+      // rendered locally (no paid call); --no-two-stage-pass is ignored.
+      // v23 routing: sparse/low-rise tiles use the style-tinted inked proxy,
+      // dense high-rise tiles use the neutral canyon/massing proxy.
+      let styleInputBuf = RAW_INPUT ? si.inputJpeg : stage1.structureJpegBuf;
+      let styleInputName = tile.label.replace(/\//g, "-") + (RAW_INPUT ? "-raw-sat.jpg" : "-structure.jpg");
       let geometryPass = null;
-      if (TWO_STAGE_PASS) {
-        if (!geometryPassCache) {
-          geometryPassCache = { buf: stage1.geometryBaseJpegBuf, inferenceId: null, deterministic: true, prompt: null, audit: { ok: true, failures: [] }, path: stage1.artifacts.geometryBase, stats: stage1.geometryBaseStats };
-          console.log(`geometry-base: ${tile.label} style=${style} input=deterministic_base footprints=${stage1.geometryBaseStats.footprintBoxes} path=${stage1.artifacts.geometryBase}`);
+      if (!RAW_INPUT && !geometryPassCache) {
+        const proxy = tierName === "DENSE_HIGHRISE"
+          ? await canyonProxyFor(si, tile, style)
+          : (tierName === "URBAN_MIDRISE_GRID" || tierName === "MIXED_WATERFRONT_CANAL" || tierName === "SUBURBAN_LOWRISE" || tierName === "LOGISTICS_INDUSTRIAL_PORT" || tierName === "INSTITUTIONAL_CAMPUS" || tierName === "HISTORIC_ROW_LOWRISE" || tierName === "WATER_DOMINANT_ARCHIPELAGO")
+            ? await tierProxyFor(si, tile, style)
+            : await inkedProxyFor(stage1, style, tile);
+        // v25 pre-FLUX proxy QA gate: FAIL_SEMANTIC_COLOR_DRIFT /
+        // FAIL_MISSING_BOXES block any paid call before it is made.
+        const proxyQa = await evaluateIso3dProxyQa({
+          proxies: { [style]: { buf: proxy.buf || proxy.jpegBuf, stats: proxy.stats || null, masks: proxy.masks || null } },
+          analysis: routeEntry0 ? routeEntry0.analysis : null,
+          route: proxy.route || tierInfo || (routeEntry0 ? routeEntry0.route : null),
+          styles: [style],
+        });
+        console.log("proxy-qa: " + tile.label + " style=" + style + " ok=" + (proxyQa.ok ? 1 : 0) + " failures=" + (proxyQa.failures.length ? proxyQa.failures.join(",") : "none") + " sourceBuildings=" + proxyQa.sourceBuildingCount);
+        if (!proxyQa.ok) {
+          const qaErr = new Error("proxy QA failed " + (proxyQa.failures.join(",") || ISO3D_PROXY_QA_FAILURE_CODES.missingBoxes) + " for " + tile.label + " style=" + style);
+          qaErr.proxyQa = proxyQa;
+          qaErr.failureCodes = proxyQa.failures;
+          throw qaErr;
         }
-        geometryPass = geometryPassCache;
-        styleInputBuf = geometryPass.buf;
-        styleInputName = tile.label.replace(/\//g, "-") + "-geometry-base.jpg";
+        geometryPassCache = { buf: proxy.jpegBuf, inferenceId: null, deterministic: true, prompt: null, audit: { ok: true, failures: [] }, path: proxy.path, stats: proxy.stats, name: proxy.name, kind: proxy.kind, mandatory: true, masks: proxy.masks || null, route: proxy.route || (routeEntry0 ? routeEntry0.route : null), tier: tierInfo, proxyQa };
+        console.log((proxy.kind === "canyon_proxy" ? "canyon-proxy: " : proxy.kind === "inked_proxy" ? "inked-proxy: " : "tier-proxy: ") + tile.label + " style=" + style + " input=deterministic_" + proxy.kind + " buildings=" + proxy.stats.buildingsDrawn + "/" + proxy.stats.footprintBoxes + " mandatory=" + (proxy.stats.mandatory ? 1 : 0) + " tier=" + (tierName || "-") + " proxyMode=" + (geometryPassCache.route ? geometryPassCache.route.proxyMode : proxy.kind) + " path=" + proxy.path);
       }
+      geometryPass = geometryPassCache;
+      if (!RAW_INPUT) {
+        if (geometryPass.proxyQa) a.proxyQa = geometryPass.proxyQa;
+        const allowedProxyKinds = ["inked_proxy", "canyon_proxy", "suburban_proxy", "midrise_proxy", "waterfront_proxy", "logistics_proxy", "campus_proxy", "historic_row_proxy", "archipelago_proxy"];
+        if (!geometryPass || !allowedProxyKinds.includes(geometryPass.kind) || !geometryPass.mandatory) throw new Error("Stage-2 deterministic proxy is mandatory for " + tile.label + " style=" + style);
+        if (CONTOUR_INPUT) {
+          const cc = await dedupTile("cc:" + tile.srcPath + ":" + (geometryPass ? geometryPass.name : "-"), () => contourCompositeFor(si, stage1, geometryPass, tile));
+          styleInputBuf = cc.buf;
+          styleInputName = tile.label.replace(/\//g, "-") + "-raw-sat-contours.jpg";
+          a.contourComposite = { applied: cc.stats.applied, path: cc.path, ...cc.stats };
+          console.log("contour-composite: " + tile.label + " style=" + style + " contourFrac=" + cc.stats.contourFrac.toFixed(4) + " ink=" + cc.stats.inkPixels + " built=" + cc.stats.builtPixels + " road=" + cc.stats.roadPixels + " water=" + cc.stats.waterPixels + " path=" + cc.path);
+        } else {
+          styleInputBuf = geometryPass.buf;
+          styleInputName = tile.label.replace(/\//g, "-") + (geometryPass.kind === "canyon_proxy" ? "-canyon-proxy.jpg" : geometryPass.kind === "inked_proxy" ? "-inked-proxy.jpg" : "-" + geometryPass.kind.replace("_proxy", "") + "-proxy.jpg");
+        }
+      }
+      const canyonPass = !RAW_INPUT && geometryPass.kind === "canyon_proxy";
+      const neutralPass = !RAW_INPUT && geometryPass.kind !== "inked_proxy";
       const ref = attemptPlan.refEntry;
-      console.log(`style-fanout: ${tile.label} style=${style} route=${attemptPlan.route} input=${TWO_STAGE_PASS ? "geometry-base" : "structure_map.png"} ref=${ref.name} refKind=${ref.kind} promptLen=${attemptPlan.prompt.length}`);
+      console.log(`style-fanout: ${tile.label} style=${style} route=${attemptPlan.route} input=${RAW_INPUT ? "raw-satellite" : (canyonPass ? "canyon-proxy" : "inked-proxy")} ref=${ref.name} refKind=${ref.kind} promptLen=${attemptPlan.prompt.length}`);
+      if (!reservePaidCall()) throw new Error("paid call cap reached (" + MAX_CALLS + ")");
       const callRes = await callFlux({
         prompt: attemptPlan.prompt,
         inputBuf: styleInputBuf,
@@ -1156,8 +1583,10 @@ for (const task of tasks) {
         seed: SEED,
       });
       a.outBuf = callRes.buf;
-      a.fluxMeta = { inferenceId: callRes.inferenceId, model: MODEL, input: TWO_STAGE_PASS ? "deterministic_geometry_base.png" : "structure_map.png", ref: ref.name, refKind: ref.kind, refSource: ref.source || null, route: attemptPlan.route, input1: "palette_swatch_card", styleConditioning: "palette_only_swatch_card", sceneRefsSent: false, ...(geometryPass ? { stage1: { inferenceId: geometryPass.inferenceId, deterministic: true, prompt: geometryPass.prompt, audit: geometryPass.audit, path: geometryPass.path, stats: geometryPass.stats } } : {}) };
-      calls++;
+      const proxyInputName = RAW_INPUT ? "raw_satellite_tile.jpg" : (CONTOUR_INPUT ? "raw_satellite_plus_contours.jpg" : (geometryPass.kind === "canyon_proxy" ? "deterministic_canyon_proxy.png" : geometryPass.kind === "inked_proxy" ? "deterministic_inked_proxy.png" : "deterministic_" + geometryPass.kind.replace("_proxy", "") + "_proxy.png"));
+      const proxyModeName = RAW_INPUT ? "raw_satellite" : (geometryPass.stats && geometryPass.stats.proxyMode ? geometryPass.stats.proxyMode : (canyonPass ? "canyon_massing" : "inked_proxy"));
+      const styleCondName = RAW_INPUT ? "raw_satellite_plus_palette_swatch_card" : (CONTOUR_INPUT ? "contour_composite_plus_palette_swatch_card" : (geometryPass.kind === "canyon_proxy" ? "canyon_proxy_plus_palette_swatch_card" : geometryPass.kind === "inked_proxy" ? "inked_proxy_plus_palette_swatch_card" : (proxyModeName + "_plus_palette_swatch_card")));
+      a.fluxMeta = { inferenceId: callRes.inferenceId, model: MODEL, input: proxyInputName, ref: ref.name, refKind: ref.kind, refSource: ref.source || null, route: attemptPlan.route, input1: "palette_swatch_card", styleConditioning: styleCondName, sceneRefsSent: false, tier: tierName, ...(RAW_INPUT ? { rawInput: { module: "source_satellite", input0: "raw_satellite_tile", path: tile.srcPath } } : { inkedProxy: { mandatory: true, name: geometryPass ? geometryPass.name : null, path: geometryPass ? geometryPass.path : null, kind: geometryPass ? geometryPass.kind : "inked_proxy", proxyMode: proxyModeName, styleNeutral: neutralPass, stats: geometryPass ? geometryPass.stats : null }, ...(geometryPass ? { stage1: { inferenceId: geometryPass.inferenceId, deterministic: true, prompt: geometryPass.prompt, audit: geometryPass.audit, path: geometryPass.path, stats: geometryPass.stats, inkedProxy: !neutralPass, proxyKind: geometryPass.kind, tier: tierName } } : {}) }) };
       console.log(`style-fanout: ${tile.label} style=${style} inferenceId=${callRes.inferenceId} ref=${ref.name}`);
       let outBuf = a.outBuf;
       if (PHOTO_GRADE) {
@@ -1189,6 +1618,7 @@ for (const task of tasks) {
           renderRgb: isoIn,
           qaMaskRgb: stage1.qaMaskRgb,
           waterMask: stage1.masks.waterMask,
+          greenMask: stage1.masks.greenMask,
           maskWidth: stage1.width,
           maskHeight: stage1.height,
           style,
@@ -1218,7 +1648,8 @@ for (const task of tasks) {
       if (WATER_LOCK) {
         if (stage1.stats.waterPixels > 0) {
           const wlIn = await decodedRgb3(finalBuf);
-          const wl = lockIso3dWaterRgb({ renderRgb: wlIn, waterMask: stage1.masks.waterMask, maskWidth: stage1.width, maskHeight: stage1.height, style });
+          const waterfrontTier = tierName === "MIXED_WATERFRONT_CANAL" || tierName === "WATER_DOMINANT_ARCHIPELAGO";
+          const wl = lockIso3dWaterRgb({ renderRgb: wlIn, waterMask: stage1.masks.waterMask, maskWidth: stage1.width, maskHeight: stage1.height, style, opacity: waterfrontTier ? ISO3D_TIER_POST_DEFAULTS.waterfrontWaterLockOpacity : ISO3D_WATER_LOCK_DEFAULTS.opacity, featherPx: waterfrontTier ? ISO3D_TIER_POST_DEFAULTS.waterfrontWaterLockFeatherPx : ISO3D_WATER_LOCK_DEFAULTS.featherPx });
           if (wl.applied) finalBuf = await sharp(wl.data, { raw: { width: wl.width, height: wl.height, channels: 3 } }).png().toBuffer();
           a.waterLock = { applied: wl.applied, ...wl.stats };
         } else {
@@ -1232,10 +1663,25 @@ for (const task of tasks) {
       if (VECTOR_OVERLAY) {
         a.preOverlayBuf = finalBuf;
         const beforeRgb = await decodedRgb3(finalBuf);
+        const tierOverlay = tierName === "SUBURBAN_LOWRISE"
+          ? { roadOnly: true, opacity: ISO3D_TIER_POST_DEFAULTS.suburbanRoadOpacity }
+          : tierName === "URBAN_MIDRISE_GRID"
+            ? { roadOnly: true, opacity: ISO3D_TIER_POST_DEFAULTS.midriseRoadOpacity, intersectionOpacity: ISO3D_TIER_POST_DEFAULTS.midriseIntersectionOpacity }
+            : tierName === "MIXED_WATERFRONT_CANAL"
+              ? { roadOnly: true, opacity: OVERLAY_OPACITY }
+              : tierName === "LOGISTICS_INDUSTRIAL_PORT"
+                ? { roadOnly: true, opacity: ISO3D_TIER_POST_DEFAULTS.logisticsRoadOpacity }
+                : tierName === "INSTITUTIONAL_CAMPUS"
+                  ? { roadOnly: true, opacity: ISO3D_TIER_POST_DEFAULTS.campusRoadOpacity }
+                  : tierName === "HISTORIC_ROW_LOWRISE"
+                    ? { roadOnly: true, opacity: ISO3D_TIER_POST_DEFAULTS.historicRoadOpacity, intersectionOpacity: ISO3D_TIER_POST_DEFAULTS.historicIntersectionOpacity }
+                    : tierName === "WATER_DOMINANT_ARCHIPELAGO"
+                      ? { roadOnly: true, opacity: 0.10 }
+                      : { opacity: OVERLAY_OPACITY };
         const ov = compositeIso3dVectorOverlayRgb({
           renderRgb: beforeRgb,
           qaMask: stage1.qaMaskRgb,
-          opacity: OVERLAY_OPACITY,
+          ...tierOverlay,
         });
         if (ov.applied) {
           finalBuf = await sharp(ov.data, { raw: { width: ov.width, height: ov.height, channels: 3 } }).png().toBuffer();
@@ -1243,6 +1689,31 @@ for (const task of tasks) {
         a.vectorOverlay = { applied: ov.applied, ...ov.stats };
       } else {
         a.vectorOverlay = { applied: false, reason: "disabled", opacity: OVERLAY_OPACITY };
+      }
+      // Stage 3c (v23): dense canyon tiles re-composite the dark street-trough
+      // and crisp shoreline masks at low opacity so the grid/waterfront survive
+      // without re-introducing per-building ink outlines.
+      if (!RAW_INPUT && geometryPass.kind === "canyon_proxy" && geometryPass.masks) {
+        const dsIn = await decodedRgb3(finalBuf);
+        const ds = lockIso3dDenseStructureRgb({ renderRgb: dsIn, width: dsIn.width, height: dsIn.height, masks: geometryPass.masks });
+        if (ds.applied) finalBuf = await sharp(ds.data, { raw: { width: ds.width, height: ds.height, channels: 3 } }).png().toBuffer();
+        a.denseStructureLock = { applied: ds.applied, ...ds.stats };
+      } else {
+        a.denseStructureLock = { applied: false, reason: RAW_INPUT ? "raw-satellite-input" : (geometryPass.kind === "canyon_proxy" ? "no-masks" : "not-dense-canyon") };
+      }
+      // Stage 3d (v24): MIXED_WATERFRONT_CANAL feather-locked water_mask contour
+      // post-pass after the road overlay to remove cyan line leaks and sand
+      // overwrites along the hard shoreline.
+      const waterLockTier = tierName === "MIXED_WATERFRONT_CANAL" || tierName === "WATER_DOMINANT_ARCHIPELAGO";
+      if (waterLockTier && stage1 && stage1.stats.waterPixels > 0) {
+        const wfIn = await decodedRgb3(finalBuf);
+        const wfOpacity = tierName === "WATER_DOMINANT_ARCHIPELAGO" ? ISO3D_TIER_POST_DEFAULTS.archipelagoWaterLockOpacity : ISO3D_TIER_POST_DEFAULTS.waterfrontWaterLockOpacity;
+        const wfFeather = tierName === "WATER_DOMINANT_ARCHIPELAGO" ? ISO3D_TIER_POST_DEFAULTS.archipelagoWaterLockFeatherPx : ISO3D_TIER_POST_DEFAULTS.waterfrontWaterLockFeatherPx;
+        const wf = lockIso3dWaterRgb({ renderRgb: wfIn, waterMask: stage1.masks.waterMask, maskWidth: stage1.width, maskHeight: stage1.height, style, opacity: wfOpacity, featherPx: wfFeather });
+        if (wf.applied) finalBuf = await sharp(wf.data, { raw: { width: wf.width, height: wf.height, channels: 3 } }).png().toBuffer();
+        a.waterfrontLock = { applied: wf.applied, ...wf.stats };
+      } else {
+        a.waterfrontLock = { applied: false, reason: waterLockTier ? "no-water-pixels" : "not-waterfront-tier" };
       }
       a.finalBuf = finalBuf;
       return a;
@@ -1258,11 +1729,23 @@ for (const task of tasks) {
         waterMask: si.masks.waterMask,
         builtMask: attempt.gateBuiltMask,
         forestFrac: si.a.forestFrac,
+        waterComposite: attempt.waterComposite,
+        qaMaskRgb: stage1 ? stage1.qaMaskRgb : null,
         style,
         grid: GRID,
       });
       // Stage 4: per-style QA (geometry vs qa_mask.png, style vs the reference
       // used, seam, FAIL_UNRENDERED on LAND/WATER zones).
+      let pureQa = null;
+      if (pureTier) {
+        const pureWaterData = si.masks && si.masks.waterMask && si.masks.waterMask.data ? si.masks.waterMask.data : (si.masks ? si.masks.waterMask : null);
+        pureQa = evaluateIso3dPureTerrainGate({
+          renderRgb, floorRefRgb: masterRefRgb,
+          waterMask: pureWaterData, maskWidth: GRID, maskHeight: GRID,
+          style,
+          terrainKind: tierName === "BARREN_OPEN_TERRAIN" ? "barren" : tierName === "FOREST_CANOPY" ? "forest" : null,
+        });
+      }
       let fanoutQa = null;
       if (!detEligible) {
         const pre256 = attempt.preOverlayBuf ? await loadIso3dRgb(attempt.preOverlayBuf, 256) : null;
@@ -1290,18 +1773,22 @@ for (const task of tasks) {
         fanoutQa.styleInputRef = attemptPlan.refChoice.refName;
         fanoutQa.styleInputRefKind = attemptPlan.refChoice.refKind;
         fanoutQa.styleInputSwatchKind = attemptPlan.refChoice.refSwatchKind || null;
-        fanoutQa.styleConditioning = "palette_only_swatch_card";
+        fanoutQa.styleConditioning = RAW_INPUT ? "raw_satellite_plus_palette_swatch_card" : (CONTOUR_INPUT ? "contour_composite_plus_palette_swatch_card" : "inked_proxy_plus_palette_swatch_card");
+        fanoutQa.input0 = RAW_INPUT ? "raw_satellite_tile.jpg" : (CONTOUR_INPUT ? "raw_satellite_plus_contours.jpg" : "deterministic_inked_proxy.png");
+        fanoutQa.inkedProxyMandatory = !RAW_INPUT;
+        fanoutQa.rawInput = RAW_INPUT;
+        fanoutQa.contourInput = CONTOUR_INPUT;
         fanoutQa.sceneRefsSent = false;
         fanoutQa.qaMask = stage1.artifacts.qaMask;
       }
-      return { renderRgb, gate, fanoutQa };
+      return { renderRgb, gate, fanoutQa, pureQa };
     };
     let attempt = await runAttempt(plan);
     let evalRes = await evaluateAttempt(attempt, plan);
     let fanoutRetry = null;
     // A tile that collapsed to an unrendered plate on the STANDARD reference
     // is re-run once with the COASTAL_SPARSE reference when the call cap allows.
-    if (!detEligible && evalRes.fanoutQa && (evalRes.fanoutQa.failures || []).includes("FAIL_UNRENDERED") && plan.route !== "COASTAL_SPARSE" && calls < MAX_CALLS) {
+    if (!detEligible && !canyonTile && (!tierName || tierName === "SPARSE_COASTAL") && evalRes.fanoutQa && (evalRes.fanoutQa.failures || []).includes("FAIL_UNRENDERED") && plan.route !== "COASTAL_SPARSE" && calls < MAX_CALLS) {
       const retryRef = await swatchRefFor(style, swatchKind, swatchVariant);
       const retryPlan = planFor("COASTAL_SPARSE", retryRef);
       console.log(`style-fanout: ${tile.label} style=${style} FAIL_UNRENDERED -> retry route=COASTAL_SPARSE ref=${retryRef.name}`);
@@ -1394,6 +1881,11 @@ for (const task of tasks) {
       ...(attempt.deterministic ? { deterministic: attempt.deterministic } : {}),
       ...(attempt.fluxMeta ? { flux: attempt.fluxMeta } : {}),
       ...(attempt.vectorOverlay ? { vectorOverlay: attempt.vectorOverlay } : {}),
+      ...(attempt.denseStructureLock ? { denseStructureLock: attempt.denseStructureLock } : {}),
+      ...(attempt.waterfrontLock ? { waterfrontLock: attempt.waterfrontLock } : {}),
+      ...(attempt.proxyQa ? { proxyQa: attempt.proxyQa } : {}),
+      ...(attempt.contourComposite ? { contourComposite: attempt.contourComposite } : {}),
+      ...(evalRes.pureQa ? { pureQa: evalRes.pureQa } : {}),
       ...(attempt.maskIsolation ? { maskIsolation: attempt.maskIsolation } : {}),
       ...(attempt.componentComposite ? { componentComposite: attempt.componentComposite } : {}),
       ...(attempt.waterLock ? { waterLock: attempt.waterLock } : {}),
@@ -1411,18 +1903,17 @@ for (const task of tasks) {
       ...(LIGHT_NORMALIZE ? { lightNormalize, lightPath, lightPairPath } : {}),
       ms: Date.now() - t0,
     };
-    report.results.push(rec);
-    saveReport();
-    const qaTag = fanoutQa ? ` fanout=${fanoutQa.ok ? "PASS" : "FAIL"} geo=${fanoutQa.geometry.recall ?? "n/a"} style=${fanoutQa.styleMatch.histDistance ?? "n/a"} unrendered=${fanoutQa.unrendered ? (fanoutQa.unrendered.ok ? "PASS" : "FAIL") : "n/a"} box=${fanoutQa.isolation && fanoutQa.isolation.max_box_area_ratio != null ? fanoutQa.isolation.max_box_area_ratio : "n/a"} border=${fanoutQa.isolation && fanoutQa.isolation.border_edge_energy != null ? fanoutQa.isolation.border_edge_energy : "n/a"} edgeIou=${fanoutQa.alignment && fanoutQa.alignment.edge_iou_min != null ? fanoutQa.alignment.edge_iou_min : "n/a"} cornerIou=${fanoutQa.alignment && fanoutQa.alignment.corner_iou_min != null ? fanoutQa.alignment.corner_iou_min : "n/a"} roadCross=${fanoutQa.alignment && fanoutQa.alignment.road_crossings != null ? fanoutQa.alignment.road_crossings : "n/a"} merge=${fanoutQa.hallucination && fanoutQa.hallucination.merged_components != null ? fanoutQa.hallucination.merged_components : "n/a"} roadHalluc=${fanoutQa.hallucination && fanoutQa.hallucination.hallucinated_road_frac != null ? fanoutQa.hallucination.hallucinated_road_frac : "n/a"} waterHalluc=${fanoutQa.hallucination && fanoutQa.hallucination.hallucinated_water_frac != null ? fanoutQa.hallucination.hallucinated_water_frac : "n/a"} hero=${fanoutQa.hallucination && fanoutQa.hallucination.hero_buildings != null ? fanoutQa.hallucination.hero_buildings : "n/a"}` : "";
+    pushTaskResult(taskIndex, rec);
+    const fanoutFailStr = fanoutQa && !fanoutQa.ok ? formatIso3dFanoutQaFailures(fanoutQa) : "";
+    const qaTag = fanoutQa ? ` fanout=${fanoutQa.ok ? "PASS" : "FAIL"}${fanoutFailStr ? " fails=" + fanoutFailStr : ""} geo=${fanoutQa.geometry.recall ?? "n/a"} style=${fanoutQa.styleMatch.histDistance ?? "n/a"} unrendered=${fanoutQa.unrendered ? (fanoutQa.unrendered.ok ? "PASS" : "FAIL") : "n/a"} box=${fanoutQa.isolation && fanoutQa.isolation.max_box_area_ratio != null ? fanoutQa.isolation.max_box_area_ratio : "n/a"} border=${fanoutQa.isolation && fanoutQa.isolation.border_edge_energy != null ? fanoutQa.isolation.border_edge_energy : "n/a"} edgeIou=${fanoutQa.alignment && fanoutQa.alignment.edge_iou_min != null ? fanoutQa.alignment.edge_iou_min : "n/a"} cornerIou=${fanoutQa.alignment && fanoutQa.alignment.corner_iou_min != null ? fanoutQa.alignment.corner_iou_min : "n/a"} roadCross=${fanoutQa.alignment && fanoutQa.alignment.road_crossings != null ? fanoutQa.alignment.road_crossings : "n/a"} merge=${fanoutQa.hallucination && fanoutQa.hallucination.merged_components != null ? fanoutQa.hallucination.merged_components : "n/a"} roadHalluc=${fanoutQa.hallucination && fanoutQa.hallucination.hallucinated_road_frac != null ? fanoutQa.hallucination.hallucinated_road_frac : "n/a"} waterHalluc=${fanoutQa.hallucination && fanoutQa.hallucination.hallucinated_water_frac != null ? fanoutQa.hallucination.hallucinated_water_frac : "n/a"} hero=${fanoutQa.hallucination && fanoutQa.hallucination.hero_buildings != null ? fanoutQa.hallucination.hero_buildings : "n/a"}` : "";
     console.log(
-      `[${report.results.filter((r) => r.ok).length}] ${tile.label} ${style} class=${si.cls} route=${plan.route} gate=${gate.ok ? "PASS" : "FAIL"}${qaTag} ${gate.failures.join(";")}`
+      `[${report.results.filter((r) => r.ok).length}] ${tile.label} ${style} class=${si.cls} tier=${tierName || "-"} route=${plan.route} gate=${gate.ok ? "PASS" : "FAIL"}${evalRes.pureQa ? " pure=" + (evalRes.pureQa.ok ? "PASS" : "FAIL(" + evalRes.pureQa.failures.join(",") + ")") : ""}${qaTag} ${gate.failures.join(";")}`
     );
   } catch (e) {
-    report.results.push({ ...makeBaseRec(), ok: false, error: String(e.message).slice(0, 300), ms: Date.now() - t0 });
-    saveReport();
+    pushTaskResult(taskIndex, { ...makeBaseRec(), ok: false, error: String(e.message).slice(0, 300), ...(e && e.failureCodes ? { failureCodes: e.failureCodes } : {}), ...(e && e.proxyQa ? { proxyQa: e.proxyQa } : {}), ms: Date.now() - t0 });
     console.log(`FAIL ${tile.label} ${style}: ${String(e.message).slice(0, 160)}`);
   }
-}
+}});
 // Stage 4 aggregation: per-cell fan-out QA summary + inter-style divergence
 // gate (FAIL_STYLE_COLLAPSE when two style columns are too close in LAB).
 if (!DRY_RUN && report.results.some((r) => r.ok && r.fanoutQa)) {
@@ -1626,5 +2117,8 @@ if (!DRY_RUN && report.results.some((r) => r.ok && r.gate)) {
   );
 }
 report.calls = calls;
+report.concurrency = cfConcurrency.stats();
 saveReport();
+const ccStats = report.concurrency;
+console.log(`cf-ai-concurrency: mode=${ccStats.mode} finalLimit=${ccStats.currentLimit} peakLimit=${ccStats.peakLimit} minLimit=${ccStats.minObservedLimit} scaleUps=${ccStats.scaleUps} scaleDowns=${ccStats.scaleDowns} rateLimits=${ccStats.totalRateLimits} avgLatencyMs=${ccStats.ewmaLatencyMs ?? "n/a"}`);
 console.log(`iso3d-batch: tasks=${tasks.length} calls=${calls} dryRun=${DRY_RUN} report=${REPORT}`);
