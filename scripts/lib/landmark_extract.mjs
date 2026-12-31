@@ -190,7 +190,10 @@ export async function extractCityLandmarks(s3, bucket, pmWb, pmBld, slug) {
           }
         }
         break;
-      } catch { if (att < 3) await new Promise(r => setTimeout(r, 400 * att)); }
+      } catch (err) {
+        if (att === 3) console.log(`[landmark_extract] getBldTile(${tx},${ty}) err: ${err?.message || err}`);
+        else await new Promise(r => setTimeout(r, 400 * att));
+      }
     }
     bldCache.set(k, parsed);
     return parsed;
