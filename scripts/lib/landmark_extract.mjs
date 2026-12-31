@@ -5,7 +5,8 @@
 import https from "node:https";
 import sharp from "sharp";
 import { VectorTile } from "@mapbox/vector-tile";
-import Pbf from "pbf";
+import * as PbfMod from "pbf";
+const Pbf = PbfMod.default ?? PbfMod.Pbf;
 import { GetObjectCommand } from "@aws-sdk/client-s3";
 
 export const OVERTURE_BLD_URL = "https://overturemaps-extras-us-west-2.s3.us-west-2.amazonaws.com/tiles/2026-12-16.0/buildings.pmtiles";
