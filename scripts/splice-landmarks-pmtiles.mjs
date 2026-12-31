@@ -227,8 +227,39 @@ async function spliceCityStyle(s3, slug, overlayStyle, targetStyle, knockoutByTi
         }
       }
 
-      // Resize RGBA landmark overlay to match target tileSize and alpha-composite "over"
-      const ovPng = await sharp(readRawTile(ovFd, ovRec)).ensureAlpha().resize(tileSize, tileSize, { kernel: "lanczos3", fit: "fill" }).png().toBuffer();
+      // Resize RGBA landmark overlay to match target tileSize, punch out any large pure-white open-air stadium
+      // interior holes (e.g. MCG oval in isometric/magical) so the real green turf shows through, then composite "over"
+      const ovRawObj = await sharp(readRawTile(ovFd, ovRec)).ensureAlpha().resize(tileSize, tileSize, { kernel: "lanczos3", fit: "fill" }).raw().toBuffer({ resolveWithObject: true });
+      const ovData = ovRawObj.data;
+      const totPx = tileSize * tileSize;
+      const isPureW = new Uint8Array(totPx);
+      for (let i = 0; i < totPx; i++) {
+        const o = i * 4;
+        if (ovData[o + 3] > 180) {
+          const r = ovData[o], g2 = ovData[o + 1], b = ovData[o + 2];
+          if (Math.min(r, g2, b) > 235 && (Math.max(r, g2, b) - Math.min(r, g2, b)) < 18) isPureW[i] = 1;
+        }
+      }
+      const seenW = new Uint8Array(totPx);
+      const qW = new Int32Array(totPx);
+      for (let i = 0; i < totPx; i++) {
+        if (!isPureW[i] || seenW[i]) continue;
+        let h2 = 0, t2 = 0;
+        const comp = [];
+        seenW[i] = 1; qW[t2++] = i;
+        while (h2 < t2) {
+          const p = qW[h2++];
+          comp.push(p);
+          const x = p % tileSize, y = (p - x) / tileSize;
+          const tryN = (np) => { if (isPureW[np] && !seenW[np]) { seenW[np] = 1; qW[t2++] = np; } };
+          if (x > 0) tryN(p - 1);
+          if (x < tileSize - 1) tryN(p + 1);
+          if (y > 0) tryN(p - tileSize);
+          if (y < tileSize - 1) tryN(p + tileSize);
+        }
+        if (comp.length >= 120) { for (const p of comp) ovData[p * 4 + 3] = 0; }
+      }
+      const ovPng = await sharp(ovData, { raw: { width: tileSize, height: tileSize, channels: 4 } }).png().toBuffer();
       const basePng = await sharp(baseRgb, { raw: { width: tileSize, height: tileSize, channels: 3 } }).png().toBuffer();
       const compWebp = await sharp(basePng)
         .composite([{ input: ovPng, blend: "over" }])
