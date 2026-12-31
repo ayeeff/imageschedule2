@@ -140,6 +140,32 @@ export async function removeWhiteBgWithHoles(quadBuf, w, h, holeSeeds = []) {
     if (y > 0) push(p - w);
     if (y < h - 1) push(p + w);
   }
+  // Also punch out any large (>=120px) enclosed pure-white interior oval (stadiums/courtyards)
+  const isPureW = new Uint8Array(w * h);
+  for (let i = 0; i < w * h; i++) {
+    if (!visited[i]) {
+      const r = data[i * 3], g2 = data[i * 3 + 1], b = data[i * 3 + 2];
+      if (Math.min(r, g2, b) > 235 && (Math.max(r, g2, b) - Math.min(r, g2, b)) < 18) isPureW[i] = 1;
+    }
+  }
+  const seenW = new Uint8Array(w * h);
+  for (let i = 0; i < w * h; i++) {
+    if (!isPureW[i] || seenW[i]) continue;
+    let h2 = 0, t2 = 0;
+    const comp = [];
+    seenW[i] = 1; q[t2++] = i;
+    while (h2 < t2) {
+      const p = q[h2++];
+      comp.push(p);
+      const x = p % w, y = (p - x) / w;
+      const tryN = (np) => { if (isPureW[np] && !seenW[np]) { seenW[np] = 1; q[t2++] = np; } };
+      if (x > 0) tryN(p - 1);
+      if (x < w - 1) tryN(p + 1);
+      if (y > 0) tryN(p - w);
+      if (y < h - 1) tryN(p + w);
+    }
+    if (comp.length >= 120) { for (const p of comp) visited[p] = 1; }
+  }
   for (let i = 0; i < w * h; i++) {
     rgba[i * 4] = data[i * 3];
     rgba[i * 4 + 1] = data[i * 3 + 1];
@@ -185,7 +211,8 @@ export async function extractCityLandmarks(s3, bucket, pmWb, pmBld, slug) {
               for (const r of rings) for (const pt of r) { if (pt.x < bx0) bx0 = pt.x; if (pt.x > bx1) bx1 = pt.x; if (pt.y < by0) by0 = pt.y; if (pt.y > by1) by1 = pt.y; }
               const hgt = Number(p.height) || (Number(p.num_floors) ? Number(p.num_floors) * 3.2 : 16);
               const hpx = Math.max(6, Math.min(64, Math.max(3, Math.min(450, hgt)) * 0.35));
-              parsed.push({ id: p.id || "", parentId: p.building_id || "", rings, bx0, bx1, by0, by1, hpx, rdx: -0.16 * hpx, rdy: -hpx, area: (bx1 - bx0) * (by1 - by0) });
+              const bClass = String(p.class || p.subtype || "").toLowerCase();
+              parsed.push({ id: p.id || "", parentId: p.building_id || "", bClass, hgt, rings, bx0, bx1, by0, by1, hpx, rdx: -0.16 * hpx, rdy: -hpx, area: (bx1 - bx0) * (by1 - by0) });
             }
           }
         }
@@ -201,39 +228,23 @@ export async function extractCityLandmarks(s3, bucket, pmWb, pmBld, slug) {
 
   const extracted = [];
   const seenClusterKeys = new Set();
+  const usedBldIds = new Set();
+  const anchorPts = [];
 
-  for (const ft of feats) {
-    const coords = ft.geometry?.coordinates;
-    if (!Array.isArray(coords) || coords.length < 2) continue;
-    const [lon, lat] = coords.map(Number);
-    if (!Number.isFinite(lon) || !Number.isFinite(lat)) continue;
-    const name = String(ft.properties?.name || "Landmark");
-    const cat = String(ft.properties?.cat || ft.properties?.kind || "").toLowerCase();
-    // Skip pure natural parks/beaches/forests/lakes unless a building sits directly on the point
-    const isNature = ["park", "garden", "beach", "lake", "river", "nature", "forest"].includes(cat);
+  const PRECINCT_CLASSES = new Set([
+    "stadium", "arena", "sports_centre", "grandstand", "museum", "theatre", "cinema",
+    "cathedral", "church", "mosque", "temple", "palace", "civic", "public", "government",
+    "train_station", "transportation", "university", "college", "hospital", "exhibition_hall",
+    "convention_center", "landmark", "cultural", "religious", "entertainment",
+  ]);
 
-    const [gx, gy] = lonLatToZ15Px(lon, lat);
-    const x14 = Math.floor(gx / 1024), y14 = Math.floor(gy / 1024);
-    const near = [];
-    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
-      const list = await getBldTile(x14 + dx, y14 + dy);
-      for (const f of list) {
-        if (gx < f.bx0 - 110 || gx > f.bx1 + 110 || gy < f.by0 - 110 || gy > f.by1 + 110) continue;
-        const hit = pointInRing(gx, gy, f.rings[0]);
-        const dist = hit ? 0 : Math.hypot(Math.max(f.bx0 - gx, 0, gx - f.bx1), Math.max(f.by0 - gy, 0, gy - f.by1));
-        if (dist <= (isNature ? 8 : 75)) near.push({ ...f, dist });
-      }
-    }
-    if (!near.length) continue;
-
-    near.sort((a, b) => (a.dist - b.dist) || (b.area - a.area));
-    const seed = near[0];
+  async function extractClusterSprite(name, seed, pool) {
     const cluster = [seed];
     const used = new Set([seed]);
     let changed = true;
     while (changed && cluster.length < 90) {
       changed = false;
-      for (const f of near) {
+      for (const f of pool) {
         if (used.has(f)) continue;
         const touches = cluster.some(c =>
           (f.parentId && (f.parentId === c.id || f.parentId === c.parentId)) ||
@@ -243,7 +254,6 @@ export async function extractCityLandmarks(s3, bucket, pmWb, pmBld, slug) {
         if (touches) { cluster.push(f); used.add(f); changed = true; }
       }
     }
-
     let minX = 1e12, minY = 1e12, maxX = -1e12, maxY = -1e12;
     for (const f of cluster) {
       minX = Math.min(minX, f.bx0, f.bx0 + f.rdx);
@@ -254,13 +264,14 @@ export async function extractCityLandmarks(s3, bucket, pmWb, pmBld, slug) {
     const pad = 10;
     const cropX = Math.floor(minX - pad), cropY = Math.floor(minY - pad);
     const cropW = Math.ceil(maxX - minX + pad * 2), cropH = Math.ceil(maxY - minY + pad * 2);
-    if (cropW < 18 || cropH < 18 || cropW > 950 || cropH > 950) continue;
+    if (cropW < 18 || cropH < 18 || cropW > 950 || cropH > 950) return null;
 
     const cKey = `${Math.round(cropX / 16)}_${Math.round(cropY / 16)}_${Math.round(cropW / 16)}`;
-    if (seenClusterKeys.has(cKey)) continue;
+    if (seenClusterKeys.has(cKey)) return null;
+    if (cluster.some(f => f.id && usedBldIds.has(f.id))) return null;
     seenClusterKeys.add(cKey);
+    for (const f of cluster) { if (f.id) usedBldIds.add(f.id); }
 
-    // Stitch covering z15 whitebox tiles
     const tx0 = Math.floor(cropX / 512), tx1 = Math.floor((cropX + cropW - 1) / 512);
     const ty0 = Math.floor(cropY / 512), ty1 = Math.floor((cropY + cropH - 1) / 512);
     const fullW = (tx1 - tx0 + 1) * 512, fullH = (ty1 - ty0 + 1) * 512;
@@ -270,7 +281,7 @@ export async function extractCityLandmarks(s3, bucket, pmWb, pmBld, slug) {
       if (!t?.data) continue;
       comps.push({ input: await sharp(Buffer.from(t.data)).resize(512, 512).png().toBuffer(), left: (tx - tx0) * 512, top: (ty - ty0) * 512 });
     }
-    if (!comps.length) continue;
+    if (!comps.length) return null;
 
     const stitched = await sharp({ create: { width: fullW, height: fullH, channels: 3, background: { r: 255, g: 255, b: 255 } } }).composite(comps).png().toBuffer();
     const wbCrop = await sharp(stitched).extract({ left: cropX - tx0 * 512, top: cropY - ty0 * 512, width: cropW, height: cropH }).removeAlpha().raw().toBuffer();
@@ -296,7 +307,73 @@ export async function extractCityLandmarks(s3, bucket, pmWb, pmBld, slug) {
     }
     const holeInfo = detectOpenAirHole(isoRaw, cropW, cropH);
     const spritePng = await sharp(isoRaw, { raw: { width: cropW, height: cropH, channels: 3 } }).png().toBuffer();
-    extracted.push({ name, cropX, cropY, cropW, cropH, spritePng, maskRaw, hasHole: holeInfo.hasHole, holeSeeds: holeInfo.holeSeeds });
+    return { name, cropX, cropY, cropW, cropH, spritePng, maskRaw, hasHole: holeInfo.hasHole, holeSeeds: holeInfo.holeSeeds };
+  }
+
+  // Pass 1: Curated landmarks from landmarks.json
+  for (const ft of feats) {
+    const coords = ft.geometry?.coordinates;
+    if (!Array.isArray(coords) || coords.length < 2) continue;
+    const [lon, lat] = coords.map(Number);
+    if (!Number.isFinite(lon) || !Number.isFinite(lat)) continue;
+    const name = String(ft.properties?.name || "Landmark");
+    const cat = String(ft.properties?.cat || ft.properties?.kind || "").toLowerCase();
+    const isNature = ["park", "garden", "beach", "lake", "river", "nature", "forest"].includes(cat);
+
+    const [gx, gy] = lonLatToZ15Px(lon, lat);
+    const x14 = Math.floor(gx / 1024), y14 = Math.floor(gy / 1024);
+    const near = [];
+    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+      const list = await getBldTile(x14 + dx, y14 + dy);
+      for (const f of list) {
+        if (gx < f.bx0 - 110 || gx > f.bx1 + 110 || gy < f.by0 - 110 || gy > f.by1 + 110) continue;
+        const hit = pointInRing(gx, gy, f.rings[0]);
+        const dist = hit ? 0 : Math.hypot(Math.max(f.bx0 - gx, 0, gx - f.bx1), Math.max(f.by0 - gy, 0, gy - f.by1));
+        if (dist <= (isNature ? 8 : 75)) near.push({ ...f, dist });
+      }
+    }
+    if (!near.length) continue;
+    near.sort((a, b) => (a.dist - b.dist) || (b.area - a.area));
+    const rec = await extractClusterSprite(name, near[0], near);
+    if (rec) {
+      extracted.push(rec);
+      anchorPts.push([gx, gy, x14, y14, name]);
+    }
+  }
+
+  // Pass 2: Auto-discover adjacent precinct buildings (e.g. arenas, stadiums, civic halls, iconic towers
+  // within ~480m / 220px of any curated landmark — like Melbourne Park tennis arenas next to the MCG!)
+  const candidates = [];
+  const seenCand = new Set();
+  for (const [ax, ay, x14, y14, anchorName] of anchorPts) {
+    const pool = [];
+    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+      const list = await getBldTile(x14 + dx, y14 + dy);
+      for (const f of list) {
+        const cx = (f.bx0 + f.bx1) / 2, cy = (f.by0 + f.by1) / 2;
+        const dist = Math.hypot(cx - ax, cy - ay);
+        if (dist <= 240) pool.push({ ...f, dist });
+      }
+    }
+    for (const f of pool) {
+      if (f.id && usedBldIds.has(f.id)) continue;
+      if (f.dist < 16 || f.dist > 220) continue;
+      const isCivic = PRECINCT_CLASSES.has(f.bClass) && f.area >= 450;
+      const isMajor = f.area >= 1200 || f.hgt >= 60;
+      if (!isCivic && !isMajor) continue;
+      const ck = `${Math.round(f.bx0 / 24)}_${Math.round(f.by0 / 24)}`;
+      if (seenCand.has(ck)) continue;
+      seenCand.add(ck);
+      const score = (f.area * (1 + f.hgt / 30) * (isCivic ? 2.2 : 1.0)) / (1 + f.dist / 80);
+      candidates.push({ f, pool, score, label: `Precinct near ${anchorName}` });
+    }
+  }
+  candidates.sort((a, b) => b.score - a.score);
+  let precinctAdded = 0;
+  for (const c of candidates) {
+    if (precinctAdded >= 20) break;
+    const rec = await extractClusterSprite(c.label, c.f, c.pool);
+    if (rec) { extracted.push(rec); precinctAdded++; }
   }
   return extracted;
 }

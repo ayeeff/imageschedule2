@@ -23,7 +23,7 @@ sharp.concurrency(2);
 const BUCKET = process.env.R2_BUCKET || "globe";
 const DEFAULT_AI_ACCOUNT = "7890a61c85556347873cab7406eecbf7";
 const DEFAULT_MODEL = "@cf/black-forest-labs/flux-2-klein-4b";
-const LANDMARK_SCHEMA = "landmark-flux-v1";
+const LANDMARK_SCHEMA = "landmark-flux-v2-precinct";
 
 const STYLE_DEFS = [
   { id: "isometric", refs: ["isometric_ref_master.jpg", "isometric_ref.jpg"], desc: "detailed classic isometric NYC architectural illustration with crisp brick, limestone, glass facades, roof details, and sharp sunlit shadows" },
