@@ -296,7 +296,7 @@ export async function extractCityLandmarks(s3, bucket, pmWb, pmBld, slug) {
     }
     const holeInfo = detectOpenAirHole(isoRaw, cropW, cropH);
     const spritePng = await sharp(isoRaw, { raw: { width: cropW, height: cropH, channels: 3 } }).png().toBuffer();
-    extracted.push({ name, cropX, cropY, cropW, cropH, spritePng, hasHole: holeInfo.hasHole, holeSeeds: holeInfo.holeSeeds });
+    extracted.push({ name, cropX, cropY, cropW, cropH, spritePng, maskRaw, hasHole: holeInfo.hasHole, holeSeeds: holeInfo.holeSeeds });
   }
   return extracted;
 }

@@ -1,0 +1,107 @@
+name: Splice AI Landmarks into Style PMTiles (182 Cities · 5 Styles)
+
+# ZERO paid API calls: composites transparent AI-rendered landmark overlays
+# (`data/<slug>-2d/<slug>-<overlay>-landmark.pmtiles`) into the matching style PMTiles in R2 `globe`:
+#   isometric -> isometric | sinosphere -> sinosphere | rainforest -> rainforest
+#   studioghibli -> magical | cyberpunk -> cyberpunk
+# Preserves all non-landmark tiles byte-for-byte, backs up every target to backups/pmtiles/<YYYYMMDD>/
+# before overwrite, knocks out old landmark silhouettes with *-flux-ground.pmtiles, and skips idempotently.
+
+on:
+  workflow_dispatch:
+    inputs:
+      cities:
+        description: "Optional comma-separated city slugs (empty = all 182 cities)"
+        required: false
+        default: ""
+        type: string
+      styles:
+        description: "Overlay styles (studioghibli maps to magical)"
+        required: false
+        default: "isometric,sinosphere,rainforest,studioghibli,cyberpunk"
+        type: string
+      batch_size:
+        description: "Cities per runner job (keep 2-4 to stay well inside runner temp disk)"
+        required: false
+        default: "3"
+        type: string
+      force:
+        description: "Re-splice even if target already carries matching landmark-splice-v1 stamp"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      batches_json: ${{ steps.make_plan.outputs.batches_json }}
+      has_batches: ${{ steps.make_plan.outputs.has_batches }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Plan city batches
+        id: make_plan
+        run: |
+          node --input-type=module -e '
+            import fs from "node:fs";
+            import { gunzipSync } from "node:zlib";
+            const cellsMap = JSON.parse(gunzipSync(fs.readFileSync("state/city_metro_surr_cells.json.gz")).toString("utf8"));
+            const all = Object.keys(cellsMap).sort();
+            const filter = "${{ inputs.cities }}".split(",").map(s => s.trim().toLowerCase()).filter(Boolean);
+            const selected = filter.length ? all.filter(c => filter.includes(c)) : all;
+            const bsz = Math.max(1, Number("${{ inputs.batch_size }}") || 3);
+            const batches = [];
+            for (let i = 0; i < selected.length; i += bsz) {
+              batches.push({ id: `b${batches.length}`, slugs: selected.slice(i, i + bsz).join(",") });
+            }
+            console.log(`Planned ${batches.length} batches for ${selected.length} cities`);
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, `batches_json=${JSON.stringify(batches)}\n`);
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, `has_batches=${batches.length > 0}\n`);
+          '
+
+  splice:
+    needs: plan
+    if: needs.plan.outputs.has_batches == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      max-parallel: 10
+      matrix:
+        batch: ${{ fromJson(needs.plan.outputs.batches_json) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install deps
+        run: npm install --no-save --no-audit --no-fund sharp pmtiles @mapbox/vector-tile@1.3.1 pbf@3.2.1 @aws-sdk/client-s3 @aws-sdk/lib-storage
+      - name: Splice landmark overlays batch ${{ matrix.batch.id }} (${{ matrix.batch.slugs }})
+        env:
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_DATALAKE_ACCESS_KEY_ID: ${{ secrets.R2_DATALAKE_ACCESS_KEY_ID }}
+          R2_DATALAKE_SECRET_ACCESS_KEY: ${{ secrets.R2_DATALAKE_SECRET_ACCESS_KEY }}
+          R2_BUCKET: globe
+        run: |
+          FORCE_FLAG=""
+          if [ "${{ inputs.force }}" = "true" ]; then FORCE_FLAG="--force"; fi
+          node scripts/splice-landmarks-pmtiles.mjs \
+            --slugs "${{ matrix.batch.slugs }}" \
+            --styles "${{ inputs.styles }}" \
+            --save-sample-dir "samples" \
+            $FORCE_FLAG
+      - name: Upload before/after visual samples
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: landmark-splice-samples-${{ matrix.batch.id }}
+          path: samples/*.png
+          if-no-files-found: ignore
+          retention-days: 7
