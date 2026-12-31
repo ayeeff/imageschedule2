@@ -15,6 +15,14 @@ on:
         required: false
         default: ""
         type: string
+      target:
+        description: "Archive set to splice: styled (<slug>-<style>.pmtiles) or flux (<slug>-<style>-flux.pmtiles)"
+        required: false
+        default: "styled"
+        type: choice
+        options:
+          - styled
+          - flux
       styles:
         description: "Overlay styles (studioghibli maps to magical)"
         required: false
@@ -92,16 +100,19 @@ jobs:
         run: |
           FORCE_FLAG=""
           if [ "${{ inputs.force }}" = "true" ]; then FORCE_FLAG="--force"; fi
+          SUFFIX_FLAG=""
+          if [ "${{ inputs.target }}" = "flux" ]; then SUFFIX_FLAG="--target-suffix -flux"; fi
           node scripts/splice-landmarks-pmtiles.mjs \
             --slugs "${{ matrix.batch.slugs }}" \
             --styles "${{ inputs.styles }}" \
             --save-sample-dir "samples" \
+            $SUFFIX_FLAG \
             $FORCE_FLAG
       - name: Upload before/after visual samples
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: landmark-splice-samples-${{ matrix.batch.id }}
+          name: landmark-splice-${{ inputs.target }}-samples-${{ matrix.batch.id }}
           path: samples/*.png
           if-no-files-found: ignore
           retention-days: 7

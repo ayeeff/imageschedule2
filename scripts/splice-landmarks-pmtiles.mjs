@@ -2,6 +2,7 @@
 // scripts/splice-landmarks-pmtiles.mjs
 // Splices transparent AI-rendered landmark overlays (`data/<slug>-2d/<slug>-<overlay>-landmark.pmtiles`)
 // into the matching style PMTiles (`data/<slug>-2d/<slug>-<target>.pmtiles`) in R2 `globe`:
+//   (pass `--target-suffix -flux` to splice the FLUX-hybrid `<slug>-<style>-flux.pmtiles` archives instead)
 //   isometric -> isometric | sinosphere -> sinosphere | rainforest -> rainforest
 //   studioghibli -> magical | cyberpunk -> cyberpunk
 // - Only z15 tiles present in the overlay are re-encoded; all other tiles copy through byte-for-byte.
@@ -46,7 +47,7 @@ loadEnvIfExists("D:/github/geo/site/.env");
 function parseArgs(argv) {
   const a = {
     slugs: [], styles: Object.keys(STYLE_MAP), quality: 74, effort: 2,
-    knockout: true, force: false, dryRun: false, saveSampleDir: "",
+    knockout: true, force: false, dryRun: false, saveSampleDir: "", targetSuffix: "",
   };
   for (let i = 0; i < argv.length; i++) {
     const k = argv[i], v = argv[i + 1];
@@ -59,6 +60,11 @@ function parseArgs(argv) {
     else if (k === "--quality") { a.quality = Math.max(40, Math.min(95, Number(v) || 74)); i++; }
     else if (k === "--effort") { a.effort = Math.max(0, Math.min(6, Number(v) || 2)); i++; }
     else if (k === "--save-sample-dir") { a.saveSampleDir = String(v); i++; }
+    else if (k === "--target-suffix") {
+      const s = String(v || "").trim().toLowerCase();
+      if (s && !/^-[a-z0-9-]+$/.test(s)) throw new Error(`Invalid --target-suffix: ${v}`);
+      a.targetSuffix = s; i++;
+    }
     else if (k === "--no-knockout") a.knockout = false;
     else if (k === "--force") a.force = true;
     else if (k === "--dry-run") a.dryRun = true;
@@ -135,7 +141,7 @@ function buildTileKnockoutMasks(landmarks) {
 
 async function spliceCityStyle(s3, slug, overlayStyle, targetStyle, knockoutByTile, pmFluxGround, A) {
   const overlayKey = `data/${slug}-2d/${slug}-${overlayStyle}-landmark.pmtiles`;
-  const targetKey = `data/${slug}-2d/${slug}-${targetStyle}.pmtiles`;
+  const targetKey = `data/${slug}-2d/${slug}-${targetStyle}${A.targetSuffix}.pmtiles`;
 
   const [ovHead, tgtHead] = await Promise.all([headOrNull(s3, overlayKey), headOrNull(s3, targetKey)]);
   if (!ovHead) { console.log(`[splice] ${slug}/${targetStyle}: skip (no ${overlayKey})`); return { status: "no_overlay" }; }
@@ -144,14 +150,14 @@ async function spliceCityStyle(s3, slug, overlayStyle, targetStyle, knockoutByTi
   const ovEtag = String(ovHead.ETag || "").replace(/"/g, "");
   const tgtMeta = tgtHead.Metadata || {};
   if (!A.force && tgtMeta["landmark-splice-schema"] === SPLICE_SCHEMA && tgtMeta["landmark-overlay-etag"] === ovEtag) {
-    console.log(`[splice] ${slug}/${targetStyle}: skip (already ${SPLICE_SCHEMA} etag=${ovEtag.slice(0, 10)})`);
+    console.log(`[splice] ${slug}/${targetStyle}${A.targetSuffix}: skip (already ${SPLICE_SCHEMA} etag=${ovEtag.slice(0, 10)})`);
     return { status: "skipped" };
   }
 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), `splice-${slug}-${targetStyle}-`));
   const ovPath = path.join(tmpDir, "overlay.pmtiles");
   const tgtPath = path.join(tmpDir, "target.pmtiles");
-  const outPath = path.join(tmpDir, `${slug}-${targetStyle}.pmtiles`);
+  const outPath = path.join(tmpDir, `${slug}-${targetStyle}${A.targetSuffix}.pmtiles`);
   const t0 = Date.now();
   try {
     await Promise.all([downloadWithRetry(s3, overlayKey, ovPath), downloadWithRetry(s3, targetKey, tgtPath)]);
@@ -316,13 +322,13 @@ async function spliceCityStyle(s3, slug, overlayStyle, targetStyle, knockoutByTi
       fs.mkdirSync(path.resolve(A.saveSampleDir), { recursive: true });
       await sharp({ create: { width: 1032, height: 512, channels: 3, background: { r: 22, g: 22, b: 26 } } })
         .composite([{ input: sampleBefore, left: 0, top: 0 }, { input: sampleAfter, left: 520, top: 0 }])
-        .png().toFile(path.join(path.resolve(A.saveSampleDir), `${slug}-${targetStyle}-splice.png`));
+        .png().toFile(path.join(path.resolve(A.saveSampleDir), `${slug}-${targetStyle}${A.targetSuffix}-splice.png`));
     }
 
     if (!A.dryRun) {
       // Mandatory pre-patch server-side R2 backup before overwriting target
       const ymd = new Date().toISOString().slice(0, 10).replace(/-/g, "");
-      await s3.send(new CopyObjectCommand({ Bucket: BUCKET, CopySource: `${BUCKET}/${targetKey}`, Key: `backups/pmtiles/${ymd}/${slug}-${targetStyle}.pmtiles` }));
+      await s3.send(new CopyObjectCommand({ Bucket: BUCKET, CopySource: `${BUCKET}/${targetKey}`, Key: `backups/pmtiles/${ymd}/${slug}-${targetStyle}${A.targetSuffix}.pmtiles` }));
 
       const mergedObjMeta = { ...tgtMeta, "landmark-splice-schema": SPLICE_SCHEMA, "landmark-overlay-etag": ovEtag, "landmark-spliced-tiles": String(splicedCount) };
       for (let upTry = 1; upTry <= 5; upTry++) {
@@ -346,7 +352,7 @@ async function spliceCityStyle(s3, slug, overlayStyle, targetStyle, knockoutByTi
     }
 
     const mb = (fs.statSync(outPath).size / 1e6).toFixed(1);
-    console.log(`[splice] DONE ${slug}/${targetStyle} (<- ${overlayStyle}): ${mb} MB | tileSize=${tileSize} | spliced=${splicedCount} copied=${copiedCount} (${res.uniqueTiles} unique) | ${((Date.now() - t0) / 1000).toFixed(1)}s`);
+    console.log(`[splice] DONE ${slug}/${targetStyle}${A.targetSuffix} (<- ${overlayStyle}): ${mb} MB | tileSize=${tileSize} | spliced=${splicedCount} copied=${copiedCount} (${res.uniqueTiles} unique) | ${((Date.now() - t0) / 1000).toFixed(1)}s`);
     return { status: "done", spliced: splicedCount, copied: copiedCount };
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
