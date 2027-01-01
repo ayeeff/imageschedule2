@@ -17,7 +17,7 @@ on:
       batch_size:
         description: "Cities per runner job"
         required: false
-        default: "3"
+        default: "2"
         type: string
       max_concurrency:
         description: "AIMD max concurrent FLUX threads per runner (20 runners x 12 = up to 240 threads)"

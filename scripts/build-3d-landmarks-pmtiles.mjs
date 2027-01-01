@@ -22,7 +22,7 @@ sharp.concurrency(2);
 const BUCKET = process.env.R2_BUCKET || "globe";
 const DEFAULT_AI_ACCOUNT = "7890a61c85556347873cab7406eecbf7";
 const DEFAULT_MODEL = "@cf/black-forest-labs/flux-2-klein-4b";
-const SCHEMA = "3d-landmarks-v1";
+const SCHEMA = "3d-landmarks-v2-fullbleed";
 
 const STYLES = [
   { z: 8,  id: "isometric",  facade: "classic architectural isometric illustration, crisp limestone, brick, and steel-glass facade", roof: "classic architectural urban slate/gravel roof with skylights and clean details" },
@@ -108,22 +108,21 @@ async function callFluxText(aiAccount, aiToken, model, prompt, seed, aiCtrl) {
 
 function buildFacadeSheetPrompt(st, group) {
   const labels = ["Top-left", "Top-right", "Bottom-left", "Bottom-right"];
-  const desc = group.map((lm, i) => `${labels[i]} quadrant: ${lm.name} (${lm.kind || lm.cat || "landmark"} facade)`).join("; ");
+  const desc = group.map((lm, i) => `${labels[i]} quadrant: close-up full-bleed wall cladding texture inspired by ${lm.name} (${lm.kind || lm.cat || "landmark"})`).join("; ");
   return (
-    `2x2 grid of 4 seamless tileable flat 90-degree front-elevation architectural facade textures in ${st.facade} style. ` +
-    `${desc}. Each 512x512 quadrant fills edge-to-edge with strictly flat orthographic head-on building wall architecture ` +
-    `(windows, arches, cladding, cornices) suitable for wrapping seamlessly around all 4 sides of a 3D building. ` +
-    `ZERO perspective distortion, ZERO sky, ZERO ground, ZERO text labels, ZERO white borders.`
+    `2x2 seamless tileable architectural WALL TEXTURE atlas in ${st.facade} style. ` +
+    `${desc}. CRITICAL: Every 512x512 quadrant MUST be a 100% FULL-BLEED close-up crop of repeating vertical building wall masonry, windows, arches, and trim filling EVERY PIXEL from top edge to bottom edge and left edge to right edge. ` +
+    `DO NOT show any roofline, spires, domes, building silhouette, sky, clouds, white background, or ground anywhere — strictly flat 90-degree head-on wall surface only.`
   );
 }
 
 function buildRoofSheetPrompt(st, group) {
   const labels = ["Top-left", "Top-right", "Bottom-left", "Bottom-right"];
-  const desc = group.map((lm, i) => `${labels[i]} quadrant: ${lm.name} roof texture`).join("; ");
+  const desc = group.map((lm, i) => `${labels[i]} quadrant: full-bleed flat overhead roof surface material for ${lm.name}`).join("; ");
   return (
-    `2x2 grid of 4 seamless tileable strictly 90-degree top-down nadir architectural roof textures in ${st.roof} style. ` +
-    `${desc}. Each 512x512 quadrant fills edge-to-edge with crisp overhead roof surface material ` +
-    `suitable for UV-mapping onto a 3D building roof. ZERO perspective tilt, ZERO sky, ZERO walls, ZERO text labels, ZERO white borders.`
+    `2x2 seamless tileable architectural ROOF MATERIAL atlas in ${st.roof} style. ` +
+    `${desc}. CRITICAL: Every 512x512 quadrant MUST be a 100% FULL-BLEED strictly 90-degree top-down flat surface pattern (tiles, skylights, metal plating, or rooftop foliage) filling EVERY PIXEL from edge to edge. ` +
+    `DO NOT show building walls, angled domes, sky, trees around the building, or white corners — strictly flat overhead roof texture only.`
   );
 }
 
