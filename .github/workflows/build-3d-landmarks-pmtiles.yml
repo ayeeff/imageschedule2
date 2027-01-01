@@ -1,0 +1,108 @@
+name: Build 3D Hero Landmarks PMTiles (182 Cities · 5 Styles · Max Parallel)
+
+# Generates bespoke 4-sided 3D facade + top-down roof textures (512x512 WebP) for every hero landmark
+# in `data/<slug>-2d/landmarks.json` across all 5 styles (`isometric`, `sinosphere`, `rainforest`,
+# `magical`, `cyberpunk`) via FLUX.2 Klein 4B (`imageschedule2` account) and saves them into:
+#   data/<slug>-2d/<slug>-landmarks.pmtiles
+# Maximum parallelism: 20 concurrent GitHub Actions runners x up to 12 AIMD threads = up to 240 concurrent calls.
+
+on:
+  workflow_dispatch:
+    inputs:
+      cities:
+        description: "Optional comma-separated city slugs (empty = all 182 cities)"
+        required: false
+        default: ""
+        type: string
+      batch_size:
+        description: "Cities per runner job"
+        required: false
+        default: "3"
+        type: string
+      max_concurrency:
+        description: "AIMD max concurrent FLUX threads per runner (20 runners x 12 = up to 240 threads)"
+        required: false
+        default: "12"
+        type: string
+      force:
+        description: "Rebuild even if <slug>-landmarks.pmtiles already exists in R2"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      batches_json: ${{ steps.make_plan.outputs.batches_json }}
+      has_batches: ${{ steps.make_plan.outputs.has_batches }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Plan city batches
+        id: make_plan
+        run: |
+          node --input-type=module -e '
+            import fs from "node:fs";
+            import { gunzipSync } from "node:zlib";
+            const cellsMap = JSON.parse(gunzipSync(fs.readFileSync("state/city_metro_surr_cells.json.gz")).toString("utf8"));
+            const all = Object.keys(cellsMap).sort();
+            const filter = "${{ inputs.cities }}".split(",").map(s => s.trim().toLowerCase()).filter(Boolean);
+            const selected = filter.length ? all.filter(c => filter.includes(c)) : all;
+            const bsz = Math.max(1, Number("${{ inputs.batch_size }}") || 3);
+            const batches = [];
+            for (let i = 0; i < selected.length; i += bsz) {
+              batches.push({ id: `b${batches.length}`, slugs: selected.slice(i, i + bsz).join(",") });
+            }
+            console.log(`Planned ${batches.length} batches for ${selected.length} cities`);
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, `batches_json=${JSON.stringify(batches)}\n`);
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, `has_batches=${batches.length > 0}\n`);
+          '
+
+  build:
+    needs: plan
+    if: needs.plan.outputs.has_batches == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix:
+        batch: ${{ fromJson(needs.plan.outputs.batches_json) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install deps
+        run: npm install --no-save --no-audit --no-fund sharp pmtiles @aws-sdk/client-s3 @aws-sdk/lib-storage
+      - name: Build 3D hero landmarks batch ${{ matrix.batch.id }} (${{ matrix.batch.slugs }})
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_DATALAKE_ACCESS_KEY_ID: ${{ secrets.R2_DATALAKE_ACCESS_KEY_ID }}
+          R2_DATALAKE_SECRET_ACCESS_KEY: ${{ secrets.R2_DATALAKE_SECRET_ACCESS_KEY }}
+          R2_BUCKET: globe
+        run: |
+          FORCE_FLAG=""
+          if [ "${{ inputs.force }}" = "true" ]; then FORCE_FLAG="--force"; fi
+          node scripts/build-3d-landmarks-pmtiles.mjs \
+            --slugs "${{ matrix.batch.slugs }}" \
+            --max-concurrency "${{ inputs.max_concurrency }}" \
+            --save-sample-dir "samples" \
+            $FORCE_FLAG
+      - name: Upload sample facade sheets
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: 3d-landmarks-samples-${{ matrix.batch.id }}
+          path: samples/*.png
+          if-no-files-found: ignore
+          retention-days: 7
