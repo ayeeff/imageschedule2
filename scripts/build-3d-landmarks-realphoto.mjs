@@ -38,7 +38,7 @@ function loadEnvIfExists(p) {
 loadEnvIfExists("D:/github/imageschedule2/.env");
 loadEnvIfExists("D:/github/geo/site/.env");
 
-const AI_ACCOUNT = process.env.CLOUDFLARE_ACCOUNT_ID || DEFAULT_AI_ACCOUNT;
+const AI_ACCOUNT = process.env.CF_AI_ACCOUNT_ID || process.env.WORKERS_AI_ACCOUNT_ID || (process.env.GITHUB_ACTIONS ? process.env.CLOUDFLARE_ACCOUNT_ID : "") || DEFAULT_AI_ACCOUNT;
 const AI_TOKEN = process.env.workers_ai || process.env.CLOUDFLARE_API_TOKEN;
 const R2_ACCOUNT = process.env.R2_DATALAKE_ACCOUNT_ID || process.env.R2_ACCOUNT_ID || process.env.CLOUDFLARE_ACCOUNT_ID;
 const R2_ENDPOINT = process.env.R2_ENDPOINT || `https://${R2_ACCOUNT}.r2.cloudflarestorage.com`;
@@ -160,7 +160,8 @@ async function callFluxOrthoFacade(lm, cityLabel, photoBuf, aimd) {
   ].join(" ");
 
   for (let attempt = 1; attempt <= 5; attempt++) {
-    await aimd.acquire();
+    const { release } = await aimd.acquire();
+    const t0 = Date.now();
     try {
       const form = new FormData();
       form.append("prompt", prompt);
@@ -177,18 +178,18 @@ async function callFluxOrthoFacade(lm, cityLabel, photoBuf, aimd) {
       });
       if (resp.status === 429 || resp.status >= 500) {
         const ra = parseRetryAfterMs(resp.headers.get("retry-after"));
-        aimd.onThrottle(ra || 1500 * attempt);
-        aimd.release();
+        aimd.recordRateLimit({ retryAfterMs: ra || 1500 * attempt });
+        release();
         await new Promise((r) => setTimeout(r, ra || 1200 * attempt));
         continue;
       }
       const j = await resp.json();
-      aimd.release();
+      release();
       if (!resp.ok || !j?.result?.image) throw new Error(`HTTP ${resp.status}: ${JSON.stringify(j).slice(0, 180)}`);
-      aimd.onSuccess();
+      aimd.recordSuccess(Date.now() - t0);
       return await sharp(Buffer.from(j.result.image, "base64")).resize(512, 512).webp({ quality: 86 }).toBuffer();
     } catch (err) {
-      try { aimd.release(); } catch {}
+      try { aimd.recordFailure(); release(); } catch {}
       if (attempt === 5) throw err;
       await new Promise((r) => setTimeout(r, 1200 * attempt));
     }
@@ -276,7 +277,15 @@ async function processCity(slug, opts, aimd) {
       }
     }));
 
+    if (matched === 0 && fluxErrors > 0) {
+      throw new Error(`${slug}: 0/${landmarks.length} real photos succeeded (${fluxErrors} FLUX errors) — aborting overwrite`);
+    }
+
     // 4. Write updated PMTiles v3
+    const lons = landmarks.map((l) => l.lon).filter(Number.isFinite);
+    const lats = landmarks.map((l) => l.lat).filter(Number.isFinite);
+    const bounds = lons.length ? [Math.min(...lons), Math.min(...lats), Math.max(...lons), Math.max(...lats)] : [-180, -85, 180, 85];
+    const center = [(bounds[0] + bounds[2]) / 2, (bounds[1] + bounds[3]) / 2];
     const newMeta = {
       ...meta,
       schema: SCHEMA,
@@ -284,17 +293,20 @@ async function processCity(slug, opts, aimd) {
       realPhotoTotal: landmarks.length,
       updatedAt: new Date().toISOString(),
     };
-    const writer = new PmtilesSpoolWriter(outPath, {
-      minZoom: 8,
-      maxZoom: 13,
-      tileType: "webp",
-      metadata: newMeta,
-    });
+    const spool = new PmtilesSpoolWriter(path.join(tmpDir, "3dlm.spool"));
     for (const [k, buf] of tiles.entries()) {
       const [z, x, y] = k.split("/").map(Number);
-      writer.addTile(z, x, y, buf);
+      spool.add(z, x, y, buf);
     }
-    await writer.finish();
+    spool.finalize(outPath, {
+      tileType: 4,
+      minZoom: 8,
+      maxZoom: 13,
+      bounds,
+      center,
+      centerZoom: 8,
+      metadata: newMeta,
+    });
 
     // 5. Mandatory pre-patch R2 backup before overwriting live archive
     const day = new Date().toISOString().slice(0, 10).replace(/-/g, "");
@@ -343,7 +355,7 @@ if (!AI_TOKEN) {
   process.exit(1);
 }
 
-const aimd = createCfAiConcurrencyController({ initial: Math.min(6, maxConcurrency), min: 2, max: maxConcurrency });
+const aimd = createCfAiConcurrencyController({ initialConcurrency: Math.min(6, maxConcurrency), minConcurrency: 2, maxConcurrency });
 let totalMatched = 0, totalLandmarks = 0, totalErrs = 0;
 for (const slug of slugs) {
   const res = await processCity(slug, { maxConcurrency, force }, aimd);
