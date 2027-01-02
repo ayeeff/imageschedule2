@@ -66,33 +66,50 @@ class LocalFileSource {
   close() { try { fs.closeSync(this.fd); } catch {} }
 }
 
-async function fetchJson(url, timeoutMs = 12000) {
-  const ctrl = new AbortController();
-  const t = setTimeout(() => ctrl.abort(), timeoutMs);
-  try {
-    const r = await fetch(url, { headers: { "User-Agent": UA, Accept: "application/json" }, signal: ctrl.signal });
-    if (!r.ok) return null;
-    return await r.json();
-  } catch {
-    return null;
-  } finally {
-    clearTimeout(t);
+let lastWikiAt = 0;
+async function politeWikiWait() {
+  const now = Date.now();
+  const wait = Math.max(0, 180 - (now - lastWikiAt));
+  lastWikiAt = now + wait;
+  if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+}
+
+async function fetchJson(url, timeoutMs = 14000) {
+  const isWiki = /wikipedia\.org|wikimedia\.org/.test(url);
+  for (let attempt = 1; attempt <= 4; attempt++) {
+    if (isWiki) await politeWikiWait();
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), timeoutMs);
+    try {
+      const r = await fetch(url, { headers: { "User-Agent": UA, Accept: "application/json" }, signal: ctrl.signal });
+      if (r.status === 429 || r.status === 503 || r.status >= 500) {
+        const ra = parseRetryAfterMs(r.headers.get("retry-after"));
+        await new Promise((res) => setTimeout(res, ra || (1800 * attempt + Math.random() * 600)));
+        continue;
+      }
+      if (!r.ok) return null;
+      return await r.json();
+    } catch {
+      if (attempt === 4) return null;
+      await new Promise((res) => setTimeout(res, 1000 * attempt));
+    } finally {
+      clearTimeout(t);
+    }
   }
+  return null;
 }
 
 async function fetchWikipediaPhoto(name, cityLabel) {
-  const queries = [name, `${name} ${cityLabel}`];
-  for (const q of queries) {
-    const sj = await fetchJson(`https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(q)}&srlimit=3&format=json`);
-    const hits = sj?.query?.search || [];
-    for (const h of hits) {
-      const ij = await fetchJson(`https://en.wikipedia.org/w/api.php?action=query&titles=${encodeURIComponent(h.title)}&prop=pageimages&pithumbsize=1024&format=json`);
-      const pages = ij?.query?.pages || {};
-      for (const p of Object.values(pages)) {
-        const src = p?.thumbnail?.source;
-        if (src && !/\.svg(\.png)?$/i.test(src) && !/map|logo|flag|coat_of_arms|locator|diagram|plan\./i.test(src)) {
-          return { url: src, source: `wiki:${h.title}` };
-        }
+  // Single combined generator=search + prop=pageimages call (4x fewer Wikipedia requests!)
+  for (const q of [name, `${name} ${cityLabel}`]) {
+    const j = await fetchJson(
+      `https://en.wikipedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(q)}&gsrlimit=4&prop=pageimages&pithumbsize=1024&format=json`
+    );
+    const pages = Object.values(j?.query?.pages || {}).sort((a, b) => (a.index || 99) - (b.index || 99));
+    for (const p of pages) {
+      const src = p?.thumbnail?.source;
+      if (src && !/\.svg(\.png)?$/i.test(src) && !/map|logo|flag|coat_of_arms|locator|diagram|plan\./i.test(src)) {
+        return { url: src, source: `wiki:${p.title}` };
       }
     }
   }
@@ -121,19 +138,30 @@ async function fetchPanoramaxPhoto(lon, lat) {
 }
 
 async function downloadAndNormalizePhoto(url) {
-  const ctrl = new AbortController();
-  const t = setTimeout(() => ctrl.abort(), 15000);
-  try {
-    const r = await fetch(url, { headers: { "User-Agent": UA }, signal: ctrl.signal });
-    if (!r.ok) return null;
-    const raw = Buffer.from(await r.arrayBuffer());
-    if (raw.length < 4000) return null;
-    return await sharp(raw).resize(768, 768, { fit: "cover", position: "attention" }).jpeg({ quality: 90 }).toBuffer();
-  } catch {
-    return null;
-  } finally {
-    clearTimeout(t);
+  const isWiki = /wikipedia\.org|wikimedia\.org/.test(url);
+  for (let attempt = 1; attempt <= 4; attempt++) {
+    if (isWiki) await politeWikiWait();
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), 16000);
+    try {
+      const r = await fetch(url, { headers: { "User-Agent": UA }, signal: ctrl.signal });
+      if (r.status === 429 || r.status === 503 || r.status >= 500) {
+        const ra = parseRetryAfterMs(r.headers.get("retry-after"));
+        await new Promise((res) => setTimeout(res, ra || (1800 * attempt + Math.random() * 600)));
+        continue;
+      }
+      if (!r.ok) return null;
+      const raw = Buffer.from(await r.arrayBuffer());
+      if (raw.length < 4000) return null;
+      return await sharp(raw).resize(768, 768, { fit: "cover", position: "attention" }).jpeg({ quality: 90 }).toBuffer();
+    } catch {
+      if (attempt === 4) return null;
+      await new Promise((res) => setTimeout(res, 1000 * attempt));
+    } finally {
+      clearTimeout(t);
+    }
   }
+  return null;
 }
 
 async function getRealPhoto(lm, cityLabel) {
@@ -226,7 +254,7 @@ async function processCity(slug, opts, aimd) {
       console.log(`[skip] ${slug}: 0 landmarks in metadata`);
       return { slug, status: "empty" };
     }
-    if (!opts.force && meta.schema === SCHEMA) {
+    if (!opts.force && meta.schema === SCHEMA && (Number(meta.realPhotoMatched || 0) / landmarks.length) >= 0.70) {
       src.close();
       console.log(`[skip] ${slug}: already ${SCHEMA} (${meta.realPhotoMatched || 0}/${landmarks.length})`);
       return { slug, status: "already_done" };
